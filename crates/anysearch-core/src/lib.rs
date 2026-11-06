@@ -1,11 +1,33 @@
-//! AnySearch 核心引擎。
+//! AnySearch core engine.
 //!
-//! 该 crate 只包含与 DSH/Cordis 无关的纯 Rust 逻辑：协议解析、配额账本、
-//! 端点池、限流、重试、恢复探测与状态持久化。N-API 绑定在 `anysearch-napi`。
+//! This crate holds every DSH/Cordis-independent piece of the plugin: strict
+//! protocol parsing, the daily quota ledger, endpoint pool selection, rate
+//! limiting, retries/failover, recovery probing and state persistence. The
+//! N-API binding lives in `anysearch-napi`.
 //!
-//! 安全约束：本 crate 禁止 `unsafe`；所有外部输入必须返回 `Result`。
+//! Safety constraints:
+//! - this crate forbids `unsafe`;
+//! - all external input (HTTP, JSON, configuration, files) is validated;
+//! - recoverable failures are `Result` values, never panics or fabricated
+//!   success.
 
 #![forbid(unsafe_code)]
+
+pub mod batch;
+pub mod circuit;
+pub mod config;
+pub mod engine;
+pub mod error;
+pub mod http;
+pub mod pool;
+pub mod probe;
+pub mod protocol;
+pub mod quota;
+pub mod ratelimit;
+pub mod retry;
+pub mod snapshot;
+pub mod state;
+pub mod time;
 
 /// Core crate version, sourced from Cargo.
 pub const VERSION: &str = env!("CARGO_PKG_VERSION");

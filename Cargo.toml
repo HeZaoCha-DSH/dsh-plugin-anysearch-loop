@@ -5,7 +5,7 @@ members = ["crates/anysearch-core", "crates/anysearch-napi"]
 [workspace.package]
 version = "0.1.0"
 edition = "2024"
-rust-version = "1.85"
+rust-version = "1.88"
 license = "MIT"
 authors = ["anysearch-loop contributors"]
 publish = false
@@ -19,9 +19,9 @@ fs2 = "0.4"
 futures = "0.3"
 http = "1"
 httpdate = "1"
-napi = { version = "3", default-features = false, features = ["napi8", "async", "tokio_rt"] }
-napi-build = "2"
-napi-derive = "3"
+napi = { version = "3.16", default-features = false, features = ["napi8", "async", "tokio_rt"] }
+napi-build = "2.6"
+napi-derive = "3.7"
 parking_lot = "0.12"
 reqwest = { version = "0.12", default-features = false, features = ["default-tls", "http2", "gzip", "brotli", "json", "charset"] }
 secrecy = "0.10"
