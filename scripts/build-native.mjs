@@ -1,0 +1,87 @@
+#!/usr/bin/env node
+/**
+ * Build the napi-rs addon and copy it to
+ * native/<platform>-<arch>/anysearch_core.node.
+ *
+ * The artifact name is normalized here (instead of relying on the napi CLI
+ * naming convention) because the plugin loads one fixed path per platform.
+ *
+ * Options:
+ *   --debug      build the debug profile (default: release)
+ *   --no-locked  do not pass --locked to cargo (default: locked)
+ */
+import { spawnSync } from 'node:child_process'
+import { copyFileSync, existsSync, mkdirSync, statSync } from 'node:fs'
+import { join, resolve } from 'node:path'
+import { fileURLToPath } from 'node:url'
+
+const root = fileURLToPath(new URL('..', import.meta.url))
+const args = process.argv.slice(2)
+const profile = args.includes('--debug') ? 'debug' : 'release'
+const locked = !args.includes('--no-locked')
+const platformArch = `${process.platform}-${process.arch}`
+
+const crateManifest = join(root, 'crates', 'anysearch-napi', 'Cargo.toml')
+if (!existsSync(crateManifest)) {
+  console.error(`build:native failed: missing ${crateManifest}`)
+  process.exit(1)
+}
+
+const targetDir = process.env.CARGO_TARGET_DIR
+  ? resolve(root, process.env.CARGO_TARGET_DIR)
+  : join(root, 'target')
+
+const cargoArgs = [
+  'build',
+  '--manifest-path',
+  crateManifest,
+  '--package',
+  'anysearch-napi',
+  ...profile === 'release' ? ['--release'] : [],
+  ...locked ? ['--locked'] : [],
+]
+
+const cargo = process.env.CARGO ?? 'cargo'
+const build = spawnSync(cargo, cargoArgs, { cwd: root, stdio: 'inherit' })
+if (build.error !== undefined) {
+  console.error(
+    `build:native failed to start cargo: ${build.error.message}. ` +
+      'Install the Rust toolchain pinned by rust-toolchain.toml (rustup) and retry.',
+  )
+  process.exit(1)
+}
+if (build.status !== 0) {
+  process.exit(build.status ?? 1)
+}
+
+const artifactByPlatform = {
+  win32: 'anysearch_napi.dll',
+  linux: 'libanysearch_napi.so',
+  darwin: 'libanysearch_napi.dylib',
+}
+const artifactName = artifactByPlatform[process.platform]
+if (artifactName === undefined) {
+  console.error(`build:native failed: unsupported host platform "${process.platform}".`)
+  process.exit(1)
+}
+
+const builtPath = join(targetDir, profile, artifactName)
+if (!existsSync(builtPath)) {
+  console.error(
+    `build:native failed: cargo reported success but ${builtPath} does not exist. ` +
+      'Check the crate lib name (anysearch-napi) and CARGO_TARGET_DIR.',
+  )
+  process.exit(1)
+}
+
+const destinationDir = join(root, 'native', platformArch)
+const destinationPath = join(destinationDir, 'anysearch_core.node')
+mkdirSync(destinationDir, { recursive: true })
+copyFileSync(builtPath, destinationPath)
+
+const bytes = statSync(destinationPath).size
+if (bytes === 0) {
+  console.error(`build:native failed: wrote an empty addon at ${destinationPath}`)
+  process.exit(1)
+}
+console.log(`build:native ok -> native/${platformArch}/anysearch_core.node (${bytes} bytes)`)

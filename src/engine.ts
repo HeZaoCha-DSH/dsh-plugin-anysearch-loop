@@ -125,6 +125,7 @@ export interface BatchFailure {
     httpStatus?: number
     requestId?: string
     retryAfterMs?: number
+    upstreamCode?: string
   }
 }
 
@@ -214,6 +215,8 @@ export interface QuotaSnapshot {
   endpoints: EndpointQuota[]
   summary: QuotaSummary
   probe?: ProbeResult[]
+  /** Normalized-configuration warnings; never contains secrets or query text. */
+  warnings?: string[]
 }
 
 /** Stable error codes. */
@@ -235,6 +238,8 @@ export class AnySearchError extends Error {
   readonly httpStatus?: number
   readonly retryAfterMs?: number
   readonly requestId?: string
+  /** Upstream AnySearch business code when the response supplied one. */
+  readonly upstreamCode?: string
   readonly attempts: number
 
   constructor(message: string, options: {
@@ -243,6 +248,7 @@ export class AnySearchError extends Error {
     httpStatus?: number
     retryAfterMs?: number
     requestId?: string
+    upstreamCode?: string
     attempts?: number
     cause?: unknown
   }) {
@@ -253,6 +259,7 @@ export class AnySearchError extends Error {
     this.httpStatus = options.httpStatus
     this.retryAfterMs = options.retryAfterMs
     this.requestId = options.requestId
+    this.upstreamCode = options.upstreamCode
     this.attempts = options.attempts ?? 0
   }
 }

@@ -1,94 +1,393 @@
 # Architecture
 
-## Runtime placement
+Status: this document describes the v0.1 target architecture. Module names, DTOs and persistence formats are contractual (see [contracts/](contracts/)); source files were landing during Phase 2 and this document is updated as code lands.
 
-~~~text
-DSH Cordis context
-  ctx.tools ─────────────┐
-  ctx.web ───────────────┤
-  ctx.credentials ───────┤
-  ctx.effect/lifecycle ──┤
-                         ▼
-              TypeScript adapter (src/)
-                config, providers, tools,
-                credential resolution, timers
-                         │ N-API JSON DTO
-                         ▼
-              anysearch-napi (Rust cdylib)
-                         │
-                         ▼
-              anysearch-core (Rust library)
-                protocol / pool / quota /
-                rate limit / retry / probe /
-                state / transport
-                         │ reqwest + native-tls
-                         ▼
-              AnySearch-compatible endpoints
-~~~
+> **Quota honesty:** AnySearch exposes no account-usage endpoint. The daily remaining value is a **local estimate**; HTTP 402 is the only **authoritative exhaustion** signal, and `X-Ratelimit-*` headers are authoritative for QPS only. No architecture component may present the estimate as authoritative usage.
 
-## Why this split
+## 1. Goals and constraints
 
-- Cordis requires a JS/TS plugin module. Pure Rust cannot register DSH tools or providers.
-- Quota, pool, retry, cancellation and persistence are stateful and concurrency-sensitive; keeping them in Rust gives deterministic locking, bounded queues, and no event-loop stalls.
+- Preserve the complete DSH-facing surface of `[@anysearch/anysearch-dsh](https://github.com/anysearch-team/anysearch-dsh)` v0.1.8 (tool names, schemas, validation, rendering).
+- Survive 402 / 429 / 5xx / timeout by rotating across endpoints and accounts instead of failing the user's search.
+- Keep quota accounting, pool selection, retry, rate limiting and persistence deterministic and testable.
+- Never leak credentials, query text, full URLs or 402 bodies.
+- Keep the TypeScript layer thin enough that DSH compatibility is a TS concern only.
+- Report quota honestly: estimates are labeled estimates; 402 is authoritative exhaustion.
+
+## 2. Runtime placement
+
+```mermaid
+flowchart LR
+  subgraph HOST["DSH Cordis context (Electron Node mode)"]
+    TOOLS["ctx.tools"]
+    WEB["ctx.web"]
+    CRED["ctx.credentials"]
+    LOG["ctx.logger"]
+    FX["ctx.effect / lifecycle"]
+  end
+
+  subgraph TS["TypeScript adapter - src/"]
+    IDX["index.ts (name / inject / apply)"]
+    CFG["config.ts"]
+    NAT["native.ts"]
+    ENG["engine.ts (Engine interface + adapter)"]
+    PROV["provider.ts / fetch-provider.ts"]
+    TOOL["tools/search, batch, capabilities, quota"]
+  end
+
+  subgraph NATIVE["Native addon"]
+    NAPI["anysearch-napi (cdylib, N-API 10)"]
+  end
+
+  subgraph CORE["anysearch-core (Rust library, no unsafe)"]
+    PROTO["protocol"]
+    QUOTA["quota"]
+    POOL["pool"]
+    RATE["ratelimit"]
+    CIRC["circuit / health"]
+    RETRY["retry"]
+    PROBE["probe"]
+    STATE["state"]
+    TRANSPORT["http / Transport"]
+    ORCH["engine / batch / snapshot"]
+  end
+
+  API["AnySearch-compatible endpoints"]
+
+  IDX --> CFG
+  IDX --> ENG
+  IDX --> PROV
+  IDX --> TOOL
+  TOOL --> ENG
+  PROV --> ENG
+  ENG --> NAT
+  NAT --> NAPI
+  NAPI --> CORE
+  ORCH --> PROTO
+  ORCH --> QUOTA
+  ORCH --> POOL
+  ORCH --> RETRY
+  ORCH --> STATE
+  RETRY --> TRANSPORT
+  ORCH --> TRANSPORT
+  PROBE --> ORCH
+  POOL --> CIRC
+  POOL --> RATE
+  TRANSPORT --> API
+  IDX -.-> TOOLS
+  PROV -.-> WEB
+  ENG -.-> CRED
+  IDX -.-> LOG
+  IDX -.-> FX
+```
+
+## 3. Why this split
+
+- Cordis requires a JS/TS plugin module. Pure Rust cannot register DSH tools or providers, so the host-facing layer must remain TypeScript.
+- Quota, pool, retry, cancellation and persistence are stateful and concurrency-sensitive. Keeping them in Rust gives deterministic locking, bounded queues, an injectable clock/transport for tests, and no event-loop stalls.
 - TypeScript owns only host contracts and presentation, which is where DSH compatibility matters.
-- N-API is ABI-stable in the Electron Node host (verified Node 24.21 / N-API 10).
+- N-API is ABI-stable in the Electron Node host (verified Node 24.21 / N-API 10, see [TOOLCHAIN-SPIKE.md](TOOLCHAIN-SPIKE.md)). A Rust sidecar remains a documented fallback and can reuse `anysearch-core` unchanged.
+- Decision record: [ADR/0001-rust-core-napi.md](ADR/0001-rust-core-napi.md).
 
-## Rust modules
+## 4. Component map
+
+### 4.1 TypeScript adapter (`src/`)
+
+| Module | Responsibility | Must not |
+|---|---|---|
+| `index.ts` | `name` / `inject` / `Config` / `apply`; conflict detection; credential resolution wiring; lifecycle effects | Contain HTTP or quota logic |
+| `config.ts` | Schemastery schema plus `resolveConfig` cross-field validation, defaults, and `toCoreConfig` projection | Read environment variables |
+| `native.ts` | Platform/arch path resolution, `createRequire` loading of `native/<platform>-<arch>/anysearch_core.node`, construction, `cancel/flush/shutdown` | Implement business rules |
+| `native-engine.ts` | N-API `Engine` implementation: validates/normalizes DTOs, maps native errors, resolves credentials per operation | Cache credentials or trust native JSON blindly |
+| `errors.ts` | Decodes the `AnySearchError:<code>:<json>` envelope, normalizes errors, maps them to `WebError` | Include raw native messages unredacted |
+| `credentials.ts` | Per-operation `ctx.credentials.resolve` map (placeholder rejection, disabled endpoints skipped) | Cache or persist secrets |
+| `engine.ts` | Frozen `Engine` interface and canonical DTO types | Leak raw `Error` to tools |
+| `provider.ts` / `fetch-provider.ts` | `ctx.web` registration, `WebError` mapping, result mapping | Parse vendor errors that are not DTO-safe |
+| `tools/search.ts`, `batch.ts`, `capabilities.ts` | Preserve upstream tool names/schemas/rendering; add optional `endpointId` | Change required fields or output shape |
+| `tools/quota.ts` | `anysearch_quota` snapshot rendering with honest confidence labels | Claim authoritative daily usage |
+| `scripts/build*.mjs` | TS build, native build/copy, package checks | Emit stale artifacts |
+
+### 4.2 Native binding (`crates/anysearch-napi`)
+
+One class, `AnySearchCore`, with methods from [contracts/napi-api.md](contracts/napi-api.md): constructor takes resolved config JSON; every operation takes request JSON plus a credential map keyed by endpoint id; `cancel(requestId)`, `flush()`, `shutdown()`. All nested payloads are JSON strings for ABI stability and lossless round-trips. No business logic lives here, and no panic may cross the FFI boundary.
+
+### 4.3 Rust core (`crates/anysearch-core`)
 
 | Module | Responsibility |
 |---|---|
-| `config` | Parse/validate resolved core config; no secrets |
-| `error` | `CoreError` taxonomy and redaction |
+| `config` | Parse and validate resolved core config; defaults for core-only fields; never holds secrets |
+| `error` | `CoreError` taxonomy, redaction, stable codes |
 | `time` | `Clock` abstraction; production UTC clock |
-| `http` | `Transport` trait, `ReqwestTransport`, request/response types, proxy/CA/timeouts |
-| `protocol` | Strict AnySearch envelope + payload validation |
-| `quota` | Account/day ledger, chargeable rules, 402 authority |
-| `ratelimit` | Header parsing, token bucket, Retry-After |
+| `http` | `Transport` trait, `ReqwestTransport`, request/response types, timeouts, proxy/CA, response bounds |
+| `protocol` | Strict AnySearch envelope and payload validation for search/extract/domains/sub-domains |
+| `quota` | `(account, UTC day)` ledger, chargeable rules, 402 authority, rollover |
+| `ratelimit` | `X-Ratelimit-*` and `Retry-After` parsing, per-endpoint token bucket |
 | `circuit` | Consecutive failures, open/half-open cooldown |
-| `pool` | Eligibility filter, strategy selection, account grouping |
-| `retry` | Error matrix, backoff, total budget |
-| `probe` | On-demand/interval/manual recovery probes |
-| `state` | Atomic snapshot, lock file, corrupt recovery, rollover |
-| `ops` | Operation orchestration (search/extract/domains/sub-domains) |
+| `pool` | Eligibility filter, strategy selection (round-robin / least-used / latency), account grouping |
+| `retry` | Error matrix, exponential backoff with full jitter, total operation budget |
+| `probe` | On-demand / interval / manual recovery probes, global mutex and min-interval guard |
+| `state` | Atomic snapshot, lock file, corrupt/rollover recovery, versioning |
+| `engine` | `Arc<Engine>`: operation orchestration, failover loop, retry decisions, request/cancellation registry, quota charging, state snapshots |
 | `batch` | Bounded fan-out, order preservation, per-item errors |
 | `snapshot` | Quota/health snapshot DTO |
 
-## Concurrency model
+The core crate is `#![forbid(unsafe_code)]` and has no DSH/Cordis dependency.
 
-- One `Arc<Core>` per plugin instance.
-- `parking_lot::Mutex` protects short in-memory state (quota, health, cursor) and is never held across `.await`.
-- `tokio::sync::Semaphore` bounds global and per-endpoint in-flight requests.
-- Per-operation `CancellationToken`; `cancel(requestId)` removes the token.
+## 5. Request lifecycle
+
+### 5.1 Search with failover
+
+```mermaid
+sequenceDiagram
+    autonumber
+    participant Tool as anysearch_search
+    participant Adapter as Engine adapter
+    participant Napi as anysearch-napi
+    participant Core as anysearch-core
+    participant Pool as pool + circuit
+    participant Http as Transport
+    participant Api as AnySearch endpoint
+
+    Tool->>Adapter: execute(args, signal)
+    Adapter->>Adapter: resolve credentials per call
+    Adapter->>Napi: search(requestJson, credentialsJson, requestId)
+    Napi->>Core: search(OperationRequest)
+    Core->>Pool: select eligible endpoint
+    Pool-->>Core: endpoint A
+    Core->>Core: acquire global permit + per-endpoint lease
+    Core->>Http: POST /v1/search (timeout + signal)
+    Http->>Api: request
+    alt 2xx valid envelope, non-empty results
+        Api-->>Http: 200 results + X-Ratelimit-*
+        Http-->>Core: response
+        Core->>Core: record chargeable success
+        Core-->>Napi: SearchResult JSON
+        Napi-->>Adapter: JSON string
+        Adapter-->>Tool: canonical value + quota hint
+    else 402
+        Api-->>Http: 402 (body discarded unparsed)
+        Http-->>Core: status only
+        Core->>Core: mark account exhausted, flush state
+        Core->>Pool: rotate to endpoint B
+        Pool-->>Core: endpoint B
+        Core->>Http: retry against endpoint B within budget
+        Http->>Api: request
+        Api-->>Http: 200 results
+        Core-->>Napi: SearchResult JSON
+    else 429 / 5xx / timeout
+        Api-->>Http: error
+        Http-->>Core: error
+        Core->>Core: classify, backoff with jitter or rotate
+        Core->>Pool: next attempt within maxAttempts
+    end
+```
+
+Order guarantees:
+
+1. Credential resolution happens per operation, before the native call; the map is never persisted.
+2. The pool selection policy filters ineligible endpoints first (disabled, exhausted account, auth-failed, circuit open, no QPS token) and only then applies the strategy.
+3. A chargeable success is recorded only after a validated response; cancellation and failures never increment usage.
+4. 402 responds by rotating to a different account; if none remains, the error carries the next UTC reset time.
+
+### 5.2 Batch
+
+`anysearch_batch_search` validates all 1–5 items before sending any request, issues them concurrently under the global semaphore, preserves input order, and keeps independent successes when individual items fail. Each successful non-empty item is charged separately.
+
+### 5.3 Cancellation
+
+The adapter registers `exec.signal` with `core.cancel(requestId)`. The core keeps a short-lived registry of per-operation cancellation tokens, removes entries on every completion path, aborts the in-flight `reqwest` request, and returns `aborted` without recording quota. A cancelled operation must reach quiescence: no retry, no state write claiming success, no leaked task.
+
+## 6. Quota and rate limiting
+
+### 6.1 Ledger
+
+- Key: `(account, UTC day)`. Default `account` is the endpoint id; endpoints that share an account share daily quota.
+- `limit` comes from endpoint `dailyQuota` or `quota.defaultDailyLimit`; same-account mismatch uses the minimum and warns.
+- `used` increments only for chargeable successes.
+- `estimatedRemaining = limit.saturating_sub(used)`.
+- Day rollover at UTC 00:00 resets `used` and clears exhaustion, while endpoint health hints are retained.
+
+### 6.2 Chargeable rules
+
+| Operation | Counts when | Notes |
+|---|---|---|
+| `POST /v1/search` | HTTP 200, `code = 0`, non-empty `results` | Empty results are free per AnySearch pricing |
+| `POST /v1/extract` | HTTP 200, `code = 0`, non-empty `content` | Failed/invalid extraction is free |
+| `GET /v1/domains` | never | Free discovery |
+| `GET /v1/sub-domains` | never | Free discovery |
+| batch | per successful non-empty item | Independent charge per item |
+| 402 / 429 / 4xx / 5xx / timeout / abort | never | Failed requests use no quota |
+
+### 6.3 Confidence
+
+```mermaid
+stateDiagram-v2
+    [*] --> Estimated
+    Estimated --> Authoritative: HTTP 402 for the account
+    Authoritative --> Estimated: UTC midnight rollover
+```
+
+- `estimated`: normal local metering. It can over- or under-count when calls are made outside the plugin, from another machine, or under clock skew.
+- `authoritative`: after a 402 the account's remaining is zero until the next UTC reset. This is the only authoritative daily signal.
+- QPS remaining is separate and always authoritative when the last response carried `X-Ratelimit-*`.
+
+### 6.4 Rate limiting
+
+Per-endpoint token bucket seeded from `requestsPerSecond` and updated from response headers. A 429 honors `Retry-After` (seconds or HTTP-date) and `X-Ratelimit-Reset`; if the required wait exceeds the remaining operation budget, the pool rotates instead of sleeping. A global Tokio semaphore bounds in-flight requests; `maxConcurrentPerEndpoint` is enforced by the pool lease counter.
+
+## 7. Endpoint pool and failover
+
+### 7.1 Eligibility
+
+An endpoint is selectable only if: enabled, its account is not exhausted for the current UTC day, it is not auth-failed, its circuit is not open, and its QPS bucket has a token. The pool filters first and applies the strategy second, so a high-priority but unavailable endpoint cannot starve a usable one.
+
+### 7.2 Strategies
+
+| Strategy | Behavior | When useful |
+|---|---|---|
+| `round-robin` (default) | Rotates through eligible endpoints in priority/order | Even distribution, simple reasoning |
+| `least-used` | Prefers the endpoint with the lowest in-flight/attempt count | Avoid hammering one key |
+| `latency` | Prefers lowest latency EWMA | Latency-sensitive deployments |
+
+`priority` (0..100) orders candidates; lower first. `weight` is reserved for future weighted strategies.
+
+### 7.3 Error matrix
+
+| Condition | Retry | Rotate | Notes |
+|---|---|---|---|
+| `aborted` | no | no | Caller cancellation |
+| 400 / 415 / local validation | no | no | Bad request; retry would repeat the error |
+| 401 / 403 | no | yes | Mark endpoint auth-failed for process lifetime |
+| 402 | no | yes (different account) | Body discarded; account marked exhausted |
+| 429 | within budget if Retry-After fits | yes otherwise | Never sleep past operation budget |
+| 5xx / 502 / invalid envelope / `code != 0` | bounded | yes | Exponential backoff with full jitter |
+| DNS / connect / TLS / reset | bounded | yes | Classified as `network_error` |
+| connect/request/total timeout | bounded | yes | Distinct `timeout` code |
+| serialization / state / binding | no | no | `internal` |
+
+Every error carries `attempts` (actual HTTP attempts). The full taxonomy is [contracts/error-taxonomy.md](contracts/error-taxonomy.md).
+
+### 7.4 When all accounts are exhausted
+
+The operation fails with `quota_exhausted`, including the next UTC reset time. Recovery options are described in section 8. Because the estimate is local, an "exhausted" account can still be probed successfully (the ledger may have over-counted); that is why probing exists.
+
+## 8. Recovery probing
+
+```mermaid
+sequenceDiagram
+    autonumber
+    participant Trigger as anysearch_quota / interval / on-demand
+    participant Probe as probe coordinator
+    participant Pool as pool
+    participant Http as Transport
+    participant Api as AnySearch
+
+    Trigger->>Probe: probe request (bounded)
+    Probe->>Probe: acquire global probe mutex
+    Probe->>Probe: enforce minProbeInterval per endpoint
+    Probe->>Pool: pick exhausted candidate
+    Pool-->>Probe: endpoint A
+    Probe->>Http: POST /v1/search (probeQuery, maxResults=1)
+    Http->>Api: probe request
+    alt success with results
+        Api-->>Http: 200 non-empty
+        Probe->>Probe: charge one call, mark endpoint recovered
+    else success with empty results
+        Api-->>Http: 200 empty
+        Probe->>Probe: recovered, no charge
+    else 402
+        Api-->>Http: 402 (body discarded)
+        Probe->>Probe: remain exhausted until UTC reset
+    end
+    Probe-->>Trigger: ProbeResult[]
+```
+
+Cost and safeguards:
+
+- A probe is a **real search request**. A successful probe with non-empty results consumes one chargeable call; empty results, 402, 429, errors and cancellation consume no quota but still use network/time.
+- Modes: `off`, `on-demand` (default; probe only when no endpoint is eligible **and** at least one account is authoritatively exhausted), `interval` (timer-driven), and manual via `anysearch_quota { probe: true }`.
+- Guards: one global probe mutex, per-endpoint `minProbeIntervalMs`, at most `maxProbesPerRound` probes per round, and operation budget limits. This prevents probe storms and surprise quota consumption.
+- The tool output must state when a probe consumed quota.
+
+## 9. State and persistence
+
+- Path: configured by `state.file`; default `$DSH_HOME/storages/anysearch-loop/quota-state.json` (the config contract is authoritative for the default path).
+- Schema version 1: `version`, `day`, `updatedAt`, `accounts` (limit, used, exhaustedAt, last402At), endpoint health hints (lastSuccessAt, lastErrorKind, latencyEwmaMs). No keys, queries, response bodies or full URLs.
+- Writes are atomic (temp file + rename), debounced by `state.flushIntervalMs`, forced on 402 and on `flush()`. Unix permissions are 0600.
+- A per-state lock file prevents two processes from clobbering each other. If the lock is unavailable, the core logs a warning and runs in memory-only mode; the snapshot confidence must reflect that this process may under-count.
+- A corrupt or future-version file is quarantined (renamed to `*.corrupt-<timestamp>`) and rebuilt. The plugin never silently trusts an unreadable ledger.
+
+## 10. Concurrency model
+
+- One `Arc<Core>` per plugin instance (per native addon instance).
+- `parking_lot::Mutex` protects short in-memory state (quota, health, cursor) and is never held across `await`.
+- `tokio::sync::Semaphore` bounds global in-flight requests; per-endpoint `maxConcurrentPerEndpoint` is enforced by the pool lease (in-flight counter).
+- Per-operation `CancellationToken`; `cancel(requestId)` removes the token; every completion path removes the registry entry.
 - The request registry is a short-lived `parking_lot::Mutex<HashMap<RequestId, CancellationToken>>`.
-- State persistence runs on a debounced task; `flush()` forces a write during plugin disposal.
-- No unbounded `spawn`; operation count is bounded by DSH tool calls and the global semaphore.
+- State persistence runs inline after successful operations with interval-based debounce (no background writer task); `flush()` forces a write during plugin disposal; `shutdown()` cancels in-flight tokens, waits briefly for them to settle, then flushes.
+- The interval recovery timer is owned by `ctx.effect` on the TS side; probes and state flushes run inline within operations and observe the operation cancellation token.
+- No unbounded `spawn`; operation count is bounded by DSH tool calls, `maxConcurrent`, `maxConcurrentPerEndpoint`, and probe guards.
 
-## Error flow
+## 11. Error flow
 
-~~~text
-HTTP/transport
-  → CoreError { code, endpoint, status, retryAfter, requestId, attempts }
-  → operation result (success | CoreError)
-  → N-API error string / JSON
-  → AnySearchError
-  → WebError (providers) or tool error (tools)
-~~~
+```mermaid
+flowchart LR
+  H["HTTP / transport / local validation"] --> E["CoreError { code, endpoint, status, retryAfter, requestId, attempts }"]
+  E --> R{"operation result"}
+  R -->|success| J["JSON DTO"]
+  R -->|failure| S["N-API error string: AnySearchError:<code>: ..."]
+  S --> A["AnySearchError (TS)"]
+  A --> W["WebError (providers)"]
+  A --> T["structured tool error (tools)"]
+```
 
-402 is special: body is discarded, no parsing, no logging; the account is marked exhausted and the pool rotates.
+402 is special: the body is discarded before classification; the error carries status, `request_id`, retry-after and reset time only. No component downstream may log the body.
 
-## State
+## 12. Security boundaries
 
-`quota-state.json` v1 + lock file:
+- Credentials enter only through `ctx.credentials`, are passed per call to the native layer as a JSON map, are zeroized in Rust after use, and never touch state, logs or tool output.
+- 402 bodies are treated as hostile (they may contain generated credentials) and are never parsed, logged, echoed or persisted.
+- base URLs must be absolute http(s) with no userinfo/query/fragment; TLS verification cannot be disabled; extra CAs come only from explicit config.
+- Redirects are not followed; a cross-origin redirect is not silently retried.
+- Logs use a strict field allow-list: endpoint id, host, status, `request_id`, error code, attempts, duration.
+- The state file contains counts and health hints only; it is written atomically with restrictive permissions.
+- Dependencies are locked and checked with `cargo deny` / `cargo audit` / pnpm audit.
 
-- `version`, `day`, `updatedAt`
-- `accounts`: limit, used, exhaustedAt, last402At
-- `endpoints`: lastSuccessAt, lastErrorKind, latencyEwmaMs
+## 13. Build and distribution
 
-No secrets, queries or full URLs. Writes are atomic and debounced. A stale/corrupt file is quarantined and rebuilt.
+```text
+pnpm build
+  -> build:ts   tsc -p tsconfig.json          -> lib/
+  -> build:native  cargo build --release      -> crates/anysearch-napi/target/release/*.node
+                   copy to native/<platform>-<arch>/anysearch_core.node
+```
 
-## Extensibility seams
+- `lib/` and `native/**/*.node` are not committed; CI builds and publishes platform artifacts.
+- Target matrix: `win32-x64`, `linux-x64`, `darwin-arm64`, `darwin-x64`.
+- A missing native binary must produce an actionable load error naming the platform, expected path and build command; the plugin must not fall back to a hidden JS implementation.
+- Package contents: `lib` (JS + declarations), `native` binaries, `cordis.patch.yml`, `migration`/, `locale`/, docs, README, LICENSE, NOTICE.
 
-- `Transport` trait: swap reqwest for a test transport or another HTTP stack.
-- `StateStore` trait: swap file persistence for DSH storage or an in-memory store.
-- Endpoint `protocol` field: future non-AnySearch adapters can implement the same operation layer.
-- Tool layer depends on the `Engine` interface, not on N-API, so tests and future bindings (sidecar) reuse it.
+## 14. Extensibility seams
+
+| Seam | Swap | Why it matters |
+|---|---|---|
+| `Transport` trait | reqwest → test transport or another stack | Deterministic integration tests; future HTTP stacks |
+| `Clock` trait | UTC clock → fake clock | Cross-day and reset tests |
+| `StateStore` trait | file → DSH storage or memory | Future persistence backends |
+| `Engine` interface | N-API adapter → sidecar or in-process JS engine | Tests and fallback binding reuse the tool layer |
+| endpoint `protocol` field | AnySearch-compatible adapters | Future non-AnySearch endpoints implementing the same operation layer |
+| Provider ids in config | rename providers without code changes | Avoid collisions with other AnySearch plugins |
+
+## 15. Known limitations
+
+1. **Daily quota is a local estimate.** AnySearch does not expose account usage. Only 402 is authoritative exhaustion; `X-Ratelimit-*` is authoritative for QPS only. The ledger can over- or under-count (calls outside the plugin, other machines, clock skew, memory-only fallback when the state lock is unavailable).
+2. Same-account endpoints share quota; a misconfigured per-endpoint `dailyQuota` can distort the estimate (the core uses the minimum and warns).
+3. A successful probe is a real billed call when it returns non-empty results; users must be told before probing.
+4. Auth-failed endpoints stay failed for the process lifetime unless credentials rotate and the plugin reloads.
+5. Native addon builds are required; an unsupported platform/<arch> cannot load the engine.
+6. DSH remains in developer preview; compatibility is pinned to the package versions in this repository.
+7. The estimate cannot know about calls made by other tools/processes using the same key; 402 remains the ground truth.
+8. QPS remaining is authoritative only after an endpoint returns `X-Ratelimit-*`; before that, a snapshot value derived from the configured token bucket is a local estimate and must not be presented as authoritative.
+
+## 16. DSH compatibility
+
+The plugin registers through `ctx.web` and `ctx.tools` like the upstream plugin, so once the profile selects it, the built-in `web_search` / `web_fetch` tools use AnySearch automatically. Tool names/schemas/rendering stay compatible with upstream v0.1.8; the only additions are the optional `endpointId` field and the new `anysearch_quota` tool. See [contracts/tool-surface.md](contracts/tool-surface.md) and [ANYSEARCH-PLUGIN-ANALYSIS.md](ANYSEARCH-PLUGIN-ANALYSIS.md).

@@ -9,7 +9,22 @@ export const name = 'web-search-anysearch-loop'
 export const inject = ['web', 'credentials', 'systemPrompt', 'tools']
 export const Config // Schemastery schema
 export function apply(ctx: Context, config: unknown): void
+
+// Additive test/integration seam: register providers/tools/effects with an
+// already-constructed Engine (native, fake, or sidecar) without loading .node.
+export interface ApplyWithEngineOptions {
+  intervalTimer?: boolean
+  registerFetchFallback?: boolean
+}
+export function applyWithEngine(
+  ctx: Context,
+  resolved: ResolvedConfig,
+  engine: Engine,
+  options?: ApplyWithEngineOptions,
+): void
 ~~~
+
+§apply§ loads the native engine and delegates to §applyWithEngine§.
 
 ## §src/config.ts§
 
@@ -41,23 +56,28 @@ export function resolveConfig(config: unknown): ResolvedConfig
 export function toCoreConfig(config: ResolvedConfig): Record<string, unknown>
 ~~~
 
-§toCoreConfig§ returns the secret-free JSON object passed to §AnySearchCore§.
+§toCoreConfig§ returns the exact object in §docs/contracts/core-config-json.md§.
 
 ## §src/native.ts§
 
 ~~~ts
 export const NATIVE_MODULE_PATH: string // resolved path; may not exist before build
+export class NativeUnavailableError extends Error {}
 export interface NativeCore { ... }     // napi-rs generated class shape
 export function loadNativeCore(configJson: string): NativeCore
 export interface NativeEngineOptions {
   config: ResolvedConfig
   credentials: Record<string, string> | (() => Promise<Record<string, string | undefined>>)
 }
-export function createNativeEngine(options: NativeEngineOptions): Engine
+export interface NativeEngine extends Engine {
+  /** Number of enabled endpoints; renderer-only hint, not part of Engine. */
+  readonly endpointCount: number
+}
+export function createNativeEngine(options: NativeEngineOptions): NativeEngine
 export function loadNativeEngine(
   config: ResolvedConfig | string,
   credentials?: Record<string, string>,
-): Engine
+): NativeEngine
 ~~~
 
 Tests may use §loadNativeEngine(config, staticCredentials)§; production uses §createNativeEngine§ with a credential resolver. If the native artifact is absent, §loadNativeEngine§ throws §NativeUnavailableError§ with the expected path; integration tests skip on that error.
@@ -104,7 +124,7 @@ export function registerCapabilitiesTool(ctx: Context, engine: Engine): void
 export function registerQuotaTool(ctx: Context, engine: Engine): void
 ~~~
 
-Tests inspect registered definitions through §ctx.tools.get(name)§ after §apply§ or the registrars.
+Tests inspect registered definitions through §ctx.tools.get(name)§ after §applyWithEngine§ or the registrars.
 
 ## §src/limits.ts§
 
@@ -120,4 +140,5 @@ export const MAX_CAPABILITY_DOMAINS = 5
 
 - §ts-plugin§ owns these files.
 - §qa-tests§ imports them; any mismatch is a bug in the implementation, not an excuse to fork the contract.
+- §rust-core§ must accept §core-config-json.md§ exactly.
 - §Lead§ updates this file before a rename.

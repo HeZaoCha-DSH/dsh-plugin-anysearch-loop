@@ -35,3 +35,10 @@ It exports a synchronous add and an asynchronous add.
 ## Decision
 
 N-API is viable in the DSH Electron Node host. Proceed with Rust core + napi-rs binding. Keep the Rust sidecar as a documented fallback only.
+
+## Quota semantics note
+
+This spike says nothing about AnySearch quota. The plugin's daily remaining is a
+**local estimate**; only HTTP 402 is authoritative exhaustion, and
+`X-Ratelimit-*` headers are authoritative for QPS only. See
+[README.md](../README.md) and [contracts/quota-model.md](contracts/quota-model.md).

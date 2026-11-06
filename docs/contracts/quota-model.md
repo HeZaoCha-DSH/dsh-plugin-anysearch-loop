@@ -9,14 +9,15 @@ Therefore daily remaining is a local estimate. It becomes authoritative only whe
 ## Ledger
 
 - Key: `(account, UTC day)`. Default `account = endpoint id`.
-- `limit`: configured `dailyQuota`; same-account endpoints must agree; on mismatch use the minimum and warn.
+- `limit`: configured `dailyQuota`; same-account endpoints should agree. On mismatch use the minimum and emit a warning (do not fail startup).
 - `used` increments only for chargeable successes:
   - search: response `results.len() > 0`;
   - extract: success with non-empty content;
   - batch: each successful non-empty item;
   - capabilities/domains/sub-domains: never.
 - `estimatedRemaining = limit.saturating_sub(used)`.
-- 402: set `exhausted = true`, `remaining = 0`, `confidence = authoritative`, record `last402At` and `exhaustedUntil` = next UTC midnight.
+- 402: set `exhausted = true`, `remaining = 0`, `confidence = authoritative`, record `last402At` and `exhaustedUntil` = next UTC midnight. **Do not fabricate `used = limit`**: `used` remains the local metered count; `exhausted` is the authoritative signal.
+- Recovery (probe success or new quota): clear `exhausted`; `used` and `estimatedRemaining` resume from the local count. This can overestimate remaining if external usage occurred; the next 402 corrects it.
 - Day rollover (UTC 00:00): `used = 0`, clear exhaustion, keep endpoint health.
 - Clock injection is required for tests; production uses `OffsetDateTime::now_utc()`.
 
@@ -38,6 +39,7 @@ Therefore daily remaining is a local estimate. It becomes authoritative only whe
 ## Confidence and UI
 
 - `estimated`: normal local metering.
-- `authoritative`: after a 402 for the account; remaining is 0 until reset.
+- `authoritative`: after a 402 for the account; remaining is 0 until reset or successful recovery.
 - QPS remaining is separate and always authoritative (from the last response header).
-- The `anysearch_quota` renderer must include this explanation verbatim; never claim exact account usage.
+- `warnings`: optional strings for normalized configuration (for example, same-account daily quota mismatch reduced to the minimum). Never contains secrets or query text.
+- The `anysearch_quota` renderer must explain this distinction; never claim exact account usage.
