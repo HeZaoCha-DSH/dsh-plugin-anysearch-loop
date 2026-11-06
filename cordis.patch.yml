@@ -1,0 +1,16 @@
+# anysearch-loop bundle patch.
+#
+# Registers the plugin and selects it as the profile's search/fetch provider.
+# If @anysearch/anysearch-dsh is also installed, disable it first:
+#   - id: web-search-anysearch
+#     disabled: true
+- id: web
+  config:
+    searchProvider: anysearch
+    fetchProvider: anysearch
+
+- insert:
+    - id: web-search-anysearch-loop
+      name: '@harnessagent/anysearch-loop'
+      config:
+        apiKeyEnv: ANYSEARCH_API_KEY

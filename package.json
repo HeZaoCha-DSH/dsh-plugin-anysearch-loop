@@ -1,0 +1,95 @@
+{
+  "name": "@harnessagent/anysearch-loop",
+  "version": "0.1.0",
+  "private": true,
+  "type": "module",
+  "description": "AnySearch quota-aware multi-endpoint rotation plugin for DeepSeek Harness",
+  "main": "lib/index.js",
+  "types": "lib/index.d.ts",
+  "exports": {
+    ".": {
+      "types": "./lib/index.d.ts",
+      "import": "./lib/index.js",
+      "default": "./lib/index.js"
+    },
+    "./package.json": "./package.json",
+    "./locale/*.json": "./locale/*.json"
+  },
+  "files": [
+    "lib/**/*.js",
+    "lib/**/*.d.ts",
+    "native/**/*.node",
+    "cordis.patch.yml",
+    "migration/**",
+    "locale/*.json",
+    "docs/**",
+    "README.md",
+    "AGENTS.md",
+    "LICENSE",
+    "NOTICE",
+    "package.json"
+  ],
+  "engines": {
+    "node": "^22.19.0 || >=24.0.0",
+    "dsh": ">=0.2.2-rc.1 <0.3"
+  },
+  "packageManager": "pnpm@11.28.5",
+  "keywords": [
+    "dsh",
+    "dsh-plugin",
+    "anysearch",
+    "web-search",
+    "quota",
+    "rotation"
+  ],
+  "dsh": {
+    "bundle": {
+      "patch": "./cordis.patch.yml",
+      "platforms": ["win32", "linux", "darwin"]
+    }
+  },
+  "scripts": {
+    "build": "node scripts/build.mjs",
+    "build:native": "node scripts/build-native.mjs",
+    "build:ts": "tsc -p tsconfig.json",
+    "typecheck": "tsc -p tsconfig.test.json --noEmit",
+    "lint": "oxlint src test scripts",
+    "test": "vitest run",
+    "test:unit": "vitest run test/unit",
+    "test:native": "vitest run test/integration/native",
+    "test:contract": "vitest run test/contract",
+    "test:dsh": "node scripts/test-dsh-contract.mjs",
+    "test:e2e": "node scripts/test-e2e-profile.mjs",
+    "coverage": "vitest run --coverage",
+    "package:check": "node scripts/check-package.mjs",
+    "quality": "pnpm typecheck && pnpm lint && pnpm test"
+  },
+  "dependencies": {
+    "@deepseek-ai/schemastery": "^3.19.0"
+  },
+  "peerDependencies": {
+    "@deepseek-ai/cordis": ">=4.0.1-rc.1 <5 || 4.0.5-alpha.1",
+    "@deepseek-ai/dsh-credentials": "*",
+    "@deepseek-ai/dsh-system-prompt": "*",
+    "@deepseek-ai/dsh-tool-web": "*",
+    "@deepseek-ai/dsh-tools": "*",
+    "@deepseek-ai/dsh-web": "*"
+  },
+  "devDependencies": {
+    "@arethetypeswrong/cli": "^0.18.5",
+    "@deepseek-ai/cordis": "4.0.5-alpha.1",
+    "@deepseek-ai/dsh-credentials": "0.2.2-rc.1",
+    "@deepseek-ai/dsh-system-prompt": "0.2.2-rc.1",
+    "@deepseek-ai/dsh-tool-web": "0.2.2-rc.1",
+    "@deepseek-ai/dsh-tools": "0.2.2-rc.1",
+    "@deepseek-ai/dsh-web": "0.2.2-rc.1",
+    "@napi-rs/cli": "^3.10.12",
+    "@types/node": "^24.0.0",
+    "@vitest/coverage-v8": "^4.1.8",
+    "knip": "^6.44.1",
+    "oxlint": "^1.92.0",
+    "publint": "^0.3.25",
+    "typescript": "^6.0.3",
+    "vitest": "^4.1.8"
+  }
+}
