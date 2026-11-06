@@ -1,0 +1,15 @@
+anysearch-loop
+Copyright (c) 2026 anysearch-loop contributors
+
+This product includes software derived from:
+
+  @anysearch/anysearch-dsh v0.1.8
+  GitHub: https://github.com/anysearch-team/anysearch-dsh
+  Commit: d20ab97727b36b4341977e53d7c9b7d2e93d3d03
+  License: MIT
+  Copyright (c) AnySearch Team
+
+The DSH-facing tool names, schemas, response-validation semantics, and parts of
+the TypeScript tool layer are derived from the upstream MIT-licensed project.
+The HTTP engine, quota ledger, endpoint pool, retry/failover, recovery probing,
+and persistence are original work.

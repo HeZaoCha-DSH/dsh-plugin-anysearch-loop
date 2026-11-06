@@ -1,0 +1,30 @@
+# Rust build output
+target/
+
+# Node dependencies and build output
+node_modules/
+lib/
+coverage/
+*.tsbuildinfo
+
+# Native build artifacts (prebuilt binaries are produced by CI, not committed)
+native/**/*.node
+native/**/*.dll
+native/**/*.so
+native/**/*.dylib
+
+# Local worktrees and scratch state
+.worktrees/
+.tmp/
+*.log
+*.tmp
+
+# Editor / OS
+.vscode/
+.idea/
+.DS_Store
+Thumbs.db
+
+# Test evidence
+.ci-reports/
+test-output/
