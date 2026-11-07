@@ -31,7 +31,9 @@ describe.skipIf(skipReason !== undefined)('soak harness', () => {
   let server: MockServer
 
   beforeAll(async () => {
-    server = await createMockServer()
+    // No per-request retention: a full record is ~2.8KB, so recording would make
+    // the test process dominate the RSS behaviour this soak measures.
+    server = await createMockServer({ recordRequests: false })
   })
 
   afterAll(async () => {
@@ -39,49 +41,85 @@ describe.skipIf(skipReason !== undefined)('soak harness', () => {
   })
 
   it('sustains a mixed workload without failures, leaks or hangs', async () => {
-    server.setScenario('success')
+    // Wide-open rate-limit headers keep the soak about stability rather than
+    // about QPS-window refills; error paths have their own suites.
+    server.setScenario('success-open')
     const engine = loadNativeEngine(
       resolvedConfigFixture({
         baseURL: server.url,
         pool: { maxAttempts: 2, requestTimeoutMs: 2000, operationBudgetMs: 8000, retryBaseDelayMs: 10, retryMaxDelayMs: 100 },
         recovery: { mode: 'off' },
+        // The local ledger is real: a soak exceeds one day's default quota.
+        quota: { persist: false, defaultDailyLimit: 1_000_000 },
       }),
     )
 
+    const gc = (globalThis as { gc?: () => void }).gc
+    const gcState = typeof gc === 'function' ? 'available' : 'unavailable'
+
+    /** Run one mixed-workload operation; returns whether it failed. */
+    async function runOne(index: number): Promise<boolean> {
+      const kind = index % 5
+      try {
+        if (kind === 0) await engine.search({ query: 'soak search' }, { requestId: 'req_soak_search_' + String(index) })
+        else if (kind === 1) await engine.extract({ url: 'https://example.com/alpha' }, { requestId: 'req_soak_extract_' + String(index) })
+        else if (kind === 2) await engine.listDomains({ requestId: 'req_soak_domains_' + String(index) })
+        else if (kind === 3) await engine.getSubDomains(['web'], { requestId: 'req_soak_sub_' + String(index) })
+        else await engine.quotaSnapshot({}, { requestId: 'req_soak_quota_' + String(index) })
+        return false
+      } catch {
+        return true
+      }
+    }
+
+    // Warm-up before sampling: JIT and allocator warm-up dominate the first few
+    // thousand operations, and measuring through them would report harness
+    // warm-up as plugin growth (see also test/soak/measure-rss.mjs).
+    const warmupEnd = Date.now() + Math.min(2000, durationSeconds * 250)
+    let warmupOps = 0
+    while (Date.now() < warmupEnd) {
+      await runOne(warmupOps)
+      warmupOps += 1
+    }
+    if (typeof gc === 'function') {
+      gc()
+      gc()
+    }
     const deadline = Date.now() + durationSeconds * 1000
     const rssBefore = process.memoryUsage().rss
     let operations = 0
     let failures = 0
+    // Bounded latency sample: the harness must not become the memory trend.
     const latencies: number[] = []
+    const maxLatencySamples = 20_000
 
     while (Date.now() < deadline) {
-      const kind = operations % 5
       const started = performance.now()
-      try {
-        if (kind === 0) await engine.search({ query: 'soak search' }, { requestId: 'req_soak_search_' + String(operations) })
-        else if (kind === 1) await engine.extract({ url: 'https://example.com/alpha' }, { requestId: 'req_soak_extract_' + String(operations) })
-        else if (kind === 2) await engine.listDomains({ requestId: 'req_soak_domains_' + String(operations) })
-        else if (kind === 3) await engine.getSubDomains(['web'], { requestId: 'req_soak_sub_' + String(operations) })
-        else await engine.quotaSnapshot({}, { requestId: 'req_soak_quota_' + String(operations) })
-      } catch {
-        failures += 1
-      }
-      latencies.push(performance.now() - started)
+      if (await runOne(operations)) failures += 1
+      if (latencies.length < maxLatencySamples) latencies.push(performance.now() - started)
       operations += 1
     }
 
+    if (typeof gc === 'function') {
+      gc()
+      gc()
+    }
     const rssGrowth = process.memoryUsage().rss - rssBefore
     const failureRate = operations === 0 ? 0 : failures / operations
     const sorted = [...latencies].sort((left, right) => left - right)
     const p95 = sorted[Math.max(0, Math.ceil(sorted.length * 0.95) - 1)] ?? 0
 
+    const bytesPerOp = operations === 0 ? 0 : Math.round(rssGrowth / operations)
     process.stdout.write(
       'soak: seconds=' + String(durationSeconds) +
         ' ops=' + String(operations) +
         ' failures=' + String(failures) +
         ' failureRate=' + (failureRate * 100).toFixed(2) + '%' +
+        ' warmupOps=' + String(warmupOps) +
         ' p95=' + p95.toFixed(2) + 'ms' +
-        ' rssGrowth=' + String(Math.round(rssGrowth / 1024)) + 'KiB\n',
+        ' rssGrowth=' + String(Math.round(rssGrowth / 1024)) + 'KiB' +
+        ' (' + String(bytesPerOp) + ' B/op; budget 10MiB per 100k ops ~= 105 B/op; gc=' + gcState +
+        ', mock recording=off)\n',
     )
 
     expect(operations).toBeGreaterThan(0)

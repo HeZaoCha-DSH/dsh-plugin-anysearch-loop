@@ -49,6 +49,8 @@ export const DEFAULT_WAIT_TIMEOUT_MS = 5000
  * @param {string} [options.scenario] initial default scenario
  * @param {string} [options.basePath] extra path prefix before /v1/*
  * @param {number} [options.requestBodyLimitBytes]
+ * @param {boolean} [options.recordRequests] retain request records (default true)
+ * @param {number} [options.maxRecords] cap retained records; 0 = unbounded
  * @param {boolean} [options.silent] suppress diagnostics (default true)
  * @returns {Promise<MockServer>}
  */
@@ -59,6 +61,8 @@ export async function createMockServer(options = {}) {
     scenario: initialScenario = DEFAULT_SCENARIO,
     basePath = '',
     requestBodyLimitBytes = DEFAULT_REQUEST_BODY_LIMIT_BYTES,
+    recordRequests = true,
+    maxRecords = 0,
   } = options
 
   getScenario(initialScenario)
@@ -67,6 +71,15 @@ export async function createMockServer(options = {}) {
   const endpointScenarios = new Map()
   const sequenceCounters = new Map()
   const records = []
+  const counters = {
+    total: 0,
+    dropped: 0,
+    authorized: 0,
+    anonymous: 0,
+    byOperation: Object.create(null),
+    byScenario: Object.create(null),
+    byEndpoint: Object.create(null),
+  }
   const sockets = new Set()
   const pendingResponses = new Set()
   let inFlight = 0
@@ -147,7 +160,21 @@ export async function createMockServer(options = {}) {
       concurrentAtStart,
       responseStatus: built.status,
     }
-    records.push(record)
+    counters.total += 1
+    if (record.authorization.scheme === 'bearer') counters.authorized += 1
+    else counters.anonymous += 1
+    counters.byOperation[routed.operation] = (counters.byOperation[routed.operation] ?? 0) + 1
+    counters.byScenario[selectedScenario] = (counters.byScenario[selectedScenario] ?? 0) + 1
+    const endpointKey = routed.endpointId ?? '(default)'
+    counters.byEndpoint[endpointKey] = (counters.byEndpoint[endpointKey] ?? 0) + 1
+    // Retention is opt-out for throughput harnesses: keeping every record would
+    // make the *test process* grow by kilobytes per request and swamp the
+    // memory behaviour a perf/soak run is trying to measure.
+    if (recordRequests && (maxRecords === 0 || records.length < maxRecords)) {
+      records.push(record)
+    } else {
+      counters.dropped += 1
+    }
 
     if (built.destroy) {
       settle()
@@ -281,26 +308,17 @@ export async function createMockServer(options = {}) {
           (filter.scenario === undefined || record.scenario === filter.scenario),
       )
     },
-    /** Count of recorded requests, total and per dimension. */
+    /** Count of received requests and per-dimension totals (records optional). */
     stats() {
-      const byOperation = {}
-      const byScenario = {}
-      const byEndpoint = {}
-      let authorized = 0
-      for (const record of records) {
-        byOperation[record.operation] = (byOperation[record.operation] ?? 0) + 1
-        byScenario[record.scenario] = (byScenario[record.scenario] ?? 0) + 1
-        const endpointKey = record.endpointId ?? '(default)'
-        byEndpoint[endpointKey] = (byEndpoint[endpointKey] ?? 0) + 1
-        if (record.authorization.scheme === 'bearer') authorized += 1
-      }
       return {
-        total: records.length,
-        authorized,
-        anonymous: records.length - authorized,
-        byOperation,
-        byScenario,
-        byEndpoint,
+        total: counters.total,
+        recorded: records.length,
+        dropped: counters.dropped,
+        authorized: counters.authorized,
+        anonymous: counters.anonymous,
+        byOperation: { ...counters.byOperation },
+        byScenario: { ...counters.byScenario },
+        byEndpoint: { ...counters.byEndpoint },
         inFlight,
         maxConcurrency,
       }
@@ -308,6 +326,13 @@ export async function createMockServer(options = {}) {
     /** Drop recorded requests and counters (keeps scenario selection). */
     clear() {
       records.length = 0
+      counters.total = 0
+      counters.dropped = 0
+      counters.authorized = 0
+      counters.anonymous = 0
+      for (const key of Object.keys(counters.byOperation)) delete counters.byOperation[key]
+      for (const key of Object.keys(counters.byScenario)) delete counters.byScenario[key]
+      for (const key of Object.keys(counters.byEndpoint)) delete counters.byEndpoint[key]
       sequenceCounters.clear()
       maxConcurrency = 0
     },

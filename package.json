@@ -46,7 +46,11 @@
   "dsh": {
     "bundle": {
       "patch": "./cordis.patch.yml",
-      "platforms": ["win32", "linux", "darwin"]
+      "platforms": [
+        "win32",
+        "linux",
+        "darwin"
+      ]
     }
   },
   "scripts": {
@@ -59,6 +63,8 @@
     "test:unit": "vitest run test/unit",
     "test:native": "vitest run test/integration/native",
     "test:contract": "vitest run test/contract",
+    "test:perf": "vitest run test/perf",
+    "test:soak": "vitest run test/soak",
     "test:dsh": "node scripts/test-dsh-contract.mjs",
     "test:e2e": "node scripts/test-e2e-profile.mjs",
     "coverage": "vitest run --coverage",

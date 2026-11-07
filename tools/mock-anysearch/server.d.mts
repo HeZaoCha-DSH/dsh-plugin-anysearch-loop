@@ -34,7 +34,12 @@ export interface MockRequestRecord {
 
 /** Aggregate request counters. */
 export interface MockServerStats {
+  /** Requests received since the last clear(), including unrecorded ones. */
   readonly total: number
+  /** Full records retained in memory. */
+  readonly recorded: number
+  /** Requests received but not retained because recording was off or capped. */
+  readonly dropped: number
   readonly authorized: number
   readonly anonymous: number
   readonly byOperation: Readonly<Record<string, number>>
@@ -63,6 +68,13 @@ export interface MockServerOptions {
   readonly basePath?: string
   /** Cap for an accepted request body. */
   readonly requestBodyLimitBytes?: number
+  /**
+   * Retain full request records in memory. Defaults to true; throughput and
+   * soak harnesses disable it so the test process does not grow per request.
+   */
+  readonly recordRequests?: boolean
+  /** Cap on retained records; 0 (default) means unbounded while recording. */
+  readonly maxRecords?: number
 }
 
 /** A running mock server. */

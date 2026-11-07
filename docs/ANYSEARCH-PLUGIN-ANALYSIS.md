@@ -173,7 +173,7 @@ Implication: "remaining search count" must be a hybrid:
 
 1. Local daily meter (estimated) using configured limits and chargeable successes.
 2. Authoritative exhaustion on HTTP 402.
-3. Authoritative QPS remaining from response headers (only once a header sample exists; a configured token bucket before that is an estimate).
+3. Authoritative QPS remaining from response headers (only once a header sample exists; until then the snapshot omits `rateLimit` rather than presenting a configured-bucket estimate as authoritative).
 4. Recovery probing after exhaustion, with the documented UTC reset as the primary signal.
 
 ## 7. Gaps that motivate this fork
@@ -217,7 +217,7 @@ flowchart LR
 | Failover | none | 402 rotate; 429 Retry-After/rotate; 401/403 auth-failed; 5xx/network bounded retry |
 | Recovery | none | off / on-demand / interval / manual probe, guarded |
 | Persistence | none | atomic state file + lock + corruption recovery |
-| Concurrency | per-call | global and per-endpoint semaphores |
+| Concurrency | per-call | global semaphore + per-endpoint lease/in-flight bound (queueing behavior tracked as Q-26) |
 | Tools | 3 | same 3 + `anysearch_quota`; optional `endpointId` |
 | web_fetch fallback | installed if absent | preserved (only when absent) |
 | Config compat | `apiKeyEnv`, `baseURL`, `maxRenderedContentChars` | preserved; extended with endpoints/pool/recovery/quota/state/http |

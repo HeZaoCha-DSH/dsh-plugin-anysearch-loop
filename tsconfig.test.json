@@ -5,6 +5,14 @@
     "rootDir": ".",
     "declaration": false
   },
-  "include": ["src/**/*.ts", "test/**/*.ts"],
-  "exclude": ["node_modules", "lib", "native"]
+  "include": [
+    "src/**/*.ts",
+    "test/**/*.ts",
+    "vitest.config.ts"
+  ],
+  "exclude": [
+    "node_modules",
+    "lib",
+    "native"
+  ]
 }

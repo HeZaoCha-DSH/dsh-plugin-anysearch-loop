@@ -185,6 +185,30 @@ describe('config validation', () => {
       'http://user:pass@proxy.example.com:8080',
     )
   })
+
+  it('accepts null HTTP path/proxy settings and rejects malformed values', () => {
+    expect(resolve({ http: { proxyUrl: null, noProxy: null, extraCaFile: null } }).http).toMatchObject({
+      proxyUrl: null,
+      noProxy: null,
+      extraCaFile: null,
+    })
+
+    expect(() => resolve({ http: { noProxy: 1 } })).toThrow(/http.noProxy/u)
+    expect(() => resolve({ http: { noProxy: '' } })).toThrow(/http.noProxy/u)
+    expect(() => resolve({ http: { noProxy: 'x'.repeat(5000) } })).toThrow(/http.noProxy/u)
+    expect(() => resolve({ http: { noProxy: 'localhost\n127.0.0.1' } })).toThrow(/http.noProxy/u)
+
+    expect(() => resolve({ http: { extraCaFile: 1 } })).toThrow(/http.extraCaFile/u)
+    expect(() => resolve({ http: { extraCaFile: 'relative/ca.pem' } })).toThrow(/http.extraCaFile/u)
+    expect(() => resolve({ http: { extraCaFile: 'C:\\ca\u0000.pem' } })).toThrow(/http.extraCaFile/u)
+  })
+
+  it('accepts null state.file and rejects malformed state paths', () => {
+    expect(resolve({ state: { file: null } }).state.file.length).toBeGreaterThan(0)
+    expect(() => resolve({ state: { file: 1 } })).toThrow(/state.file/u)
+    expect(() => resolve({ state: { file: 'relative/state.json' } })).toThrow(/state.file/u)
+    expect(() => resolve({ state: { file: 'C:\\state\u0000.json' } })).toThrow(/state.file/u)
+  })
 })
 
 describe('same-account daily quota', () => {

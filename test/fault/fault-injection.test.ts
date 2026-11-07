@@ -78,18 +78,27 @@ describe.skipIf(!nativeStatus.available)('fault injection: rotation survives one
     server.clear()
     server.setScenario('timeout')
     const engine = loadNativeEngine(
-      resolvedConfigFixture({ baseURL: server.url, pool: { maxAttempts: 1, requestTimeoutMs: 5000, operationBudgetMs: 8000 } }),
+      resolvedConfigFixture({
+        baseURL: server.url,
+        // Keep every operation genuinely in flight: this case isolates cancellation
+        // from pool saturation, which has its own suite.
+        pool: { maxAttempts: 1, maxConcurrentPerEndpoint: 8, maxConcurrent: 32, requestTimeoutMs: 5000, operationBudgetMs: 8000 },
+      }),
     )
     const searches = Array.from({ length: 6 }, (_value, index) => {
       const requestId = 'req_fault_cancel_' + String(index)
       const pending = engine.search({ query: 'cancel burst' }, { requestId })
-      return { requestId, pending }
+      // Attach the settlement handler immediately so an early rejection can never
+      // surface as an unhandled rejection.
+      const outcome = pending.then(
+        () => 'resolved',
+        (caught: unknown) => (caught as AnySearchError).code,
+      )
+      return { requestId, outcome }
     })
     await new Promise((resolve) => setTimeout(resolve, 100))
     for (const search of searches) engine.cancel(search.requestId)
-    const outcomes = await Promise.all(
-      searches.map((search) => search.pending.then(() => 'resolved').catch((caught: unknown) => (caught as AnySearchError).code)),
-    )
+    const outcomes = await Promise.all(searches.map((search) => search.outcome))
     for (const outcome of outcomes) expect(outcome).toBe('aborted')
 
     const snapshot = await engine.quotaSnapshot({}, { requestId: 'req_fault_cancel_snap' })

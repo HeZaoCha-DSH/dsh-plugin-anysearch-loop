@@ -76,6 +76,8 @@ describe.skipIf(!nativeStatus.available)('native pool, quota, cancel and concurr
       expect(typed.code).toBe('quota_exhausted')
       expect(typed.message.toLowerCase()).toContain('reset')
       expect(typed.message).toMatch(/\d{4}-\d{2}-\d{2}/u)
+      // The wait until the next UTC reset is actionable, not just descriptive.
+      expect(typed.retryAfterMs ?? 0).toBeGreaterThan(0)
     }
   })
 
@@ -182,9 +184,32 @@ describe.skipIf(!nativeStatus.available)('native pool, quota, cancel and concurr
     expect(result.results.length).toBeGreaterThan(0)
   })
 
-  it('bounds per-endpoint concurrency', async () => {
+  it('waits for the advertised QPS window instead of failing the caller', async () => {
     server.clear()
-    server.setScenario('success-slow')
+    // First response advertises zero remaining with a one-second reset; the next
+    // call must wait for that window (well inside the operation budget) rather
+    // than reject with an internal pool error.
+    server.setScenario('success-qps-exhausted')
+    const engine = loadNativeEngine(
+      resolvedConfigFixture({
+        baseURL: server.url,
+        pool: { maxAttempts: 1, requestTimeoutMs: 2000, operationBudgetMs: 9000 },
+      }),
+    )
+    const first = await engine.search({ query: 'first' }, { requestId: 'req_it_qps_1' })
+    expect(first.results.length).toBeGreaterThan(0)
+
+    server.setScenario('success')
+    const waited = await engine.search({ query: 'second' }, { requestId: 'req_it_qps_2' })
+    expect(waited.results.length).toBeGreaterThan(0)
+    expect(server.stats().total).toBe(2)
+  })
+
+  it('bounds per-endpoint concurrency without failing saturated callers', async () => {
+    server.clear()
+    // Wide-open rate-limit headers isolate the endpoint concurrency limiter from
+    // QPS-window throttling.
+    server.setScenario('success-open')
     const engine = loadNativeEngine(
       resolvedConfigFixture({
         baseURL: server.url,

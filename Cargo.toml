@@ -11,7 +11,7 @@ authors = ["anysearch-loop contributors"]
 publish = false
 
 [workspace.dependencies]
-anysearch-core = { path = "crates/anysearch-core" }
+anysearch-core = { path = "crates/anysearch-core", version = "0.1.0" }
 async-trait = "0.1"
 bytes = "1"
 fastrand = "2"

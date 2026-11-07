@@ -43,8 +43,14 @@ await server.close()
 
 ## Scenarios
 
+34 named scenarios in total (9 success + 12 HTTP error + 9 transport/protocol +
+4 extract business error). SCENARIO_NAMES in scenarios.mjs is the source of
+truth; the families below list them for orientation.
+
 Success: success, success-empty, success-url-less, success-invalid-url,
-success-content, success-multi, success-slow, success-qps-exhausted.
+success-content, success-multi, success-slow, success-qps-exhausted,
+success-open (wide-open rate-limit headers for throughput and pool-limit
+isolation).
 
 HTTP errors: error-400, error-401, error-402-credentials (credential-looking
 body, must never surface), error-403, error-415, error-429-retry-after,
@@ -57,6 +63,13 @@ oversized-body, flaky-500-then-success.
 
 Extract business errors: extract-blocked, extract-invalid-url, extract-too-large,
 extract-unsupported.
+
+## Quota semantics modelled here
+
+The mock only reproduces the public v1 surface. Daily remaining is the plugin's
+local estimate; only HTTP 402 is authoritative exhaustion, and X-Ratelimit-*
+headers are authoritative QPS. Tests assert the quota output keeps saying so; do
+not use mock data to claim authoritative daily usage.
 
 ## Security
 

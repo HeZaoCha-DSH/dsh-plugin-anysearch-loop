@@ -65,7 +65,21 @@ describe.skipIf(!nativeStatus.available)('native fault matrix', () => {
     it('maps ' + expectation.scenario + ' to ' + expectation.code, async () => {
       const error = await expectError(expectation.scenario)
       expect(error.code).toBe<AnySearchErrorCode>(expectation.code)
-      if (expectation.status > 0) expect(error.httpStatus).toBe(expectation.status)
+      if (expectation.terminal === 'endpoint') {
+        // One upstream response owns this error, so its status must be preserved.
+        if (expectation.status > 0) expect(error.httpStatus).toBe(expectation.status)
+      } else {
+        // Aggregate pool-level terminal errors describe the whole pool rather than
+        // one response; assert the contract-mandated aggregate message instead.
+        if (expectation.code === 'auth_failed') {
+          expect(error.message).toMatch(/authentication/iu)
+        }
+        if (expectation.code === 'quota_exhausted') {
+          expect(error.message).toMatch(/reset/iu)
+          expect(error.message).toMatch(/\d{4}-\d{2}-\d{2}/u)
+          expect(error.retryAfterMs ?? 0).toBeGreaterThan(0)
+        }
+      }
       expect(error.attempts).toBeGreaterThanOrEqual(1)
       for (const marker of FORBIDDEN_LEAK_MARKERS) {
         expect(error.message, 'error message leaked 402 body content').not.toContain(marker)

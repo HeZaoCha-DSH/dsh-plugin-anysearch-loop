@@ -303,6 +303,10 @@ export const SCENARIOS = Object.freeze({
     description: '200 whose QPS headers report zero remaining (bucket update)',
     ...ok(undefined, { ratelimit: { limit: 10, remaining: 0, resetInSeconds: 1 } }),
   }),
+  'success-open': Object.freeze({
+    description: '200 with a wide-open QPS window (throughput and pool-limit isolation)',
+    ...ok(undefined, { ratelimit: { limit: 1000, remaining: 999, resetInSeconds: 60 } }),
+  }),
 
   // ---- HTTP error families ---------------------------------------------
   'error-400': Object.freeze({

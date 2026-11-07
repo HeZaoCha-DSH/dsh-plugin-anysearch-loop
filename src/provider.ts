@@ -91,7 +91,7 @@ export function mapAnySearchResponse(response: SearchResult): WebSearchResult {
 }
 
 function hasSourceURL(result: SearchResultItem): result is SearchResultItem & { url: string } {
-  return result.url !== undefined
+  return result.url !== undefined && result.url.length > 0
 }
 
 function normalize(error: unknown): AnySearchError {

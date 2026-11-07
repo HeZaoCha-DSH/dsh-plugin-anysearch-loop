@@ -44,10 +44,15 @@ public AnySearch API (AGENTS.md rule 12).
 
 ## Mock upstream
 
-tools/mock-anysearch serves the four v1 endpoints with 30 named scenarios,
-per-endpoint /ep/<id> routing, delay/hang/socket-reset injection, and
-request/header/concurrency recording. It is the only upstream automated tests
-use.
+tools/mock-anysearch serves the four v1 endpoints with 34 named scenarios
+(9 success + 12 HTTP error + 9 transport/protocol + 4 extract business error;
+SCENARIO_NAMES in scenarios.mjs is the source of truth), per-endpoint /ep/<id>
+routing, delay/hang/socket-reset injection, and request/header/concurrency
+recording. It is the only upstream automated tests use.
+
+Quota honesty: the mock only models the public API. Daily remaining is the
+plugin's local estimate; only HTTP 402 is authoritative exhaustion, and
+X-Ratelimit-* is authoritative QPS. Tests assert the renderer keeps saying so.
 
 ## Security rules enforced by these tests
 

@@ -47,13 +47,16 @@ export function endpointLine(endpointId: string | undefined, endpointCount: numb
 
 /** Whether a canonical result has a citeable web source URL. */
 export function hasSourceURL(result: SearchResultItem): result is SearchResultItem & { url: string } {
-  return result.url !== undefined
+  return result.url !== undefined && result.url.length > 0
 }
 
 /** Detect content that may be rendered for the model under the current includeContent policy. */
 export function hasRenderableContent(results: readonly SearchResultItem[], includeContent: boolean): boolean {
   return results.some(
-    (item) => item.content !== undefined && item.content.length > 0 && (includeContent || item.url === undefined),
+    (item) =>
+      item.content !== undefined &&
+      item.content.length > 0 &&
+      (includeContent || item.url === undefined || item.url.length === 0),
   )
 }
 

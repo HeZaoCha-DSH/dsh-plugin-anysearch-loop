@@ -128,3 +128,30 @@ describe('toWebError', () => {
     expect(web.cause).toBe(original)
   })
 })
+
+describe('toWebError fetch upstream-code mapping', () => {
+  const cases: ReadonlyArray<readonly [string, string]> = [
+    ['invalid_extract_url', 'WEB_INVALID_URL'],
+    ['extract_target_blocked', 'WEB_BLOCKED_URL'],
+    ['extract_content_too_large', 'WEB_FETCH_TOO_LARGE'],
+    ['extract_unsupported_content', 'WEB_UNSUPPORTED_CONTENT_TYPE'],
+    ['extract_timeout', 'WEB_FETCH_TIMEOUT'],
+  ]
+
+  for (const [upstreamCode, expected] of cases) {
+    it('maps ' + upstreamCode + ' to ' + expected, () => {
+      const error = new AnySearchError('failure', { code: 'upstream_error', upstreamCode })
+      expect(toWebError(error, 'fetch').code).toBe(expected)
+    })
+  }
+
+  it('maps extract_canceled to WEB_ABORTED', () => {
+    const error = new AnySearchError('cancelled', { code: 'upstream_error', upstreamCode: 'extract_canceled' })
+    expect(toWebError(error, 'fetch').code).toBe('WEB_ABORTED')
+  })
+
+  it('maps an unknown upstream code to WEB_PROVIDER_ERROR', () => {
+    const error = new AnySearchError('failure', { code: 'upstream_error', upstreamCode: 'something_else' })
+    expect(toWebError(error, 'fetch').code).toBe('WEB_PROVIDER_ERROR')
+  })
+})

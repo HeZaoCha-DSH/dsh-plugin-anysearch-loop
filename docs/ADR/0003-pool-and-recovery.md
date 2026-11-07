@@ -15,7 +15,7 @@ Implement an endpoint/account pool in Rust:
 - Eligibility filters: enabled, account not exhausted, not auth-failed, not circuit-open, QPS token available.
 - Strategies: round-robin (default), least-used, latency EWMA.
 - Per-endpoint token bucket seeded from `requestsPerSecond` and updated from `X-Ratelimit-*`.
-- Global and per-endpoint semaphores.
+- Global semaphore plus a per-endpoint in-flight lease bound (implemented as a pool lease counter; bounded waiting is a tracked follow-up, Q-26).
 - Error matrix: 402 rotates immediately; 429 honors Retry-After or rotates; 401/403 marks auth-failed; 5xx/network/timeout uses bounded exponential backoff with jitter; 400/415 does not retry.
 - Recovery: on-demand probe by default; optional interval timer; manual probe via `anysearch_quota`; global probe mutex and per-endpoint minimum interval prevent storms.
 

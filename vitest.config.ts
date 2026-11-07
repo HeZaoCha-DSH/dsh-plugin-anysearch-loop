@@ -11,6 +11,14 @@ export default defineConfig({
       reporter: ['text', 'json-summary'],
       include: ['src/**/*.ts'],
       exclude: ['src/**/*.d.ts'],
+      // Enforce the TypeScript budgets in docs/TEST-PLAN.md. `pnpm coverage`
+      // fails when a regression drops below any of these thresholds.
+      thresholds: {
+        lines: 85,
+        branches: 80,
+        functions: 85,
+        statements: 85,
+      },
     },
   },
 })

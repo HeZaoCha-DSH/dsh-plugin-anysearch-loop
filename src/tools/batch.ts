@@ -279,7 +279,7 @@ export function formatBatchSearchOutput(
       continue
     }
     const sources = item.results.filter(hasSourceURL)
-    const urlLessResults = item.results.filter((result) => result.url === undefined)
+    const urlLessResults = item.results.filter((result) => !hasSourceURL(result))
     if (sources.length > 0) lines.push('Sources:')
     for (const result of sources) {
       lines.push(
@@ -295,10 +295,10 @@ export function formatBatchSearchOutput(
       }
     }
     for (const result of item.results) {
-      if (args.items[item.index]?.includeContent !== true && result.url !== undefined) continue
+      if (args.items[item.index]?.includeContent !== true && hasSourceURL(result)) continue
       if (remaining === 0 || result.content === undefined || result.content.length === 0) continue
       const shown = result.content.slice(0, remaining)
-      lines.push(`### ${result.title.length > 0 ? result.title : (result.url ?? 'Untitled result')}\n${shown}`)
+      lines.push(`### ${result.title.length > 0 ? result.title : (hasSourceURL(result) ? result.url : 'Untitled result')}\n${shown}`)
       remaining -= shown.length
     }
   }

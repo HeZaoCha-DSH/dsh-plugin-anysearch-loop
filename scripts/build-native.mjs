@@ -65,14 +65,20 @@ if (artifactName === undefined) {
   process.exit(1)
 }
 
-const builtPath = join(targetDir, profile, artifactName)
-if (!existsSync(builtPath)) {
+// napi-rs tooling may emit either the platform cdylib name or
+// `anysearch_napi.node`; copy whichever cargo/napi produced most recently.
+const candidatePaths = [artifactName, 'anysearch_napi.node']
+  .map((name) => join(targetDir, profile, name))
+  .filter((candidate) => existsSync(candidate))
+if (candidatePaths.length === 0) {
   console.error(
-    `build:native failed: cargo reported success but ${builtPath} does not exist. ` +
+    `build:native failed: cargo reported success but neither ${join(targetDir, profile, artifactName)} ` +
+      `nor ${join(targetDir, profile, 'anysearch_napi.node')} exists. ` +
       'Check the crate lib name (anysearch-napi) and CARGO_TARGET_DIR.',
   )
   process.exit(1)
 }
+const builtPath = candidatePaths.sort((left, right) => statSync(right).mtimeMs - statSync(left).mtimeMs)[0]
 
 const destinationDir = join(root, 'native', platformArch)
 const destinationPath = join(destinationDir, 'anysearch_core.node')

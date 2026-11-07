@@ -166,7 +166,7 @@ ANYSEARCH_API_KEY_BACKUP: "as_sk_..."
   - 系统时钟偏差、跨日边界；
   - 同账号端点被拆成不同 `account` 导致重复计算。
 - **authoritative（仅耗尽状态）**：收到该账号的 HTTP 402 后，剩余置 0，直到下一个 UTC 00:00。这是唯一的权威"每日耗尽"信号。
-- **QPS 余量**：来自最近一次响应头 `X-Ratelimit-*`（每秒窗口，权威），与每日估算相互独立。若该端点尚未返回限流头，快照中的 QPS 值只是本地令牌桶估算，不能当作权威值。
+- **QPS 余量**：来自最近一次响应头 `X-Ratelimit-*`（每秒窗口，权威），与每日估算相互独立。若该端点尚未返回限流头，快照不会展示其 QPS 余量；本地令牌桶不冒充权威值。
 
 `anysearch_quota` 的输出必须同时展示 `estimated/authoritative` 标记与 UTC 重置时间；不要把估算值称为账户真实用量。
 
@@ -210,6 +210,7 @@ AnySearch 控制台不提供免登录的用量 API，因此插件**无法**知�
 | 超时 | 有界重试 | 是 | timeout |
 | 400/415/本地校验 | 否 | 否 | 请求本身错误 |
 | 取消 | 否 | 否 | 不写配额、不重试 |
+| 容量/QPS 饱和（含 200 + `X-Ratelimit-Remaining: 0`） | 预算内等待 | 超预算返回 `rate_limited`（带 retryAfterMs） | 不把限流窗口当作 internal |
 
 全部端点耗尽时返回 `quota_exhausted`，消息包含下一个 UTC 重置时间；可用探测尝试恢复（见下节）。
 

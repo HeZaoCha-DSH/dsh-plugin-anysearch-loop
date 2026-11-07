@@ -59,15 +59,19 @@ flowchart TD
 
 | 套件 | 命令 | 用例数 | 当前状态 |
 |---|---|---|---|
-| 单元 | `pnpm test:unit` | 62 | 可运行 |
-| 契约 | `pnpm test:contract` | 22 | 可运行（最小 Cordis 上下文） |
-| 集成 / 原生 | `pnpm test:native` | 32 | **跳过**：原生 addon 尚未构建 |
-| 故障注入 | `pnpm test` 内（原生可用后） | 11 | **跳过**：同上 |
-| 性能 | `ANYSEARCH_PERF=1 pnpm test` | 3 | 阈值暂定，待首次实测 |
-| Soak | `ANYSEARCH_SOAK=1 ANYSEARCH_SOAK_SECONDS=<n> pnpm test` | 1 | 阈值暂定，待首次实测 |
-| DSH 契约脚本 | `pnpm test:dsh` | 20 checks | 可运行 |
-| E2E profile 脚本 | `pnpm test:e2e` | 13 steps | 可运行（隔离 `DSH_HOME`） |
-| 密钥扫描 | `node scripts/scan-secrets.mjs` | 8 patterns | 可运行 |
+| 全量默认 | `pnpm test` | 228（220 pass / 8 skip） | **PASS**，2026-11-07 08:23（perf/soak 默认 skip） |
+| 单元 | `pnpm test:unit` | 105 | 通过（含 config/errors/tools/native-loader/tool-surface） |
+| 契约 | `pnpm test:contract` | 24 | 通过（含 20 次 HMR、dispose、Provider/工具契约） |
+| 集成 / 原生 | `pnpm test:native` | 49 | **通过（49/49）**（含并发排队、QPS 等待、402 reset 提示） |
+| 故障注入 | `pnpm exec vitest run test/fault` | 11 | 通过 |
+| 性能 | `ANYSEARCH_PERF=1 pnpm test:perf` | 3 | **通过（3/3）**：quotaSnapshot p95 **0.078–0.136ms**；search/bare-HTTP ratio **0.04–0.07**；5k RSS 2,064KiB |
+| 性能 100k 全量 | `ANYSEARCH_PERF=1 ANYSEARCH_PERF_FULL=1 pnpm test:perf` | 3 | **通过（3/3）**：100k ops heap growth **34KiB**；RSS observation 15,004KiB（V8/allocator 保留，4× allowance） |
+| Soak | `ANYSEARCH_SOAK=1 ANYSEARCH_SOAK_SECONDS=<n> pnpm test:soak` | 1 | **通过（15s 预跑）**：18,729 ops / 0 failures / p95 0.56ms / RSS +1,612KiB（88 B/op；mock recording=off）；1h 验收执行见 ACCEPTANCE §6 |
+| DSH 契约脚本 | `pnpm test:dsh` | 20 checks | **PASS（20/0/0）** |
+| E2E profile 脚本 | `pnpm test:e2e` | 13 steps | **PASS（12 passed / 1 skipped），隔离 `DSH_HOME`；live 步骤默认 skip** |
+| 密钥扫描 | `node scripts/scan-secrets.mjs` | 8 patterns | **PASS**（114 files，0 findings） |
+| 类型/静态/打包 | `pnpm typecheck` / `pnpm lint` / `pnpm package:check -- --require-native` | — | **PASS**（0 lint warnings；package 0 warnings） |
+| 聚合门禁 | `node scripts/quality.mjs` | 18 steps | **PASS 18/18**（2026-11-07 08:23；日志 test-output/quality/2026-11-07T00-23-31-113Z） |
 
 环境开关：
 
@@ -90,7 +94,7 @@ flowchart TD
 
 ## 4. Mock 服务器场景（必须全部可编程）
 
-实现：`tools/mock-anysearch`，30 个命名场景 + 按端点故障路由。它是自动化测试**唯一**允许的“上游”；真实 AnySearch live E2E 仅在 `ANYSEARCH_E2E=1` 时显式运行（AGENTS.md 规则 12）。
+实现：`tools/mock-anysearch`，当前 **34 个命名场景**（以 `scenarios.mjs` 的 `SCENARIO_NAMES` 为准）+ 按端点故障路由。它是自动化测试**唯一**允许的“上游”；真实 AnySearch live E2E 仅在 `ANYSEARCH_E2E=1` 时显式运行（AGENTS.md 规则 12）。
 
 | 场景 | 关键行为 | 用途 |
 |---|---|---|
@@ -170,6 +174,7 @@ flowchart TD
 | RTL-08 | 超时分层：连接/单请求/总预算 | 集成 | 按配置触发对应错误 | P0 |
 | RTL-09 | `maxAttempts` 与总预算共同生效 | 集成 | 不超界 | P0 |
 | RTL-10 | 重试风暴防护（并发 100 请求） | 压力 | 请求数有界、无饥饿 | P1 |
+| RTL-11 | 200 但 `X-Ratelimit-Remaining: 0` | 集成 | 在 reset 窗口内等待（受预算约束），超预算返回 rate_limited/timeout，而非 internal | P0 |
 
 ### 5.5 端点池 / 健康 / 熔断
 
@@ -288,6 +293,8 @@ flowchart TD
 | TypeScript `src/` | ≥85% | ≥80% | 排除纯类型文件与生成代码 |
 | 工具渲染/配额渲染 | 100% 关键分支 | — | 诚实性文案必须被测 |
 
+实测（2026-11-07，Lead 最终数据）：Rust core lines **93.64%** / functions **93.46%** / regions **94.48%**（`cargo llvm-cov -p anysearch-core`；N-API FFI 不纳入）；TypeScript lines **91.01%** / branches **81.95%** / functions **90.51%** / statements **87.29%**（vitest 阈值 lines 85/branches 80/functions 85/statements 85 全部通过）。Windows MSVC 上 llvm-cov 不报告 branch 覆盖率，Rust 分支指标在 Linux CI 测量。
+
 覆盖率不得通过排除文件、删断言或放宽阈值达标；排除项必须写入本文件与质量报告。
 
 ## 8. 性能与稳定性门槛
@@ -328,8 +335,8 @@ pnpm package:check
 node scripts/quality.mjs   # 聚合门禁，日志在 test-output/quality/<timestamp>/
 
 # 可选深度套件（默认跳过）
-$env:ANYSEARCH_PERF=1; pnpm test
-$env:ANYSEARCH_SOAK=1; $env:ANYSEARCH_SOAK_SECONDS=3600; pnpm test
+$env:ANYSEARCH_PERF=1; pnpm test:perf
+$env:ANYSEARCH_SOAK=1; $env:ANYSEARCH_SOAK_SECONDS=3600; pnpm test:soak
 $env:ANYSEARCH_E2E=1; pnpm test   # live AnySearch，显式 opt-in
 ```
 
@@ -345,11 +352,14 @@ $env:ANYSEARCH_E2E=1; pnpm test   # live AnySearch，显式 opt-in
 
 ## 10. 风险与未覆盖项（初始）
 
-当前已知缺口（qa-tests 报告，2026-11-07）：
+当前已知缺口（qa-tests/Lead 数据，2026-11-07）：
 
-1. 原生 addon 尚未构建，62 个集成/故障/性能/soak 用例处于 skip 状态；这些用例在 Phase 3 原生构建后必须全部执行。
+1. 原生 addon 已构建；GAP A（Q-25 耗尽消息缺 reset）、GAP B（Q-26 并发饱和返回 internal）、GAP C（Q-27 不等待 QPS 窗口）已修复，`pnpm test:native` 49/49 通过。
 2. 响应体超限在 `docs/contracts/error-taxonomy.md` 中归入 `upstream_error`（请求本身有效，失败发生在响应读取/解析阶段）；`OVERSIZED_BODY_ACCEPTED_CODES` 固定为仅接受 `upstream_error`，与契约一致。
-3. `test/perf` 的阈值来自计划值，尚未经过首次真实测量；质量报告必须记录原始数据后再宣称达标。
+3. `test/perf` 首次实测通过（quota p95 0.133ms；search/bare-HTTP ratio 0.06）；`ANYSEARCH_PERF_FULL=1` 的 100k RSS 样本尚未运行，验收级 RSS 结论仍待补。
+4. soak 的 RSS 增长包含 mock 服务器对每个请求的记录（`records[]`，含 body）；已为 soak/perf 提供 `recordRequests: false` 模式（Q-28）。15s 预跑 18,729 ops / 0 failures / RSS +1,612KiB（88 B/op）；1h 验收执行见 ACCEPTANCE §6。
+5. 覆盖率已达标：Rust core 93.64% lines；TS 91.01%/81.95%（Q-29 关闭）。Windows MSVC 不报告 Rust branch，需在 Linux CI 测量。
+6. 依赖审计：`cargo audit` 报 RUSTSEC-2026-0009（time 0.3.45，升级 ≥0.3.47 进行中）；`cargo deny` advisories+bans 失败，licenses/sources 通过（Q-30）。
 
 - 真实 AnySearch API 的行为漂移（默认不跑 live E2E）。
 - 多进程真实锁竞争（以模拟与两进程测试近似）。

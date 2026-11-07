@@ -261,6 +261,27 @@ describe('conflict detection', () => {
 })
 
 describe('lifecycle', () => {
+  it('honors applyWithEngine registration switches', async () => {
+    active = await mount({
+      registerWebTools: false,
+      applyOptions: { registerFetchFallback: false, intervalTimer: false },
+    })
+    expect(active.harness.ctx.tools.get('web_fetch')).toBeUndefined()
+    await active.fiber.dispose()
+  })
+
+  it('swallows flush/shutdown failures during dispose', async () => {
+    const engine = createFakeEngine()
+    engine.flush = async () => {
+      throw new AnySearchError('flush failed', { code: 'internal' })
+    }
+    engine.shutdown = async () => {
+      throw new AnySearchError('shutdown failed', { code: 'internal' })
+    }
+    active = await mount({ engine })
+    await expect(active.fiber.dispose()).resolves.toBeUndefined()
+  })
+
   it('removes every registration and flushes the engine on dispose', async () => {
     active = await mount()
     const { harness, engine, fiber } = active
@@ -279,7 +300,7 @@ describe('lifecycle', () => {
     await harness.dispose()
   })
 
-  it('survives HMR reloads without duplicate registrations', async () => {
+  it('survives 20 HMR reloads without duplicate registrations', async () => {
     const harness = await createContractHarness({ registerWebTools: true })
     const engine = createFakeEngine()
     const resolved = resolvedConfigFixture({})
@@ -292,7 +313,7 @@ describe('lifecycle', () => {
     }
     try {
       let fiber = await harness.loadPlugin(plugin)
-      for (let cycle = 0; cycle < 5; cycle += 1) {
+      for (let cycle = 0; cycle < 20; cycle += 1) {
         await fiber.dispose()
         fiber = await harness.loadPlugin(plugin)
         expect(harness.toolNames().filter((toolName) => toolName === ANYSEARCH_SEARCH_TOOL_NAME)).toHaveLength(1)
@@ -300,8 +321,8 @@ describe('lifecycle', () => {
       }
       const search = await harness.web.search({ query: 'after hmr' })
       expect(search.sources.length).toBeGreaterThan(0)
-      expect(engine.flushCount).toBe(5)
-      expect(engine.shutdownCount).toBe(5)
+      expect(engine.flushCount).toBe(20)
+      expect(engine.shutdownCount).toBe(20)
       await fiber.dispose()
     } finally {
       await harness.dispose()

@@ -208,6 +208,13 @@ export interface ErrorScenarioExpectation {
   readonly scenario: string
   /** HTTP status the mock returns; 0 for a transport failure with no response. */
   readonly status: number
+  /**
+   * Whether the terminal engine error describes one upstream response
+   * ('endpoint': carries httpStatus/endpointId) or the aggregate pool state
+   * ('pool': "all endpoints failed authentication" / "quota exhausted for all
+   * accounts"; no single response owns it).
+   */
+  readonly terminal: 'endpoint' | 'pool'
   /** Engine error code the core must surface. */
   readonly code: AnySearchErrorCode
   /** Whether the core may retry the same endpoint within the operation budget. */
@@ -222,25 +229,25 @@ export interface ErrorScenarioExpectation {
 
 /** The full error matrix the integration suite must cover. */
 export const ERROR_SCENARIO_EXPECTATIONS: readonly ErrorScenarioExpectation[] = Object.freeze([
-  { scenario: 'error-400', status: 400, code: 'invalid_request', retryable: false, rotates: false, chargeable: false, note: '400 is a caller bug; no retry, no rotation' },
-  { scenario: 'error-401', status: 401, code: 'auth_failed', retryable: false, rotates: true, chargeable: false, note: '401 marks the endpoint auth-failed' },
-  { scenario: 'error-402-credentials', status: 402, code: 'quota_exhausted', retryable: false, rotates: true, chargeable: false, note: '402 is authoritative exhaustion; body discarded unparsed' },
-  { scenario: 'error-403', status: 403, code: 'auth_failed', retryable: false, rotates: true, chargeable: false, note: '403 is an auth failure' },
-  { scenario: 'error-415', status: 415, code: 'invalid_request', retryable: false, rotates: false, chargeable: false, note: '415 is a caller bug' },
-  { scenario: 'error-429-retry-after', status: 429, code: 'rate_limited', retryable: true, rotates: true, chargeable: false, note: 'honour Retry-After within budget, otherwise rotate' },
-  { scenario: 'error-429-http-date', status: 429, code: 'rate_limited', retryable: true, rotates: true, chargeable: false, note: 'Retry-After may be an HTTP date' },
-  { scenario: 'error-429-ratelimit-reset', status: 429, code: 'rate_limited', retryable: true, rotates: true, chargeable: false, note: 'X-Ratelimit-Reset supplies the wait' },
-  { scenario: 'error-500', status: 500, code: 'upstream_error', retryable: true, rotates: true, chargeable: false, note: '5xx uses bounded backoff' },
-  { scenario: 'error-502', status: 502, code: 'upstream_error', retryable: true, rotates: true, chargeable: false, note: '502 uses bounded backoff' },
-  { scenario: 'error-503', status: 503, code: 'upstream_error', retryable: true, rotates: true, chargeable: false, note: '503 uses bounded backoff' },
-  { scenario: 'timeout', status: 0, code: 'timeout', retryable: true, rotates: true, chargeable: false, note: 'request timeout is retryable within the budget' },
-  { scenario: 'network-reset', status: 0, code: 'network_error', retryable: true, rotates: true, chargeable: false, note: 'socket reset is a network error' },
-  { scenario: 'malformed-json', status: 200, code: 'upstream_error', retryable: true, rotates: true, chargeable: false, note: 'invalid JSON is an invalid envelope' },
-  { scenario: 'empty-body', status: 200, code: 'upstream_error', retryable: true, rotates: true, chargeable: false, note: 'an empty body cannot be a valid envelope' },
-  { scenario: 'invalid-envelope', status: 200, code: 'upstream_error', retryable: true, rotates: true, chargeable: false, note: 'data must be an object' },
-  { scenario: 'data-not-object', status: 200, code: 'upstream_error', retryable: true, rotates: true, chargeable: false, note: 'data must be an object, not an array' },
-  { scenario: 'code-nonzero', status: 200, code: 'upstream_error', retryable: true, rotates: true, chargeable: false, note: 'code != 0 is an upstream business failure' },
-  { scenario: 'extract-blocked', status: 200, code: 'upstream_error', retryable: false, rotates: true, chargeable: false, note: 'extract business errors are not retried' },
+  { scenario: 'error-400', status: 400, terminal: 'endpoint', code: 'invalid_request', retryable: false, rotates: false, chargeable: false, note: '400 is a caller bug; no retry, no rotation' },
+  { scenario: 'error-401', status: 401, terminal: 'pool', code: 'auth_failed', retryable: false, rotates: true, chargeable: false, note: '401 marks the endpoint auth-failed; the terminal error is the aggregate auth failure' },
+  { scenario: 'error-402-credentials', status: 402, terminal: 'pool', code: 'quota_exhausted', retryable: false, rotates: true, chargeable: false, note: '402 is authoritative exhaustion; body discarded unparsed; terminal error names the UTC reset' },
+  { scenario: 'error-403', status: 403, terminal: 'pool', code: 'auth_failed', retryable: false, rotates: true, chargeable: false, note: '403 is an auth failure; aggregate once every endpoint fails' },
+  { scenario: 'error-415', status: 415, terminal: 'endpoint', code: 'invalid_request', retryable: false, rotates: false, chargeable: false, note: '415 is a caller bug' },
+  { scenario: 'error-429-retry-after', status: 429, terminal: 'endpoint', code: 'rate_limited', retryable: true, rotates: true, chargeable: false, note: 'honour Retry-After within budget, otherwise rotate' },
+  { scenario: 'error-429-http-date', status: 429, terminal: 'endpoint', code: 'rate_limited', retryable: true, rotates: true, chargeable: false, note: 'Retry-After may be an HTTP date' },
+  { scenario: 'error-429-ratelimit-reset', status: 429, terminal: 'endpoint', code: 'rate_limited', retryable: true, rotates: true, chargeable: false, note: 'X-Ratelimit-Reset supplies the wait' },
+  { scenario: 'error-500', status: 500, terminal: 'endpoint', code: 'upstream_error', retryable: true, rotates: true, chargeable: false, note: '5xx uses bounded backoff' },
+  { scenario: 'error-502', status: 502, terminal: 'endpoint', code: 'upstream_error', retryable: true, rotates: true, chargeable: false, note: '502 uses bounded backoff' },
+  { scenario: 'error-503', status: 503, terminal: 'endpoint', code: 'upstream_error', retryable: true, rotates: true, chargeable: false, note: '503 uses bounded backoff' },
+  { scenario: 'timeout', status: 0, terminal: 'endpoint', code: 'timeout', retryable: true, rotates: true, chargeable: false, note: 'request timeout is retryable within the budget' },
+  { scenario: 'network-reset', status: 0, terminal: 'endpoint', code: 'network_error', retryable: true, rotates: true, chargeable: false, note: 'socket reset is a network error' },
+  { scenario: 'malformed-json', status: 200, terminal: 'endpoint', code: 'upstream_error', retryable: true, rotates: true, chargeable: false, note: 'invalid JSON is an invalid envelope' },
+  { scenario: 'empty-body', status: 200, terminal: 'endpoint', code: 'upstream_error', retryable: true, rotates: true, chargeable: false, note: 'an empty body cannot be a valid envelope' },
+  { scenario: 'invalid-envelope', status: 200, terminal: 'endpoint', code: 'upstream_error', retryable: true, rotates: true, chargeable: false, note: 'data must be an object' },
+  { scenario: 'data-not-object', status: 200, terminal: 'endpoint', code: 'upstream_error', retryable: true, rotates: true, chargeable: false, note: 'data must be an object, not an array' },
+  { scenario: 'code-nonzero', status: 200, terminal: 'endpoint', code: 'upstream_error', retryable: true, rotates: true, chargeable: false, note: 'code != 0 is an upstream business failure' },
+  { scenario: 'extract-blocked', status: 200, terminal: 'endpoint', code: 'upstream_error', retryable: false, rotates: true, chargeable: false, note: 'extract business errors are not retried' },
 ])
 
 /**

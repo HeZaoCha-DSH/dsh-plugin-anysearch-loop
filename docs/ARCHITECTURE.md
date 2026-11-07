@@ -232,7 +232,7 @@ stateDiagram-v2
 
 ### 6.4 Rate limiting
 
-Per-endpoint token bucket seeded from `requestsPerSecond` and updated from response headers. A 429 honors `Retry-After` (seconds or HTTP-date) and `X-Ratelimit-Reset`; if the required wait exceeds the remaining operation budget, the pool rotates instead of sleeping. A global Tokio semaphore bounds in-flight requests; `maxConcurrentPerEndpoint` is enforced by the pool lease counter.
+Per-endpoint token bucket seeded from `requestsPerSecond` and updated from response headers. A 429 honors `Retry-After` (seconds or HTTP-date) and `X-Ratelimit-Reset`; if the required wait exceeds the remaining operation budget, the pool rotates instead of sleeping. A global Tokio semaphore bounds in-flight requests; `maxConcurrentPerEndpoint` is enforced by the pool lease counter. When capacity (per-endpoint concurrency or a zero QPS window) is temporarily saturated, the engine polls `next_available_in` within the operation budget and retries; when the wait cannot fit, it returns `rate_limited` with `retryAfterMs` instead of failing as `internal`.
 
 ## 7. Endpoint pool and failover
 
@@ -263,6 +263,7 @@ An endpoint is selectable only if: enabled, its account is not exhausted for the
 | DNS / connect / TLS / reset | bounded | yes | Classified as `network_error` |
 | connect/request/total timeout | bounded | yes | Distinct `timeout` code |
 | serialization / state / binding | no | no | `internal` |
+| capacity saturated (per-endpoint concurrency or zero QPS window) | bounded poll/cooldown wait | no | returns `rate_limited` + `retryAfterMs` when the wait exceeds the budget |
 
 Every error carries `attempts` (actual HTTP attempts). The full taxonomy is [contracts/error-taxonomy.md](contracts/error-taxonomy.md).
 
@@ -372,9 +373,9 @@ pnpm build
 |---|---|---|
 | `Transport` trait | reqwest → test transport or another stack | Deterministic integration tests; future HTTP stacks |
 | `Clock` trait | UTC clock → fake clock | Cross-day and reset tests |
-| `StateStore` trait | file → DSH storage or memory | Future persistence backends |
+| `StateStore` abstraction (file-backed; `None` = memory-only) | future DSH-storage backend behind the same `flush/load` surface | Persistence is isolated from the engine |
 | `Engine` interface | N-API adapter → sidecar or in-process JS engine | Tests and fallback binding reuse the tool layer |
-| endpoint `protocol` field | AnySearch-compatible adapters | Future non-AnySearch endpoints implementing the same operation layer |
+| Operation/transport seams | AnySearch-compatible endpoints share the same `/v1/*` contract; a future non-AnySearch adapter would implement the operation layer | v1 does not add a per-endpoint protocol field |
 | Provider ids in config | rename providers without code changes | Avoid collisions with other AnySearch plugins |
 
 ## 15. Known limitations
@@ -386,7 +387,7 @@ pnpm build
 5. Native addon builds are required; an unsupported platform/<arch> cannot load the engine.
 6. DSH remains in developer preview; compatibility is pinned to the package versions in this repository.
 7. The estimate cannot know about calls made by other tools/processes using the same key; 402 remains the ground truth.
-8. QPS remaining is authoritative only after an endpoint returns `X-Ratelimit-*`; before that, a snapshot value derived from the configured token bucket is a local estimate and must not be presented as authoritative.
+8. QPS remaining is authoritative only after an endpoint returns `X-Ratelimit-*`; before that, the snapshot omits `rateLimit` for that endpoint rather than presenting a configured-bucket value as authoritative.
 
 ## 16. DSH compatibility
 

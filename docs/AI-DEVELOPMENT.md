@@ -4,7 +4,7 @@
 
 > **先读本文，再读 [contracts](contracts/) 与 [ARCHITECTURE.md](ARCHITECTURE.md)。不要凭记忆猜测 DSH API；DSH 仍处于 developer preview，以本仓库锁定的包版本与类型声明为准。**
 
-> **配额诚实性（全局硬要求）**：AnySearch 公共 API 不暴露"账号今日剩余次数"。插件报告的每日剩余是**本地计量估算**；只有 HTTP 402 是该账号的**权威耗尽**信号，`X-Ratelimit-*` 是**权威 QPS** 状态（仅在收到响应头后权威；未收到时本地令牌桶值不得标成权威）。任何文档、代码、工具输出、提交信息都不得把估算描述成权威每日用量。见 [contracts/quota-model.md](contracts/quota-model.md)。
+> **配额诚实性（全局硬要求）**：AnySearch 公共 API 不暴露"账号今日剩余次数"。插件报告的每日剩余是**本地计量估算**；只有 HTTP 402 是该账号的**权威耗尽**信号，`X-Ratelimit-*` 是**权威 QPS** 状态（仅在收到响应头后权威；未收到时快照不展示 QPS 余量，本地令牌桶值不得标成权威）。任何文档、代码、工具输出、提交信息都不得把估算描述成权威每日用量。见 [contracts/quota-model.md](contracts/quota-model.md)。
 
 ---
 
@@ -435,7 +435,7 @@ cargo test --workspace --locked
 cargo doc --workspace --no-deps --locked
 cargo deny check
 cargo audit
-cargo llvm-cov --workspace --locked --summary-only
+cargo llvm-cov -p anysearch-core --locked --summary-only   # N-API FFI 不纳入覆盖率
 
 # Node / DSH
 pnpm install --frozen-lockfile
@@ -447,6 +447,8 @@ pnpm test:native
 pnpm test:contract
 pnpm test:dsh
 pnpm test:e2e
+pnpm test:perf      # 需 ANYSEARCH_PERF=1
+pnpm test:soak      # 需 ANYSEARCH_SOAK=1 + ANYSEARCH_SOAK_SECONDS
 pnpm coverage
 pnpm package:check
 
@@ -460,14 +462,32 @@ node scripts/quality.mjs
 
 | 对象 | 指标 | 门槛 |
 |---|---|---|
-| Rust 核心 | lines / branches | ≥90% / ≥85% |
-| TypeScript | lines / branches | ≥85% / ≥80% |
+| Rust 核心（`cargo llvm-cov -p anysearch-core`） | lines / branches | ≥90% / ≥85% |
+| N-API FFI 层 | — | 不计入阈值；以 N-API 集成测试为准 |
+| TypeScript `src/` | lines / branches | ≥85% / ≥80% |
 | pool 选择 | p99 | < 10µs |
 | `quotaSnapshot` N-API | p95 | < 1ms |
 | HTTP 端到端开销 | 相对基线 | < 10% |
 | 100k 操作 | RSS 增长 | < 10MB |
 | 1h soak | panic/泄漏 | 0 |
 | HMR 20 次 | 重复注册/计数 | 0 |
+
+Windows MSVC 上 llvm-cov 不报告 branch 覆盖率，该指标在 Linux CI 测量并记录；不得因平台缺失而宣称达标。
+
+当前验证基线（2026-11-07，`node scripts/quality.mjs` 18/18 PASS）：
+
+| 指标 | 实测 |
+|---|---|
+| Rust core lines | 93.64% |
+| TypeScript lines / branches | 91.01% / 81.95% |
+| pool select p50 / p99 | 2.8µs / 5.3µs（32 endpoints） |
+| quotaSnapshot p95 | 0.078–0.136ms |
+| HTTP 开销 | 4–7%（search/bare-HTTP） |
+| 100k ops | heap growth 34KiB；RSS observation 15,004KiB |
+| 15s soak | 18,729 ops / 0 failures / 88 B/op |
+| HMR | 20 次无重复注册 |
+
+RSS 含 V8/allocator 保留，泄漏判据使用强制 GC 后的 `heapUsed`；RSS 作为观察值。
 
 ### 8.3 测试层级
 

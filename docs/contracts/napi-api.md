@@ -8,7 +8,7 @@ All nested payloads are JSON strings to keep the ABI stable and lossless; the bi
 
 `new AnySearchCore(configJson: string)`
 
-`configJson` is the resolved core config (no secrets), exactly as defined in `docs/contracts/core-config-json.md`. Invalid config throws.
+`configJson` is the resolved core config (no secrets), exactly as defined in `docs/contracts/core-config-json.md`. Invalid config throws. The constructor is guarded by `catch_unwind` so a panic becomes a JS error, never a process abort.
 
 ## Methods
 
@@ -20,7 +20,10 @@ All nested payloads are JSON strings to keep the ABI stable and lossless; the bi
 | `getSubDomains(domainsJson, credentialsJson, requestId)` | string array + credential map | `SubDomainsResult` JSON |
 | `batchSearch(itemsJson, credentialsJson, requestId)` | `BatchItem[]` + credential map | `BatchResult` JSON |
 | `quotaSnapshot(optionsJson, credentialsJson, requestId)` | `QuotaSnapshotRequest` + credential map | `QuotaSnapshot` JSON |
+| `probe(optionsJson, credentialsJson, requestId)` | `QuotaSnapshotRequest` + credential map | `QuotaSnapshot` JSON with probe results |
 | `cancel(requestId)` | request id | void |
+| `warnings()` | — | `string[]` (config/runtime warnings, never secrets) |
+| `coreVersion()` | — | crate version string |
 | `flush()` | — | void (async) |
 | `shutdown()` | — | void (async) |
 
@@ -41,7 +44,7 @@ where `<json>` is a JSON object:
 ~~~json
 {
   "code": "quota_exhausted",
-  "message": "AnySearch account anysearch-main is exhausted until 2026-11-08T00:00:00Z",
+  "message": "all configured AnySearch accounts are exhausted; UTC reset at 2026-11-08T00:00:00Z",
   "endpointId": "primary",
   "httpStatus": 402,
   "retryAfterMs": 12345,
@@ -51,7 +54,7 @@ where `<json>` is a JSON object:
 }
 ~~~
 
-Optional fields are omitted when absent. `<code>` appears both in the prefix and in the JSON so a cheap parser can classify without JSON parsing. The TS adapter must strip `AnySearchError:`, split at the next `:`, and `JSON.parse` the remainder; on parse failure it maps to `internal` with the raw message. The core never includes API keys, query text, full URLs, or 402 bodies in messages.
+Optional fields are omitted when absent. `<code>` appears both in the prefix and in the JSON so a cheap parser can classify without JSON parsing. The TS adapter must strip `AnySearchError:`, split at the next `:`, and `JSON.parse` the remainder; on parse failure it maps to `internal` with the raw message. The core never includes API keys, query text, full URLs, upstream error bodies, or 402 bodies in messages.
 
 Codes: `aborted`, `invalid_request`, `auth_failed`, `quota_exhausted`, `rate_limited`, `upstream_error`, `network_error`, `timeout`, `internal`.
 
@@ -59,6 +62,12 @@ Codes: `aborted`, `invalid_request`, `auth_failed`, `quota_exhausted`, `rate_lim
 
 `quotaSnapshot` returns an optional `warnings: string[]` (for example, same-account daily quota mismatch normalized to the minimum). It never contains secrets or query text.
 
+`EndpointQuota.rateLimit` is present only after a response header sample was received. Before any header, the snapshot must not present a local bucket estimate as authoritative QPS; omit `rateLimit` (or clearly label it estimated in a future contract revision).
+
 ## Cancellation
 
 The adapter registers `exec.signal` with `core.cancel(requestId)`. The core uses a per-operation `CancellationToken` and removes it in all completion paths. A cancelled operation returns `aborted` and never records quota usage.
+
+## Probe
+
+`probe` must acquire the same global semaphore and per-endpoint token bucket as normal operations. It is bounded by the operation budget and never bypasses rate limiting.
