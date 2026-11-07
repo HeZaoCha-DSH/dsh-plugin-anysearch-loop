@@ -455,15 +455,18 @@ function resolveEndpoints(
   defaults: EndpointDefaults,
   warn: (message: string) => void,
 ): ResolvedEndpoint[] {
-  const rawItems =
+  const providedItems =
     value === undefined || value === null
-      ? [{}]
+      ? []
       : Array.isArray(value)
         ? value
         : (() => {
             throw new Error('endpoints must be an array')
           })()
-  if (rawItems.length === 0) throw new Error('endpoints must contain at least one endpoint')
+  // An omitted array field is materialized as [] by the DSH/Schemastery loader
+  // before apply() runs, so an empty array means "use the top-level defaults".
+  // Explicitly emptying endpoints is not a supported configuration.
+  const rawItems = providedItems.length === 0 ? [{}] : providedItems
   if (rawItems.length > MAX_ENDPOINTS) throw new Error(`endpoints must contain at most ${MAX_ENDPOINTS} entries`)
 
   const seenIds = new Set<string>()

@@ -4,6 +4,12 @@
 
 > **配额诚实性提示**：本插件的每日剩余是本地估算，只有 HTTP 402 是权威耗尽，§X-Ratelimit-*§ 是权威 QPS。变更日志中的“配额”能力均按此语义描述，不宣称权威每日用量。
 
+## [Unreleased]
+
+### Fixed
+
+- DSH loader 会在 apply 前把未提供的 endpoints 物化为 []；resolveEndpoints 现将空数组解析为“使用顶层默认值”的单个端点，修复真实宿主中插件激活失败（configured web provider anysearch is not registered）。新增回归测试并更新 docs/contracts/config.md。
+
 ## [0.1.0] - 2026-11-07
 
 首个正式版本；自动化质量门禁 18/18 PASS，Rust 160/160、TS 220 passed/8 skipped、原生 49/49、契约 24/24、故障注入 11/11、DSH 20/20、E2E 12+1、perf 3/3（含 100k 全量）、15s soak 通过。

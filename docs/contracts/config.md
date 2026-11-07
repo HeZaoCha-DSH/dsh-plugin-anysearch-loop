@@ -26,7 +26,7 @@ The plugin uses Schemastery in `src/config.ts` and a second validation pass in `
 | `requestsPerSecond` | `10` | 1..100; updated from response headers |
 | `enabled` | `true` | false removes from selection |
 
-At least one endpoint; at most 32. Duplicate ids are rejected.
+Omitted or empty `endpoints` resolves to one endpoint that inherits `apiKeyEnv`, `baseURL` and `quota.defaultDailyLimit` (the DSH loader materializes an omitted array as `[]` before `apply` runs). At most 32 entries; duplicate ids are rejected.
 
 ## Pool
 

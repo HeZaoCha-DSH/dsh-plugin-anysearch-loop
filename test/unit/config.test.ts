@@ -125,8 +125,19 @@ describe('config validation', () => {
     expect(() => resolve({ fetchProviderId: '1bad' })).toThrow(/fetchProviderId/u)
   })
 
-  it('rejects an empty endpoint list and duplicate ids', () => {
-    expect(() => resolve({ endpoints: [] })).toThrow(/at least one endpoint/u)
+  it('treats an empty endpoint list as the top-level defaults', () => {
+    // The DSH loader runs the Schemastery schema before apply(), and an omitted
+    // array field is materialized as []. That must resolve to the default
+    // endpoint instead of failing plugin activation.
+    const resolved = resolve({ endpoints: [] })
+    expect(resolved.endpoints).toHaveLength(1)
+    expect(resolved.endpoints[0]?.id).toBe('endpoint-1')
+
+    const materialized = (Config as unknown as (value: unknown) => unknown)({ apiKeyEnv: 'ANYSEARCH_API_KEY' })
+    expect(resolve(materialized).endpoints).toHaveLength(1)
+  })
+
+  it('rejects duplicate endpoint ids', () => {
     expect(() => resolve({ endpoints: [{ id: 'a' }, { id: 'a' }] })).toThrow(/duplicate endpoint id/u)
   })
 
