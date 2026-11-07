@@ -19,6 +19,11 @@
 - **密钥池设置面板**（`@harnessagent/anysearch-loop/settings`）：作为独立组合条目挂载，暴露 `strategy` 与 `endpoints[]`（每行仅填写凭据引用名），由 DSH Settings UI 以 volatile 配置渲染；主插件在下次请求时按新配置重建 native core 并平滑替换，无需重新注册工具或重启。
 - `src/engine-holder.ts`：可热替换的 Engine 代理，串行化重建、保留旧引擎兜底（配置写坏不会导致请求失败）。
 
+### Added
+
+- `scripts/anysearch-keys.mjs`：密钥池管理 CLI（list/add/remove/strategy/check），以覆盖层写入 profile patch，写前用真实 `resolveConfig` 校验并自动备份；只写凭据引用名，不接触密钥值。
+- `scripts/restart-desktop.ps1`：仅重载组合配置（不替换 native），用于插件代码或配置变更后生效。
+
 ### Changed
 
 - **engine.rs 执行循环拆分**：`execute()`（178 行、嵌套 6 层）拆为 `execute` / `acquire_lease` / `settle_attempt`，并把三处重复的取消处理收敛为 `sleep_or_abort`、两处限流错误构造收敛为 `capacity_error`。行为不变，Rust 测试全绿。
