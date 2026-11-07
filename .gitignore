@@ -12,6 +12,8 @@ native/**/*.node
 native/**/*.dll
 native/**/*.so
 native/**/*.dylib
+# Staged addon produced by scripts/apply-desktop-update.ps1 while Harness runs.
+native/**/*.node.pending
 
 # Local worktrees and scratch state
 .worktrees/
