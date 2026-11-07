@@ -16,6 +16,8 @@ native/**/*.dylib
 native/**/*.node.pending
 # Generated browser bundle; `pnpm build` reproduces it from src/client/.
 client.js
+# Portable `git bundle` snapshots produced for offline transfer.
+dist/
 
 # Local worktrees and scratch state
 .worktrees/
