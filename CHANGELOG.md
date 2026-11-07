@@ -4,7 +4,22 @@
 
 > **配额诚实性提示**：本插件的每日剩余是本地估算，只有 HTTP 402 是权威耗尽，§X-Ratelimit-*§ 是权威 QPS。变更日志中的“配额”能力均按此语义描述，不宣称权威每日用量。
 
-## [Unreleased]
+## [0.2.0] - 2026-11-07
+
+本版新增图形设置页与按 key 的可观测性，并修复一次评审发现的配额账本缺陷。
+
+### Added
+
+- **图形设置页**（`settings.section`，浏览器半身）：开发者工具风格，映射宿主 `--dsw-alias-*` 主题令牌；顶部五项概览（密钥/启用/今日调用/今日成功率/异常）、策略分段、卡片式密钥列表（来源标注、备注、账户、额度、启停开关、健康分级）。
+- **直接录入 API Key**：`POST /api/anysearch-loop/key` 经 `ctx.credentials.set` 写入 DSH 凭据库（`$DSH_HOME/.credentials.yaml` 的 `refs:`），页面无读取路径，保存后不可回显；`/key/remove` 经 `unset` 撤销，端点回退匿名。
+- **按 key 调用遥测**：`src/telemetry.ts` 环形有界记录（每端点 30 条、最多 64 桶）、EWMA 与 p95、错误码计数、按 UTC 日的计数并原子落盘；`ObservableEngine` 装饰器在每次调用与批量条目上归因到端点。
+- **`scripts/live-check.mjs`**：显式 `--ref` 才运行的实机检查（search/domains/batch/extract/quota/非法输入不扣费/轮换交替），只输出路由事实。
+
+### Changed
+
+- **`scripts/anysearch-keys.mjs` 改写 pool.json**：与设置页编辑同一份文档、同一校验器，支持 `--label/--note`；不再写组合配置层（label 只存在于池文档）。
+- 轮换：设置页停用某个 key 现在真正把它移出轮换（此前 `enabled` 被硬编码为 `true`）。
+- 遥测口径：取消与非法输入计为中性，不计入失败率与连续失败；批量条目延迟标记为 operation 且不入分位。
 
 ### Fixed
 
@@ -12,6 +27,13 @@
 - **并发写状态文件损坏**：`write_atomic` 使用固定的 `*.tmp` 名，`flush_if_due` 与 `flush` 并发时可互相截断/抢占同一临时文件（批量搜索路径可达），损坏后下次启动被隔离清零。现每次写入使用唯一临时名，并新增 `concurrent_writes_leave_one_complete_snapshot` 回归测试。
 - **batch 渲染缺少不可信内容警示**：`anysearch_batch_search` 用 `url === undefined` 判断 URL-less 内容，而渲染用 `hasSourceURL`（空字符串 URL 也算 URL-less），导致空 URL 结果在 `includeContent: false` 时渲染正文却缺少 “untrusted external data” 警示。两处语义现已统一，并补充回归测试。
 - **Rust 与 TS 校验漂移**：端点 id 上限 Rust 为 128、TS/契约为 64，且 Rust 未拒绝空白/控制字符。现统一为 id ≤64、account ≤128，并复用 `validate_identifier` 做防御纵深校验。
+- **热替换使配额账本归零并停止落盘**（评审阻断项）：`SwappableEngine` 先构建新引擎再关闭旧引擎，而 native 核心在 JS 对象被 GC 前持续持有 `quota-state.lock`，新引擎降级为 memory-only，导致每次保存密钥池都清空当日用量。现由 Rust 侧 `Mutex<Option<Arc<Engine>>>` 在 `shutdown` 时确定性取走并 drop，TS 侧改为先 shutdown 再 build，并在构建失败时回退上一份可用配置。
+- **设置页状态身份缺陷**（评审 P1）：写/删密钥后不再用服务端文档整表覆盖编辑中的行；行引入不可变 `uid`，草稿、展开态、删除确认与 React key 全部改用 `uid`，删除与重载时清理草稿，避免明文被带回到别的行；新增行的 id/ref 用扫描后缀生成，消除重复 key 与批量误删。
+- **无字段校验错误不可见**：整池停用、超过上限等错误现在渲染为顶部告警，保存按钮不再静默变灰；补加载态与「遥测不可用」态。
+- `/key` 与 `/key/remove` 只接受池文档中实际使用的引用名，防止覆盖其它插件的凭据；凭据写入/删除失败只回固定文案，不回显 provider 原文。
+- `ctx.locale.register` 与 webServer 路由的 disposer 现被正确返回，重载不再泄漏字典或重复注册。
+- 健康判定不再把一次 `auth_failed` 永久视为异常；Issues 只统计真实异常，不含可接受的「缺密钥」匿名态。
+- 构建：`build-client.mjs` 校验编译输入是否比源码新（过期即失败）并在写盘前解析产物；`client-lint` 增加语法与 `innerHTML`/`eval` 否定断言。
 - DSH loader 会在 apply 前把未提供的 endpoints 物化为 []；resolveEndpoints 现将空数组解析为“使用顶层默认值”的单个端点，修复真实宿主中插件激活失败（configured web provider anysearch is not registered）。新增回归测试并更新 docs/contracts/config.md。
 
 ### Added
