@@ -66,7 +66,7 @@ flowchart TD
 | 故障注入 | `pnpm exec vitest run test/fault` | 11 | 通过 |
 | 性能 | `ANYSEARCH_PERF=1 pnpm test:perf` | 3 | **通过（3/3）**：quotaSnapshot p95 **0.078–0.136ms**；search/bare-HTTP ratio **0.04–0.07**；5k RSS 2,064KiB |
 | 性能 100k 全量 | `ANYSEARCH_PERF=1 ANYSEARCH_PERF_FULL=1 pnpm test:perf` | 3 | **通过（3/3）**：100k ops heap growth **34KiB**；RSS observation 15,004KiB（V8/allocator 保留，4× allowance） |
-| Soak | `ANYSEARCH_SOAK=1 ANYSEARCH_SOAK_SECONDS=<n> pnpm test:soak` | 1 | **通过（15s 预跑）**：18,729 ops / 0 failures / p95 0.56ms / RSS +1,612KiB（88 B/op；mock recording=off）；1h 验收执行见 ACCEPTANCE §6 |
+| Soak | `ANYSEARCH_SOAK=1 ANYSEARCH_SOAK_SECONDS=<n> pnpm test:soak` | 1 | **通过（15s + 1h）**：15s 18,765 ops / 0 failures / p95 0.47ms；**1h 4,500,009 ops / 0 failures / p95 0.61ms / 22 B/op（预算 105 B/op）**；mock recording=off |
 | DSH 契约脚本 | `pnpm test:dsh` | 20 checks | **PASS（20/0/0）** |
 | E2E profile 脚本 | `pnpm test:e2e` | 13 steps | **PASS（12 passed / 1 skipped），隔离 `DSH_HOME`；live 步骤默认 skip** |
 | 密钥扫描 | `node scripts/scan-secrets.mjs` | 8 patterns | **PASS**（114 files，0 findings） |
@@ -357,7 +357,7 @@ $env:ANYSEARCH_E2E=1; pnpm test   # live AnySearch，显式 opt-in
 1. 原生 addon 已构建；GAP A（Q-25 耗尽消息缺 reset）、GAP B（Q-26 并发饱和返回 internal）、GAP C（Q-27 不等待 QPS 窗口）已修复，`pnpm test:native` 49/49 通过。
 2. 响应体超限在 `docs/contracts/error-taxonomy.md` 中归入 `upstream_error`（请求本身有效，失败发生在响应读取/解析阶段）；`OVERSIZED_BODY_ACCEPTED_CODES` 固定为仅接受 `upstream_error`，与契约一致。
 3. `test/perf` 全量通过：quota p95 0.078–0.136ms；search/bare-HTTP ratio 0.04–0.07；100k ops heap growth **34KiB**、RSS observation 15,004KiB（以 heapUsed 为泄漏判据，RSS 为观察值）。
-4. soak 的 RSS 增长包含 mock 服务器对每个请求的记录（`records[]`，含 body）；已为 soak/perf 提供 `recordRequests: false` 模式（Q-28）。15s 预跑 18,729 ops / 0 failures / RSS +1,612KiB（88 B/op）；1h 验收执行见 ACCEPTANCE §6。
+4. soak 的 RSS 增长包含 mock 服务器对每个请求的记录（`records[]`，含 body）；已为 soak/perf 提供 `recordRequests: false` 模式（Q-28）。15s 预跑与 1h 验收均通过：1h 4,500,009 ops / 0 failures / p95 0.61ms / 22 B/op（预算 105 B/op）。
 5. 覆盖率已达标：Rust core 93.64% lines；TS 91.01%/81.95%（Q-29 关闭）。Windows MSVC 不报告 Rust branch，需在 Linux CI 测量。
 6. 依赖审计通过：time 已升级到 0.3.55；`cargo audit` 0 vulnerabilities；`cargo deny` advisories/bans/licenses/sources 全部 ok（Q-30 关闭）。
 

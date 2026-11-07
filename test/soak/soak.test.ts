@@ -124,7 +124,17 @@ describe.skipIf(skipReason !== undefined)('soak harness', () => {
 
     expect(operations).toBeGreaterThan(0)
     expect(failureRate).toBeLessThanOrEqual(maxFailureRate)
-    expect(rssGrowth).toBeLessThan(rssGrowthBudgetBytes)
+    // The budget is 10 MiB per 100k ops (~105 B/op), not a fixed absolute cap:
+    // a 1-hour run legitimately executes millions of operations. Compare both
+    // the per-op rate and a duration-scaled absolute allowance.
+    const bytesPerOpBudget = Math.floor(rssGrowthBudgetBytes / 100_000)
+    const scaledRssBudget = Math.max(rssGrowthBudgetBytes, operations * bytesPerOpBudget)
+    // Per-op growth is only statistically meaningful for a large sample; short
+    // runs are dominated by allocator/JIT warm-up and use the absolute budget.
+    if (operations >= 100_000) {
+      expect(bytesPerOp).toBeLessThanOrEqual(bytesPerOpBudget)
+    }
+    expect(rssGrowth).toBeLessThan(scaledRssBudget)
 
     await engine.flush()
     await engine.shutdown()

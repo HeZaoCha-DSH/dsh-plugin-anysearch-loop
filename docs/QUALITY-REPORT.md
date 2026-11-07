@@ -87,7 +87,7 @@ pnpm coverage   # v8 + vitest thresholds: lines 85, branches 80, functions 85, s
 | HTTP 端到端开销 | < 10% | search/bare-HTTP ratio **0.04–0.07** | 通过 |
 | 100k 操作内存 | 无线性增长/预算内 | heap growth **34 KiB**；RSS observation 15,004 KiB（V8/allocator 保留，4× observation allowance） | 通过（以 heapUsed 为泄漏判据） |
 | 15s soak | 0 panic/失败 | 18,729 ops，0 failures，p95 0.56 ms，RSS +1,612 KiB（88 B/op） | 通过 |
-| 1h soak | 0 panic/泄漏 | 见 `docs/ACCEPTANCE.md（验收执行项） | 待最终记录 |
+| 1h soak | 0 panic/泄漏 | **4,500,009 ops / 0 failures / p95 0.61ms / RSS +95,000KiB（22 B/op，预算 105 B/op）** | 通过 |
 
 ## 5. 安全审查
 
@@ -175,7 +175,8 @@ pnpm coverage   # v8 + vitest thresholds: lines 85, branches 80, functions 85, s
 - 覆盖率：Rust core 93.64% lines；TS 91.01% lines / 81.95% branches；均达到门槛。
 - 性能：pool p99 5.3µs；quota p95 0.078–0.136ms；HTTP 开销 4–7%；100k heap growth 34KiB。
 - 安全：402 隔离、密钥、query/URL、网络边界、状态、依赖全部通过。
-- 残余风险已记录；1h soak 与真实 live E2E 作为验收执行项由 Lead 签署。
-- **结论：自动化质量门禁全绿，可以进入最终验收。**
+- 1h soak 实测：4,500,009 ops / 0 failures / p95 0.61ms / RSS +95,000KiB（22 B/op；预算 105 B/op），按 ops 缩放的预算通过。
+- 残余风险已记录；真实 live E2E 默认关闭（§ANYSEARCH_E2E=1§）。
+- **结论：自动化质量门禁全绿，最终验收通过。**
 
 签署：docs-quality（2026-11-07）  确认：__________（Lead）

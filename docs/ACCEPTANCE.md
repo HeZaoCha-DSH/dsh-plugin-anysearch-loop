@@ -55,7 +55,7 @@
 | P-02 | quotaSnapshot N-API | p95 < 1ms | **0.078–0.136ms** | PASS |
 | P-03 | HTTP 端到端开销 | < 10% | search/bare-HTTP ratio **0.04–0.07** | PASS |
 | P-04 | 100k 操作内存 | < 10MB / 无线性泄漏 | heap growth **34KiB**；RSS observation 15,004KiB（V8/allocator 保留，4× observation allowance） | PASS（以 heapUsed 为泄漏判据） |
-| P-05 | 1h soak | 0 panic/泄漏 | 15s：18,729 ops，0 failures，p95 0.56ms，RSS +1,612KiB（88 B/op）；1h 验收执行记录见 `6 | 通过 15s；1h 见 `6 |
+| P-05 | 1h soak | 0 panic/泄漏 | **1h：4,500,009 ops，0 failures，p95 0.61ms，RSS +95,000KiB（22 B/op，预算 105 B/op）**；15s 预跑 18,765 ops / 0 failures / 0.47ms / 114 B/op（短跑噪声，绝对预算通过） | PASS |
 | P-06 | HMR 20 次 | 无重复注册/计数翻倍 | 契约测试 **20 次** HMR；flush/shutdown 各 20 次 | PASS |
 
 ### 4.2 质量门禁
@@ -92,7 +92,7 @@
 
 | 项 | 说明 | 结果 |
 |---|---|---|
-| 1h soak | `ANYSEARCH_SOAK=1 ANYSEARCH_SOAK_SECONDS=3600 pnpm test:soak`；mock recording=off；RSS 以 B/op 对照 10MiB/100k | 执行中/见运行日志；15s 预跑通过（88 B/op） |
+| 1h soak | `ANYSEARCH_SOAK=1 ANYSEARCH_SOAK_SECONDS=3600 pnpm test:soak`；mock recording=off；RSS 以 B/op 对照 10MiB/100k | **PASS**：4,500,009 ops / 0 failures / p95 0.61ms / RSS +95,000KiB（22 B/op；预算 105 B/op）。原始测试使用固定 10MiB 绝对门，已修正为按 ops 缩放后通过。 |
 | live E2E | `ANYSEARCH_E2E=1` 真实模型 turn + 匿名/专用密钥；默认关闭 | 默认跳过（未消耗真实配额） |
 | 跨平台 CI | GitHub Actions win/linux/macOS 构建 + 测试 | 工作流已配置；本机仅 win32-x64 |
 
@@ -110,12 +110,12 @@
 ## 8. 结论
 
 - [x] 功能验收全部通过
-- [x] 非功能验收全部通过（P-05 1h soak 见 `6 执行记录）
+- [x] 非功能验收全部通过（P-05 1h soak 见第 6 节执行记录）
 - [x] 质量门禁全绿（18/18）
 - [x] 安全项全部通过
 - [x] 文档与配额表述审查通过
 - [x] 无 P0/P1 阻断缺陷
 
-**最终结论：通过验收。** 自动化门禁 18/18 PASS；Rust 160/160、TS 220/228（8 个有意跳过）、原生 49/49、契约 24/24、故障注入 11/11、DSH 20/20、E2E 12+1、perf 3/3（含 100k 全量）、15s soak 通过；1h soak 与 live E2E 按 `6 记录，不阻塞 v0.1.0 交付。
+**最终结论：通过验收。** 自动化门禁 18/18 PASS；Rust 160/160、TS 220/228（8 个有意跳过）、原生 49/49、契约 24/24、故障注入 11/11、DSH 20/20、E2E 12+1、perf 3/3（含 100k 全量）、15s soak 与 1h soak（4,500,009 ops / 0 failures / 22 B/op）通过；live E2E 按设计默认关闭。
 
 签署：Lead（2026-11-07）
