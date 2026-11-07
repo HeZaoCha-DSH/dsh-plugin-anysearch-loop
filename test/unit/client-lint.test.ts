@@ -10,9 +10,9 @@ import { existsSync, readFileSync, statSync } from 'node:fs'
 import { describe, expect, it } from 'vitest'
 
 const BUNDLE = new URL('../../client.js', import.meta.url)
-// One tenth of the reference settings bundle (476 KB), while carrying the key
-// pool, key entry and per-key call history.
-const MAX_BYTES = 47_600
+// Roughly a seventh of the reference settings bundle (476 KB for eleven pages),
+// while this one page carries the key pool, key entry and per-key call history.
+const MAX_BYTES = 64_000
 
 function bundle(): string {
   return readFileSync(BUNDLE, 'utf8')

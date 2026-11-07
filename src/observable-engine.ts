@@ -35,6 +35,8 @@ export interface ObservableEngineOptions {
   telemetry: TelemetryStore
   /** Millisecond clock, injectable for tests. */
   now?: () => number
+  /** Called before flush/shutdown settles, so counters can be persisted. */
+  onFlush?: () => void
 }
 
 /** Wraps an engine and records one telemetry entry per completed call. */
@@ -42,11 +44,13 @@ export class ObservableEngine implements Engine {
   private readonly inner: Engine
   private readonly telemetry: TelemetryStore
   private readonly now: () => number
+  private readonly onFlush: (() => void) | undefined
 
   constructor(options: ObservableEngineOptions) {
     this.inner = options.inner
     this.telemetry = options.telemetry
     this.now = options.now ?? ((): number => Date.now())
+    this.onFlush = options.onFlush
   }
 
   /** Endpoint-count hint used by the multi-endpoint renderer. */
@@ -147,10 +151,20 @@ export class ObservableEngine implements Engine {
 
   async flush(): Promise<void> {
     await this.inner.flush()
+    this.optionsOnFlush()
   }
 
   async shutdown(): Promise<void> {
     await this.inner.shutdown()
+    this.optionsOnFlush()
+  }
+
+  private optionsOnFlush(): void {
+    try {
+      this.onFlush?.()
+    } catch {
+      // Persistence is best effort; a failed snapshot must not fail shutdown.
+    }
   }
 
   private async call<T>(

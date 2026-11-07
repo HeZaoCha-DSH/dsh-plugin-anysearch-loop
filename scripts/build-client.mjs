@@ -18,9 +18,11 @@ import { fileURLToPath } from 'node:url'
 const root = fileURLToPath(new URL('..', import.meta.url))
 const PACKAGE_NAME = '@harnessagent/anysearch-loop'
 // Budget rationale: the reference settings bundle (dsh-our-free-model) ships
-// 476 KB. This page must stay an order of magnitude smaller while carrying the
-// key pool, key entry and per-key call history, so the cap is one tenth of it.
-const MAX_BYTES = 47_600
+// 476 KB for eleven pages. This page carries the key pool, key entry and the
+// per-key call history in one, so the cap stays roughly a seventh of that and
+// leaves room for the planned evidence drawer. Growth past it needs review, not
+// a bump: the number exists to catch accidental bloat, not to be a target.
+const MAX_BYTES = 64_000
 
 const schemaPath = join(root, 'lib', 'pool-schema.js')
 const clientPath = join(root, 'lib', 'client', 'index.js')

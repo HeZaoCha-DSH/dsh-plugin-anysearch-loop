@@ -64,10 +64,31 @@ export interface EndpointTelemetry {
   recent: CallRecord[]
 }
 
+/** Counters for one UTC day, persisted across restarts. */
+export interface DailyCounters {
+  day: string
+  calls: number
+  succeeded: number
+  failed: number
+}
+
+/** The UTC day key used by the quota ledger and the daily counters. */
+export function utcDayKey(now: Date = new Date()): string {
+  return now.toISOString().slice(0, 10)
+}
+
+/** Empty counters for the current UTC day. */
+export function emptyDaily(day: string = utcDayKey()): DailyCounters {
+  return { day, calls: 0, succeeded: 0, failed: 0 }
+}
+
 /** Telemetry snapshot returned to the settings page. */
 export interface TelemetrySnapshot {
   generatedAt: string
+  /** This-process totals. */
   endpoints: EndpointTelemetry[]
+  /** Persisted per-UTC-day totals, so "today" is a real number. */
+  today: DailyCounters
   totals: {
     calls: number
     succeeded: number
@@ -122,6 +143,19 @@ function percentile(samples: readonly number[], quantile: number): number | unde
 /** Bounded, privacy-preserving call recorder. */
 export class TelemetryStore {
   private readonly state = new Map<string, MutableState>()
+  private daily: DailyCounters
+
+  /** @param daily - counters restored from disk; a stale day is ignored. */
+  constructor(daily?: DailyCounters) {
+    const today = utcDayKey()
+    this.daily = daily === undefined || daily.day !== today ? emptyDaily(today) : { ...daily }
+  }
+
+  /** Today's UTC counters, for persistence and for the overview tile. */
+  dailyCounters(): DailyCounters {
+    this.rollDay()
+    return { ...this.daily }
+  }
 
   /**
    * Record one completed call.
@@ -139,6 +173,10 @@ export class TelemetryStore {
       ...entry.requestId === undefined ? {} : { requestId: sanitizeId(entry.requestId) },
     }
     const cancelled = sanitized.code === 'aborted'
+    this.rollDay()
+    this.daily.calls += 1
+    if (sanitized.ok) this.daily.succeeded += 1
+    else if (!cancelled) this.daily.failed += 1
     const state = this.stateFor(sanitized.endpointId)
     state.total += 1
     state.lastCallAt = at
@@ -201,6 +239,7 @@ export class TelemetryStore {
     endpoints.sort((left, right) => left.endpointId.localeCompare(right.endpointId))
     return {
       generatedAt: new Date().toISOString(),
+      today: this.dailyCounters(),
       endpoints,
       totals: {
         calls,
@@ -214,6 +253,12 @@ export class TelemetryStore {
   /** Drop the history of one endpoint (after a key is replaced or removed). */
   reset(endpointId: string): void {
     this.state.delete(endpointId)
+  }
+
+  /** Start a new day when the UTC date rolled over since the last write. */
+  private rollDay(): void {
+    const today = utcDayKey()
+    if (this.daily.day !== today) this.daily = emptyDaily(today)
   }
 
   private stateFor(endpointId: string): MutableState {

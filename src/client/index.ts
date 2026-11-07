@@ -73,8 +73,8 @@ const DICT: Record<string, Record<string, string>> = {
     overview: '概览',
     statKeys: '密钥',
     statEnabled: '启用中',
-    statCalls: '本次运行调用',
-    statSuccess: '本次成功率',
+    statCalls: '今日调用',
+    statSuccess: '今日成功率',
     statIssues: '异常',
     strategy: '轮询策略',
     roundRo: '轮流',
@@ -113,6 +113,8 @@ const DICT: Record<string, Record<string, string>> = {
     avgLatency: '平均延迟',
     lastError: '最近错误',
     healthy: '正常',
+    idle: '未调用',
+    notConfiguredShort: '缺密钥',
     watch: '观察',
     issue: '异常',
     time: '时间',
@@ -138,8 +140,8 @@ const DICT: Record<string, Record<string, string>> = {
     overview: 'Overview',
     statKeys: 'Keys',
     statEnabled: 'Enabled',
-    statCalls: 'Calls (this run)',
-    statSuccess: 'Success (this run)',
+    statCalls: 'Calls today',
+    statSuccess: 'Success today',
     statIssues: 'Issues',
     strategy: 'Strategy',
     roundRo: 'Round robin',
@@ -178,6 +180,8 @@ const DICT: Record<string, Record<string, string>> = {
     avgLatency: 'Avg latency',
     lastError: 'Last error',
     healthy: 'Healthy',
+    idle: 'No calls',
+    notConfiguredShort: 'No key',
     watch: 'Watch',
     issue: 'Issue',
     time: 'Time',
@@ -307,11 +311,24 @@ function strategyLabel(t: (key: string) => string, strategy: PoolStrategy): stri
   return t('latency')
 }
 
-function healthOf(telemetry: EndpointTelemetry | undefined): 'healthy' | 'watch' | 'issue' {
-  if (telemetry === undefined || telemetry.total === 0) return 'healthy'
-  if (telemetry.consecutiveFailures >= 3) return 'issue'
-  const rate = telemetry.total === 0 ? 1 : telemetry.succeeded / telemetry.total
-  if (rate < 0.8 || telemetry.consecutiveFailures > 0) return 'watch'
+/**
+ * Health precedence used by both the badge and the overview counter:
+ * stopped > missing credential > issue > watch > idle > healthy.
+ * A key that has never been called is 'idle', not 'healthy': claiming health
+ * without evidence is the same mistake as showing 100% on zero calls.
+ */
+function healthOf(
+  telemetry: EndpointTelemetry | undefined,
+  configured: boolean,
+  enabled: boolean,
+): 'stopped' | 'missing' | 'issue' | 'watch' | 'idle' | 'healthy' {
+  if (!enabled) return 'stopped'
+  if (!configured) return 'missing'
+  if (telemetry === undefined || telemetry.total === 0) return 'idle'
+  const rate = telemetry.total === 0 ? 0 : telemetry.succeeded / telemetry.total
+  const fatal = telemetry.lastErrorCode === 'auth_failed' || telemetry.lastErrorCode === 'quota_exhausted' || telemetry.lastErrorCode === 'invalid_request'
+  if (telemetry.consecutiveFailures >= 3 || fatal || (telemetry.total >= 5 && rate < 0.8)) return 'issue'
+  if (rate < 0.95 || telemetry.consecutiveFailures > 0) return 'watch'
   return 'healthy'
 }
 
@@ -401,16 +418,18 @@ export function createPlugin(React: ReactLike) {
       let enabled = 0
       for (const row of rows) if (row.enabled) enabled += 1
       let issues = 0
-      for (const row of rows) if (healthOf(telemetryByEndpoint.get(row.id)) === 'issue') issues += 1
-      const totals = telemetry === undefined ? undefined : telemetry.totals
-      return {
-        keys: rows.length,
-        enabled,
-        issues,
-        calls: totals === undefined ? 0 : totals.calls,
-        successRate: totals === undefined ? undefined : totals.successRate,
+      let missing = 0
+      for (const row of rows) {
+        const health = healthOf(telemetryByEndpoint.get(row.id), refState.get(row.apiKeyEnv) === true, row.enabled)
+        if (health === 'issue') issues += 1
+        if (health === 'missing') missing += 1
       }
-    }, [rows, telemetryByEndpoint, telemetry])
+      const today = telemetry === undefined ? undefined : telemetry.today
+      const calls = today === undefined ? 0 : today.calls
+      const successRate =
+        today === undefined || today.calls === 0 ? undefined : today.succeeded / today.calls
+      return { keys: rows.length, enabled, issues, missing, calls, successRate }
+    }, [rows, telemetryByEndpoint, telemetry, refState])
 
     const markKeyDraft = (id: string, patch: Partial<KeyDraft>): void => {
       setDrafts((current) => {
@@ -585,7 +604,7 @@ export function createPlugin(React: ReactLike) {
         t('statSuccess'),
         overview.successRate === undefined ? '-' : String(Math.round(overview.successRate * 100)) + '%',
       ),
-      statTile(t('statIssues'), String(overview.issues), issueColor),
+      statTile(t('statIssues'), String(overview.issues + overview.missing), issueColor),
     )
 
     const strategyButtons: unknown[] = []
@@ -651,9 +670,27 @@ export function createPlugin(React: ReactLike) {
       if (row === undefined) continue
       const configured = refState.get(row.apiKeyEnv) === true
       const entry = telemetryByEndpoint.get(row.id)
-      const health = healthOf(entry)
-      const healthLabel = health === 'issue' ? t('issue') : health === 'watch' ? t('watch') : t('healthy')
-      const healthColor = health === 'issue' ? 'var(--axl-bad)' : health === 'watch' ? 'var(--axl-warn)' : 'var(--axl-ok)'
+      const health = healthOf(entry, configured, row.enabled)
+      const healthLabel =
+        health === 'stopped'
+          ? t('disabled')
+          : health === 'missing'
+            ? t('notConfiguredShort')
+            : health === 'issue'
+              ? t('issue')
+              : health === 'watch'
+                ? t('watch')
+                : health === 'idle'
+                  ? t('idle')
+                  : t('healthy')
+      const healthColor =
+        health === 'issue'
+          ? 'var(--axl-bad)'
+          : health === 'watch' || health === 'missing'
+            ? 'var(--axl-warn)'
+            : health === 'healthy'
+              ? 'var(--axl-ok)'
+              : 'var(--axl-muted)'
       const isOpen = expanded === row.key
       const draft = drafts[row.id]
 

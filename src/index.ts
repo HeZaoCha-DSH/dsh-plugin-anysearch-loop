@@ -29,7 +29,8 @@ import { SwappableEngine } from './engine-holder.js'
 import { createNativeEngine } from './native.js'
 import { ObservableEngine } from './observable-engine.js'
 import { createPoolHandler, type ConnectionLike } from './pool-api.js'
-import { TelemetryStore } from './telemetry.js'
+import { readFileSync, writeFileSync, renameSync, mkdirSync } from 'node:fs'
+import { TelemetryStore, type DailyCounters } from './telemetry.js'
 import type { PoolDocument, PoolReferenceState } from './pool-schema.js'
 import { PoolStore } from './pool-store.js'
 import type { PoolSettingsView } from './settings.js'
@@ -181,7 +182,18 @@ export function apply(ctx: Context, config: unknown): void {
 
   // Call telemetry is recorded above the swappable engine so a key change keeps
   // its history: the wrapper sees endpoint ids, never queries or keys.
-  const telemetry = new TelemetryStore()
+  const telemetryFile = join(dirname(resolved.state.file), 'telemetry.json')
+  const telemetry = new TelemetryStore(readDailyCounters(telemetryFile))
+  const persistTelemetry = (): void => {
+    try {
+      mkdirSync(dirname(telemetryFile), { recursive: true })
+      const temp = telemetryFile + '.tmp'
+      writeFileSync(temp, JSON.stringify(telemetry.dailyCounters()) + '\n', 'utf8')
+      renameSync(temp, telemetryFile)
+    } catch (error) {
+      logger.warn(`telemetry counters could not be persisted: ${error instanceof Error ? error.message : String(error)}`)
+    }
+  }
   const swappable = new SwappableEngine({
     initial: buildEngine(),
     signature: () => {
@@ -193,7 +205,7 @@ export function apply(ctx: Context, config: unknown): void {
     },
     build: async () => buildEngine(),
   })
-  const engine = new ObservableEngine({ inner: swappable, telemetry })
+  const engine = new ObservableEngine({ inner: swappable, telemetry, onFlush: persistTelemetry })
   try {
     applyWithEngine(ctx, resolved, engine)
   } catch (error) {
@@ -247,6 +259,28 @@ export async function removeCredential(service: unknown, reference: string): Pro
     throw new Error('this deployment does not mount a writable credential provider')
   }
   await writer.unset(credentialRef(reference))
+}
+
+/**
+ * Restore today's call counters from disk.
+ *
+ * Only four integers are stored; a missing or corrupt file simply starts the day
+ * over, because the number is an operational hint rather than an account of record.
+ */
+export function readDailyCounters(file: string): DailyCounters | undefined {
+  try {
+    const parsed: unknown = JSON.parse(readFileSync(file, 'utf8'))
+    if (typeof parsed !== 'object' || parsed === null || Array.isArray(parsed)) return undefined
+    const record = parsed as Record<string, unknown>
+    const day = typeof record.day === 'string' ? record.day : ''
+    const calls = typeof record.calls === 'number' ? record.calls : 0
+    const succeeded = typeof record.succeeded === 'number' ? record.succeeded : 0
+    const failed = typeof record.failed === 'number' ? record.failed : 0
+    if (day.length === 0) return undefined
+    return { day, calls, succeeded, failed }
+  } catch {
+    return undefined
+  }
 }
 
 /** Structural view of the host web server service. */
