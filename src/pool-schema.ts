@@ -217,6 +217,13 @@ export function validatePoolDocument(
       ...enabledRaw === false ? { enabled: false } : {},
     })
   }
+  const enabledCount = endpoints.filter((endpoint) => endpoint.enabled !== false).length
+  if (endpoints.length > 0 && enabledCount === 0) {
+    fields.push({
+      path: 'endpoints',
+      message: 'at least one endpoint must stay enabled; disable the pool by removing the entry instead',
+    })
+  }
   if (fields.length > 0) return { ok: false, fields }
   return {
     ok: true,

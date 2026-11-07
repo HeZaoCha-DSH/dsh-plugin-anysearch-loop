@@ -371,7 +371,8 @@ export function withPoolSettings(
     priority: 0,
     weight: 1,
     requestsPerSecond: template?.requestsPerSecond ?? 10,
-    enabled: true,
+    // A key the operator switched off must leave the rotation, not merely the UI.
+    enabled: entry.enabled !== false,
   }))
   return { ...resolved, endpoints, pool }
 }

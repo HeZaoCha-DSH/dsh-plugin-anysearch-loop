@@ -104,6 +104,30 @@ describe('validatePoolDocument', () => {
     expect(errorsOf({ revision: 0, strategy: 'round-robin', endpoints: ['x'] })).toContain('endpoints[0]')
   })
 
+  it('refuses a document that would disable the whole pool', () => {
+    const allOff = validatePoolDocument({
+      revision: 0,
+      strategy: 'round-robin',
+      endpoints: [
+        { id: 'a', apiKeyEnv: 'K1', enabled: false },
+        { id: 'b', apiKeyEnv: 'K2', enabled: false },
+      ],
+    })
+    expect(allOff.ok).toBe(false)
+    if (!allOff.ok) {
+      expect(allOff.fields.some((field) => field.path === 'endpoints')).toBe(true)
+    }
+    const oneOn = validatePoolDocument({
+      revision: 0,
+      strategy: 'round-robin',
+      endpoints: [
+        { id: 'a', apiKeyEnv: 'K1', enabled: false },
+        { id: 'b', apiKeyEnv: 'K2' },
+      ],
+    })
+    expect(oneOn.ok).toBe(true)
+  })
+
   it('exposes the strategy guard', () => {
     expect(isPoolStrategy('latency')).toBe(true)
     expect(isPoolStrategy('nope')).toBe(false)

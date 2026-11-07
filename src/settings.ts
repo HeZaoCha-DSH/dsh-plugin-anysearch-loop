@@ -16,6 +16,7 @@
 
 import { Service, type Context, type Volatile } from '@deepseek-ai/cordis'
 import z from '@deepseek-ai/schemastery'
+import type { PoolEndpoint } from './pool-schema.js'
 
 /** Composition entry name used by the loader diagnostics. */
 export const name = 'anysearch-pool-settings'
@@ -44,13 +45,8 @@ const endpointSchema = z.object({
     .default(0),
 })
 
-/** One editable endpoint entry. */
-export interface PoolEndpointSetting {
-  id: string
-  apiKeyEnv: string
-  account?: string
-  dailyQuota?: number
-}
+/** One editable endpoint entry (the pool document row). */
+export type PoolEndpointSetting = PoolEndpoint
 
 /** Detached snapshot of the user-editable pool policy. */
 export interface PoolSettingsView {

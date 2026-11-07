@@ -115,6 +115,23 @@ describe('key-pool settings overlay', () => {
     await expect(writeCredential({}, 'ANYSEARCH_KEY_1', 'as_sk_value')).rejects.toThrow(/writable credential provider/u)
   })
 
+  it('carries the enabled flag so a switched-off key leaves the rotation', () => {
+    const resolved = resolvedConfigFixture()
+    const effective = withPoolSettings(
+      {
+        strategy: 'round-robin',
+        endpoints: [
+          { id: 'on', apiKeyEnv: 'KEY_ON' },
+          { id: 'off', apiKeyEnv: 'KEY_OFF', enabled: false },
+        ],
+      },
+      resolved,
+    )
+    const byId = new Map(effective.endpoints.map((endpoint) => [endpoint.id, endpoint]))
+    expect(byId.get('on')?.enabled).toBe(true)
+    expect(byId.get('off')?.enabled).toBe(false)
+  })
+
   it('falls back to the composition config when every row is unusable', async () => {
     const live = await mountSettings({ strategy: 'round-robin', endpoints: [{ id: '', apiKeyEnv: '' }] })
     const resolved = resolvedConfigFixture()
