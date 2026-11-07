@@ -146,7 +146,15 @@ if (command === 'list') {
 if (command === 'add') {
   const reference = rest[0]
   if (reference === undefined) fail('usage: add <credential-ref> [--id ID] [--account A] [--quota N]')
-  if (!/^[A-Za-z_][A-Za-z0-9_]*$/.test(reference)) fail(`"${reference}" is not a credential reference name`)
+  if (!/^[A-Za-z_][A-Za-z0-9_]*$/.test(reference)) {
+    const suggestion = reference.replace(/[^A-Za-z0-9_]/g, '_').toUpperCase()
+    fail(
+      `"${reference}" is not a credential reference name.` +
+        ' References are POSIX-style environment variable names: letters, digits and' +
+        ' underscores only, not starting with a digit.' +
+        ` Try: ${suggestion}`
+    )
+  }
   const id = flag('id', reference.toLowerCase().replace(/_/g, '-'))
   if (endpoints.length >= 32) fail('a pool holds at most 32 endpoints')
   const existing = endpoints.findIndex((endpoint) => endpoint.id === id)

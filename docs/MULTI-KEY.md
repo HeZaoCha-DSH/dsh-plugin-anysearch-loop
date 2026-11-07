@@ -5,14 +5,30 @@
 > **安全前提**：插件只保存凭据**引用名**（例如 `ANYSEARCH_KEY_1`），密钥值始终留在 DSH 凭据库
 > （`$DSH_HOME/.credentials.yaml` 的 `refs:` 段）。不要把密钥写进 `cordis.patch.yml`、聊天、提交或日志。
 
-## 方式一：设置面板（推荐，热生效）
+> **关于设置界面**：DSH 0.2.2-rc.1 的设置页是固定页面（账号与余额 / 通用设置 / 模型 / 内置插件 /
+> Agent 预设 等），**不会为第三方插件的 volatile 命名空间自动生成表单页**。本插件的
+> `@harnessagent/anysearch-loop/settings` 组件确实在运行（见「内置插件 → 包含的组件」），
+> 它的作用是把密钥池文档注册进 DSH 设置文档，供设置页顶部的「打开配置文件」编辑。
+> 因此目前请用下面的 **CLI** 或**配置文件**方式维护密钥池。
 
-1. 打开 DeepSeek Harness → 设置（Settings）。
-2. 找到 **AnySearch 密钥池**（组合条目 `web-search-anysearch-loop-settings`）。
-3. 填写：
-   - `strategy`：`round-robin`（轮流）/ `least-used`（优先用得少）/ `latency`（优先延迟低）。
-   - `endpoints`：每行一个端点，只需 `id`、`apiKeyEnv`（凭据引用名）、可选 `account`、`dailyQuota`。
-4. 保存后**下一次搜索自动生效**：插件会在首个请求时重建 native core 并平滑替换，无需重启。
+## 方式一：CLI（推荐）
+
+```powershell
+cd C:\Users\huangzc\Projects\HarnessAgent\plugins\anysearch-loop
+
+node scripts/anysearch-keys.mjs list                          # 查看当前池
+node scripts/anysearch-keys.mjs add ANYSEARCH_KEY_1 --id key-1 # 添加（只写引用名）
+node scripts/anysearch-keys.mjs add ANYSEARCH_KEY_2 --id key-2 --account acct-b --quota 500
+node scripts/anysearch-keys.mjs remove key-2                  # 移除
+node scripts/anysearch-keys.mjs strategy least-used           # 切换策略
+node scripts/anysearch-keys.mjs check                         # 用真实校验器验证
+```
+
+每次写入前会**自动备份** `cordis.patch.yml`，并用插件真实的 `resolveConfig` 校验，配置非法不会落盘。
+写入后需要重载插件或重启应用生效。
+
+> 凭据引用名必须是 POSIX 风格：`[A-Za-z_][A-Za-z0-9_]*`（不能含 `-` 或 `.`）。
+> 例如 `ANYSEARCH_zaochahe-gmail_KEY_1` 不合法，应写成 `ANYSEARCH_ZAOCHAHE_GMAIL_KEY_1`。
 
 `account` 相同的端点共享同一份每日额度账本；`dailyQuota` 留空表示沿用 `quota.defaultDailyLimit`（默认 1000）。
 
