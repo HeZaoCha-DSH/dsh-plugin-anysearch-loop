@@ -20,10 +20,16 @@ import {
   DEFAULT_WEB_TOOL_TIMEOUT_MS,
 } from '@deepseek-ai/dsh-tool-web'
 import { resolveConfig, type ResolvedConfig, type ResolvedEndpoint } from './config.js'
+import { credentialRef } from '@deepseek-ai/dsh-credentials'
+import type { IncomingMessage, ServerResponse } from 'node:http'
+import { dirname, join } from 'node:path'
 import { createCredentialResolver } from './credentials.js'
 import { AnySearchError, type Engine } from './engine.js'
 import { SwappableEngine } from './engine-holder.js'
 import { createNativeEngine } from './native.js'
+import { createPoolHandler, type ConnectionLike } from './pool-api.js'
+import type { PoolDocument, PoolReferenceState } from './pool-schema.js'
+import { PoolStore } from './pool-store.js'
 import type { PoolSettingsView } from './settings.js'
 import { createFetchProvider } from './fetch-provider.js'
 import { createSearchProvider } from './provider.js'
@@ -96,19 +102,77 @@ export function apply(ctx: Context, config: unknown): void {
 
   const readPoolSettings = (): PoolSettingsView | undefined => poolSettingsReader?.()
 
+  // Key-pool document written by the settings page. It has priority over the
+  // settings service and over the composition entry, so the page always wins.
+  const poolStore = new PoolStore(join(dirname(resolved.state.file), 'pool.json'))
+
+  const readPoolView = (): PoolSettingsView | undefined => {
+    if (!poolStore.hasEndpoints()) return readPoolSettings()
+    const document = poolStore.read()
+    return { strategy: document.strategy, endpoints: document.endpoints }
+  }
+
+  /** Late-bound admission service: the composition may publish it after load. */
+  let connectionService: ConnectionLike | undefined
+  ctx.inject(['connection'], (child) => {
+    connectionService = (child as unknown as { connection: ConnectionLike }).connection
+    child.effect(() => () => {
+      connectionService = undefined
+    })
+  })
+
   // Build the native core from the composition configuration plus whatever the
   // key-pool settings surface currently holds. A settings change is applied on
   // the next operation by rebuilding this engine (see SwappableEngine).
   const buildEngine = (): Engine => {
-    const effective = withPoolSettings(readPoolSettings(), resolved)
+    const effective = withPoolSettings(readPoolView(), resolved)
     return createNativeEngine({
       config: effective,
       credentials: createCredentialResolver(ctx.credentials, effective.endpoints),
     })
   }
+  const validateWithCore = (document: PoolDocument): string | undefined => {
+    try {
+      const view: PoolSettingsView = { strategy: document.strategy, endpoints: document.endpoints }
+      const effective = withPoolSettings(view, resolved)
+      const probe = createNativeEngine({
+        config: effective,
+        credentials: createCredentialResolver(ctx.credentials, effective.endpoints),
+      })
+      void probe.shutdown()
+      return undefined
+    } catch (error) {
+      return error instanceof Error ? error.message : String(error)
+    }
+  }
+
+  ctx.inject(['webServer'], (scoped) => {
+    const server = (scoped as unknown as { webServer: WebServerLike }).webServer
+    const handler = createPoolHandler({
+      store: poolStore,
+      describeReferences: (names) => describeReferences(ctx, names),
+      validateWithCore,
+      connection: () => connectionService,
+      warn: (message) => logger.warn(message),
+    })
+    scoped.effect(
+      () => {
+        server.register({ kind: 'prefix', path: '/api/anysearch-loop', handler })
+        return () => undefined
+      },
+      'anysearch: pool api',
+    )
+  })
+
   const engine = new SwappableEngine({
     initial: buildEngine(),
-    signature: () => poolSettingsSignature(readPoolSettings()),
+    signature: () => {
+      const view = readPoolView()
+      if (view === undefined) return undefined
+      // The file fingerprint makes a settings-page save observable without a
+      // JSON parse on every request.
+      return poolStore.fingerprint() + '|' + poolSettingsSignature(view)
+    },
     build: async () => buildEngine(),
   })
   try {
@@ -120,6 +184,39 @@ export function apply(ctx: Context, config: unknown): void {
     })
     throw error
   }
+}
+
+/** Structural view of the host web server service. */
+interface WebServerLike {
+  register(route: {
+    kind: 'prefix' | 'exact'
+    path: string
+    handler: (request: IncomingMessage, response: ServerResponse) => unknown
+  }): unknown
+}
+
+/**
+ * Report which credential references resolve, without exposing their values.
+ *
+ * The settings page needs this to tell a configured endpoint from one that will
+ * run anonymously; the value itself never leaves the credential service.
+ */
+export async function describeReferences(
+  ctx: Context,
+  names: readonly string[],
+): Promise<PoolReferenceState[]> {
+  const states: PoolReferenceState[] = []
+  for (const name of names) {
+    let configured = false
+    try {
+      const resolvedCredential = await ctx.credentials.resolve(credentialRef(name))
+      configured = resolvedCredential !== undefined && resolvedCredential.value.trim().length > 0
+    } catch {
+      configured = false
+    }
+    states.push({ name, configured })
+  }
+  return states
 }
 
 /**

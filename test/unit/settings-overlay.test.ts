@@ -10,7 +10,7 @@
 import { afterEach, describe, expect, it } from 'vitest'
 import { createContractHarness, type ContractHarness } from '../support/cordis.js'
 import { resolvedConfigFixture } from '../fixtures/config.js'
-import { poolSettingsSignature, withPoolSettings } from '../../src/index.js'
+import { describeReferences, poolSettingsSignature, withPoolSettings } from '../../src/index.js'
 import AnySearchPoolSettings from '../../src/settings.js'
 
 let harness: ContractHarness | undefined
@@ -77,6 +77,28 @@ describe('key-pool settings overlay', () => {
     expect(first).toBe(second)
     expect(first).toContain('round-robin')
     expect(poolSettingsSignature(undefined)).toBeUndefined()
+  })
+
+  it('reports which references resolve without exposing values', async () => {
+    const fakeCtx = {
+      credentials: {
+        async resolve(ref: string) {
+          if (ref === 'ANYSEARCH_KEY_1') return { value: 'as_sk_real' }
+          if (ref === 'BLANK') return { value: '   ' }
+          if (ref === 'BROKEN') throw new Error('store unavailable')
+          return undefined
+        },
+      },
+    }
+    const states = await describeReferences(fakeCtx as never, ['ANYSEARCH_KEY_1', 'BLANK', 'BROKEN', 'MISSING'])
+    expect(states).toEqual([
+      { name: 'ANYSEARCH_KEY_1', configured: true },
+      { name: 'BLANK', configured: false },
+      { name: 'BROKEN', configured: false },
+      { name: 'MISSING', configured: false },
+    ])
+    // The probe reports booleans only: no value may survive this call.
+    expect(JSON.stringify(states)).not.toContain('as_sk_')
   })
 
   it('falls back to the composition config when every row is unusable', async () => {

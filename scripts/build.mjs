@@ -11,7 +11,9 @@ import { fileURLToPath } from 'node:url'
 
 const root = fileURLToPath(new URL('..', import.meta.url))
 const tsOnly = process.argv.includes('--ts-only')
-const steps = tsOnly ? ['scripts/build-ts.mjs'] : ['scripts/build-ts.mjs', 'scripts/build-native.mjs']
+const steps = tsOnly
+  ? ['scripts/build-ts.mjs', 'scripts/build-client.mjs']
+  : ['scripts/build-ts.mjs', 'scripts/build-client.mjs', 'scripts/build-native.mjs']
 
 for (const step of steps) {
   const result = spawnSync(process.execPath, [step], { cwd: root, stdio: 'inherit' })

@@ -10,7 +10,13 @@ export default defineConfig({
       provider: 'v8',
       reporter: ['text', 'json-summary'],
       include: ['src/**/*.ts'],
-      exclude: ['src/**/*.d.ts'],
+      exclude: [
+        'src/**/*.d.ts',
+        // Browser half: runs in the shell, not in Node. It is verified by
+        // test/unit/client-lint.test.ts (bundle shape, size budget, no timers)
+        // and by the settings page in a real session.
+        'src/client/**',
+      ],
       // Enforce the TypeScript budgets in docs/TEST-PLAN.md. `pnpm coverage`
       // fails when a regression drops below any of these thresholds.
       thresholds: {

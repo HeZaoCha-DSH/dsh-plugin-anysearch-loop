@@ -139,6 +139,32 @@ export const MAX_NATIVE_ERROR_MESSAGE_CHARS = 2_000
 export const FORBIDDEN_JSON_KEYS: ReadonlySet<string>
 ~~~
 
+### Key pool (settings page)
+
+`src/pool-schema.ts` (shared with the browser half), `src/pool-store.ts`,
+`src/pool-api.ts` and `src/client/index.ts` (compiled into `client.js`).
+
+~~~ts
+export const POOL_STRATEGIES / POOL_LIMITS
+export function validatePoolDocument(input: unknown): { ok: true; document } | { ok: false; fields }
+export class PoolStore { read(); write(document); fingerprint(); hasEndpoints() }
+export function createPoolHandler(deps): (req, res) => Promise<void>
+export function rejectionFor(request, connection): number | undefined
+export { describeReferences, withPoolSettings, poolSettingsSignature }
+~~~
+
+HTTP surface (mounted through `webServer` as a prefix route, guarded by the
+same admission fence the kernel applies to `/api`):
+
+| Route | Purpose |
+|---|---|
+| `GET /api/anysearch-loop/pool` | current document, reference states, limits |
+| `POST /api/anysearch-loop/pool` | validate + persist; 400 field errors, 409 stale revision |
+
+The browser half (`client.js`, built by `scripts/build-client.mjs`) registers a
+`settings.section` with id `anysearch-loop`; it carries no key material and no
+polling timers.
+
 `FORBIDDEN_JSON_KEYS` is the single source of truth for reserved parameter
 names (`__proto__`, `prototype`, `constructor`): `src/tools/search.ts` and
 `src/native-engine.ts` both reject them, and the set must not be duplicated
