@@ -14,6 +14,8 @@ native/**/*.so
 native/**/*.dylib
 # Staged addon produced by scripts/apply-desktop-update.ps1 while Harness runs.
 native/**/*.node.pending
+# Generated browser bundle; `pnpm build` reproduces it from src/client/.
+client.js
 
 # Local worktrees and scratch state
 .worktrees/
