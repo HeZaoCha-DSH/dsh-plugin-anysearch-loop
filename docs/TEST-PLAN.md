@@ -356,10 +356,10 @@ $env:ANYSEARCH_E2E=1; pnpm test   # live AnySearch，显式 opt-in
 
 1. 原生 addon 已构建；GAP A（Q-25 耗尽消息缺 reset）、GAP B（Q-26 并发饱和返回 internal）、GAP C（Q-27 不等待 QPS 窗口）已修复，`pnpm test:native` 49/49 通过。
 2. 响应体超限在 `docs/contracts/error-taxonomy.md` 中归入 `upstream_error`（请求本身有效，失败发生在响应读取/解析阶段）；`OVERSIZED_BODY_ACCEPTED_CODES` 固定为仅接受 `upstream_error`，与契约一致。
-3. `test/perf` 首次实测通过（quota p95 0.133ms；search/bare-HTTP ratio 0.06）；`ANYSEARCH_PERF_FULL=1` 的 100k RSS 样本尚未运行，验收级 RSS 结论仍待补。
+3. `test/perf` 全量通过：quota p95 0.078–0.136ms；search/bare-HTTP ratio 0.04–0.07；100k ops heap growth **34KiB**、RSS observation 15,004KiB（以 heapUsed 为泄漏判据，RSS 为观察值）。
 4. soak 的 RSS 增长包含 mock 服务器对每个请求的记录（`records[]`，含 body）；已为 soak/perf 提供 `recordRequests: false` 模式（Q-28）。15s 预跑 18,729 ops / 0 failures / RSS +1,612KiB（88 B/op）；1h 验收执行见 ACCEPTANCE §6。
 5. 覆盖率已达标：Rust core 93.64% lines；TS 91.01%/81.95%（Q-29 关闭）。Windows MSVC 不报告 Rust branch，需在 Linux CI 测量。
-6. 依赖审计：`cargo audit` 报 RUSTSEC-2026-0009（time 0.3.45，升级 ≥0.3.47 进行中）；`cargo deny` advisories+bans 失败，licenses/sources 通过（Q-30）。
+6. 依赖审计通过：time 已升级到 0.3.55；`cargo audit` 0 vulnerabilities；`cargo deny` advisories/bans/licenses/sources 全部 ok（Q-30 关闭）。
 
 - 真实 AnySearch API 的行为漂移（默认不跑 live E2E）。
 - 多进程真实锁竞争（以模拟与两进程测试近似）。
