@@ -56,13 +56,7 @@ export interface ApplyWithEngineOptions {
 
 /** Re-exported public configuration surface. */
 export { Config, resolveConfig, toCoreConfig } from './config.js'
-/**
- * Key-pool overlay seam used by `apply` and by unit tests.
- *
- * Exported so the settings overlay can be verified without loading the native
- * addon; production callers should use `apply`.
- */
-export { poolSettingsSignature, readPoolSettings, withPoolSettings }
+
 export type { ResolvedConfig, ResolvedEndpoint } from './config.js'
 export { AnySearchError } from './engine.js'
 export type { Engine } from './engine.js'
@@ -79,11 +73,34 @@ export function apply(ctx: Context, config: unknown): void {
   const logger = ctx.logger(name)
   const resolved = resolveConfig(config, { warn: (message) => logger.warn(message) })
 
+  // Cordis rejects reading a service that was not declared in `inject`, and a
+  // required inject would keep this plugin pending on deployments without the
+  // settings entry. A forked inject callback is the supported way to adopt the
+  // optional key-pool surface once (and only if) it is available.
+  let poolSettingsReader: (() => PoolSettingsView | undefined) | undefined
+
+  ctx.inject(['anysearchPool'], (child) => {
+    const service = child.anysearchPool
+    poolSettingsReader = (): PoolSettingsView | undefined => {
+      try {
+        return service.current()
+      } catch {
+        // A malformed settings document must not break the request pipeline.
+        return undefined
+      }
+    }
+    child.effect(() => () => {
+      poolSettingsReader = undefined
+    })
+  })
+
+  const readPoolSettings = (): PoolSettingsView | undefined => poolSettingsReader?.()
+
   // Build the native core from the composition configuration plus whatever the
   // key-pool settings surface currently holds. A settings change is applied on
   // the next operation by rebuilding this engine (see SwappableEngine).
   const buildEngine = (): Engine => {
-    const effective = withPoolSettings(ctx, resolved)
+    const effective = withPoolSettings(readPoolSettings(), resolved)
     return createNativeEngine({
       config: effective,
       credentials: createCredentialResolver(ctx.credentials, effective.endpoints),
@@ -91,7 +108,7 @@ export function apply(ctx: Context, config: unknown): void {
   }
   const engine = new SwappableEngine({
     initial: buildEngine(),
-    signature: () => poolSettingsSignature(ctx),
+    signature: () => poolSettingsSignature(readPoolSettings()),
     build: async () => buildEngine(),
   })
   try {
@@ -105,36 +122,15 @@ export function apply(ctx: Context, config: unknown): void {
   }
 }
 
-/** Structural view of the settings service registered by `./settings`. */
-interface PoolSettingsService {
-  current(): PoolSettingsView
-}
-
 /**
- * Read the key-pool settings service, when the settings entry is mounted.
- *
- * The service is looked up lazily (never through `inject`) so the plugin keeps
- * working on a deployment that does not mount the settings entry, and so a
- * settings entry loaded after this plugin is still picked up.
- */
-function readPoolSettings(ctx: Context): PoolSettingsView | undefined {
-  const service = (ctx as unknown as { anysearchPool?: PoolSettingsService }).anysearchPool
-  if (service === undefined || typeof service.current !== 'function') return undefined
-  try {
-    return service.current()
-  } catch {
-    // A malformed settings document must not break the request pipeline.
-    return undefined
-  }
-}
-
-/**
- * Cache key for the effective configuration derived from the settings surface.
+ * Cache key for the effective configuration derived from a settings snapshot.
  *
  * `undefined` means "no settings surface", which disables rebuilds entirely.
+ *
+ * @param settings - snapshot read from the settings service, when mounted.
+ * @returns a stable signature, or `undefined` to keep the composition config.
  */
-function poolSettingsSignature(ctx: Context): string | undefined {
-  const settings = readPoolSettings(ctx)
+export function poolSettingsSignature(settings: PoolSettingsView | undefined): string | undefined {
   return settings === undefined ? undefined : JSON.stringify(settings)
 }
 
@@ -145,12 +141,14 @@ function poolSettingsSignature(ctx: Context): string | undefined {
  * ids, budgets, timeouts and the state file stay owned by the composition so a
  * settings edit can never escalate limits.
  *
- * @param ctx - Cordis context that may carry the settings service.
+ * @param settings - snapshot read from the settings service, when mounted.
  * @param resolved - configuration resolved from the composition entry.
  * @returns the effective configuration for the next engine build.
  */
-function withPoolSettings(ctx: Context, resolved: ResolvedConfig): ResolvedConfig {
-  const settings = readPoolSettings(ctx)
+export function withPoolSettings(
+  settings: PoolSettingsView | undefined,
+  resolved: ResolvedConfig,
+): ResolvedConfig {
   if (settings === undefined) return resolved
 
   const pool = { ...resolved.pool, strategy: settings.strategy }

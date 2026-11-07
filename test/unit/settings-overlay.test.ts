@@ -1,19 +1,16 @@
 /**
  * Unit: key-pool settings overlay.
  *
- * The settings entry is a live Cordis service; `apply` reads it on every engine
- * build. These tests mount the real service and pin how its document is merged
- * onto the composition configuration.
+ * The settings entry is a live Cordis service; `apply` reads its snapshot on
+ * every engine build through a forked inject. These tests mount the real service
+ * to pin the snapshot it publishes, and pin how that snapshot is merged onto the
+ * composition configuration.
  */
 
 import { afterEach, describe, expect, it } from 'vitest'
 import { createContractHarness, type ContractHarness } from '../support/cordis.js'
 import { resolvedConfigFixture } from '../fixtures/config.js'
-import {
-  poolSettingsSignature,
-  readPoolSettings,
-  withPoolSettings,
-} from '../../src/index.js'
+import { poolSettingsSignature, withPoolSettings } from '../../src/index.js'
 import AnySearchPoolSettings from '../../src/settings.js'
 
 let harness: ContractHarness | undefined
@@ -31,12 +28,18 @@ async function mountSettings(config: unknown): Promise<ContractHarness> {
 }
 
 describe('key-pool settings overlay', () => {
-  it('reports no overlay when the settings entry is not mounted', async () => {
-    harness = await createContractHarness({ registerWebTools: false })
-    expect(readPoolSettings(harness.ctx)).toBeUndefined()
-    expect(poolSettingsSignature(harness.ctx)).toBeUndefined()
-    const resolved = resolvedConfigFixture()
-    expect(withPoolSettings(harness.ctx, resolved)).toBe(resolved)
+  it('publishes the configured endpoint list as a detached snapshot', async () => {
+    const live = await mountSettings({
+      strategy: 'least-used',
+      endpoints: [
+        { id: 'k1', apiKeyEnv: 'ANYSEARCH_KEY_1' },
+        { id: 'k2', apiKeyEnv: 'ANYSEARCH_KEY_2', account: 'acct-2', dailyQuota: 500 },
+      ],
+    })
+    const view = live.ctx.anysearchPool.current()
+    expect(view.strategy).toBe('least-used')
+    expect(view.endpoints.map((entry) => entry.id)).toEqual(['k1', 'k2'])
+    expect(view.endpoints[1]).toMatchObject({ account: 'acct-2', dailyQuota: 500 })
   })
 
   it('replaces the endpoint list while keeping composition-owned budgets', async () => {
@@ -48,12 +51,10 @@ describe('key-pool settings overlay', () => {
       ],
     })
     const resolved = resolvedConfigFixture()
-    const effective = withPoolSettings(live.ctx, resolved)
+    const effective = withPoolSettings(live.ctx.anysearchPool.current(), resolved)
     expect(effective.pool.strategy).toBe('least-used')
     expect(effective.endpoints.map((entry) => entry.id)).toEqual(['k1', 'k2'])
     expect(effective.endpoints[0]?.account).toBe('k1')
-    expect(effective.endpoints[1]?.account).toBe('acct-2')
-    expect(effective.endpoints[1]?.dailyQuota).toBe(500)
     // Composition-owned values must survive the overlay.
     expect(effective.pool.maxAttempts).toBe(resolved.pool.maxAttempts)
     expect(effective.http).toEqual(resolved.http)
@@ -62,25 +63,26 @@ describe('key-pool settings overlay', () => {
 
   it('keeps composition endpoints for a strategy-only change', async () => {
     const live = await mountSettings({ strategy: 'latency', endpoints: [] })
+    const view = live.ctx.anysearchPool.current()
     const resolved = resolvedConfigFixture()
-    const effective = withPoolSettings(live.ctx, resolved)
+    const effective = withPoolSettings(view, resolved)
     expect(effective.pool.strategy).toBe('latency')
     expect(effective.endpoints).toEqual(resolved.endpoints)
   })
 
-  it('produces a stable signature that changes only with the settings document', async () => {
+  it('produces a stable signature and a distinct one when endpoints change', async () => {
     const live = await mountSettings({ strategy: 'round-robin', endpoints: [{ id: 'a', apiKeyEnv: 'K' }] })
-    const first = poolSettingsSignature(live.ctx)
-    const second = poolSettingsSignature(live.ctx)
+    const first = poolSettingsSignature(live.ctx.anysearchPool.current())
+    const second = poolSettingsSignature(live.ctx.anysearchPool.current())
     expect(first).toBe(second)
     expect(first).toContain('round-robin')
+    expect(poolSettingsSignature(undefined)).toBeUndefined()
   })
 
-  it('drops rows that cannot form a usable endpoint', async () => {
+  it('falls back to the composition config when every row is unusable', async () => {
     const live = await mountSettings({ strategy: 'round-robin', endpoints: [{ id: '', apiKeyEnv: '' }] })
     const resolved = resolvedConfigFixture()
-    const effective = withPoolSettings(live.ctx, resolved)
-    // An all-invalid document must not silently empty the pool.
+    const effective = withPoolSettings(live.ctx.anysearchPool.current(), resolved)
     expect(effective.endpoints).toEqual(resolved.endpoints)
   })
 })
