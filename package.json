@@ -13,6 +13,11 @@
       "import": "./lib/index.js",
       "default": "./lib/index.js"
     },
+    "./settings": {
+      "types": "./lib/settings.d.ts",
+      "import": "./lib/settings.js",
+      "default": "./lib/settings.js"
+    },
     "./package.json": "./package.json",
     "./locale/*.json": "./locale/*.json"
   },

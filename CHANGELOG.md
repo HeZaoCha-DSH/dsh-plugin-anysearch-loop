@@ -14,6 +14,11 @@
 - **Rust 与 TS 校验漂移**：端点 id 上限 Rust 为 128、TS/契约为 64，且 Rust 未拒绝空白/控制字符。现统一为 id ≤64、account ≤128，并复用 `validate_identifier` 做防御纵深校验。
 - DSH loader 会在 apply 前把未提供的 endpoints 物化为 []；resolveEndpoints 现将空数组解析为“使用顶层默认值”的单个端点，修复真实宿主中插件激活失败（configured web provider anysearch is not registered）。新增回归测试并更新 docs/contracts/config.md。
 
+### Added
+
+- **密钥池设置面板**（`@harnessagent/anysearch-loop/settings`）：作为独立组合条目挂载，暴露 `strategy` 与 `endpoints[]`（每行仅填写凭据引用名），由 DSH Settings UI 以 volatile 配置渲染；主插件在下次请求时按新配置重建 native core 并平滑替换，无需重新注册工具或重启。
+- `src/engine-holder.ts`：可热替换的 Engine 代理，串行化重建、保留旧引擎兜底（配置写坏不会导致请求失败）。
+
 ### Changed
 
 - **engine.rs 执行循环拆分**：`execute()`（178 行、嵌套 6 层）拆为 `execute` / `acquire_lease` / `settle_attempt`，并把三处重复的取消处理收敛为 `sleep_or_abort`、两处限流错误构造收敛为 `capacity_error`。行为不变，Rust 测试全绿。

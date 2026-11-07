@@ -19,10 +19,12 @@ import {
   DEFAULT_FETCH_MAX_OUTPUT_CHARS,
   DEFAULT_WEB_TOOL_TIMEOUT_MS,
 } from '@deepseek-ai/dsh-tool-web'
-import { resolveConfig, type ResolvedConfig } from './config.js'
+import { resolveConfig, type ResolvedConfig, type ResolvedEndpoint } from './config.js'
 import { createCredentialResolver } from './credentials.js'
 import { AnySearchError, type Engine } from './engine.js'
+import { SwappableEngine } from './engine-holder.js'
 import { createNativeEngine } from './native.js'
+import type { PoolSettingsView } from './settings.js'
 import { createFetchProvider } from './fetch-provider.js'
 import { createSearchProvider } from './provider.js'
 import { registerBatchSearchTool } from './tools/batch.js'
@@ -69,9 +71,21 @@ export type { Engine } from './engine.js'
 export function apply(ctx: Context, config: unknown): void {
   const logger = ctx.logger(name)
   const resolved = resolveConfig(config, { warn: (message) => logger.warn(message) })
-  const engine = createNativeEngine({
-    config: resolved,
-    credentials: createCredentialResolver(ctx.credentials, resolved.endpoints),
+
+  // Build the native core from the composition configuration plus whatever the
+  // key-pool settings surface currently holds. A settings change is applied on
+  // the next operation by rebuilding this engine (see SwappableEngine).
+  const buildEngine = (): Engine => {
+    const effective = withPoolSettings(ctx, resolved)
+    return createNativeEngine({
+      config: effective,
+      credentials: createCredentialResolver(ctx.credentials, effective.endpoints),
+    })
+  }
+  const engine = new SwappableEngine({
+    initial: buildEngine(),
+    signature: () => poolSettingsSignature(ctx),
+    build: async () => buildEngine(),
   })
   try {
     applyWithEngine(ctx, resolved, engine)
@@ -82,6 +96,74 @@ export function apply(ctx: Context, config: unknown): void {
     })
     throw error
   }
+}
+
+/** Structural view of the settings service registered by `./settings`. */
+interface PoolSettingsService {
+  current(): PoolSettingsView
+}
+
+/**
+ * Read the key-pool settings service, when the settings entry is mounted.
+ *
+ * The service is looked up lazily (never through `inject`) so the plugin keeps
+ * working on a deployment that does not mount the settings entry, and so a
+ * settings entry loaded after this plugin is still picked up.
+ */
+function readPoolSettings(ctx: Context): PoolSettingsView | undefined {
+  const service = (ctx as unknown as { anysearchPool?: PoolSettingsService }).anysearchPool
+  if (service === undefined || typeof service.current !== 'function') return undefined
+  try {
+    return service.current()
+  } catch {
+    // A malformed settings document must not break the request pipeline.
+    return undefined
+  }
+}
+
+/**
+ * Cache key for the effective configuration derived from the settings surface.
+ *
+ * `undefined` means "no settings surface", which disables rebuilds entirely.
+ */
+function poolSettingsSignature(ctx: Context): string | undefined {
+  const settings = readPoolSettings(ctx)
+  return settings === undefined ? undefined : JSON.stringify(settings)
+}
+
+/**
+ * Overlay the user-editable key pool onto the composition configuration.
+ *
+ * Only the endpoint list and the selection strategy are overridable: provider
+ * ids, budgets, timeouts and the state file stay owned by the composition so a
+ * settings edit can never escalate limits.
+ *
+ * @param ctx - Cordis context that may carry the settings service.
+ * @param resolved - configuration resolved from the composition entry.
+ * @returns the effective configuration for the next engine build.
+ */
+function withPoolSettings(ctx: Context, resolved: ResolvedConfig): ResolvedConfig {
+  const settings = readPoolSettings(ctx)
+  if (settings === undefined) return resolved
+
+  const pool = { ...resolved.pool, strategy: settings.strategy }
+  const template = resolved.endpoints[0]
+  if (settings.endpoints.length === 0) {
+    // Strategy-only change: keep the composition endpoints untouched.
+    return { ...resolved, pool }
+  }
+  const endpoints: ResolvedEndpoint[] = settings.endpoints.map((entry) => ({
+    id: entry.id,
+    baseURL: template?.baseURL ?? 'https://api.anysearch.com',
+    apiKeyEnv: entry.apiKeyEnv,
+    account: entry.account ?? entry.id,
+    dailyQuota: entry.dailyQuota ?? resolved.quota.defaultDailyLimit,
+    priority: 0,
+    weight: 1,
+    requestsPerSecond: template?.requestsPerSecond ?? 10,
+    enabled: true,
+  }))
+  return { ...resolved, endpoints, pool }
 }
 
 /**
