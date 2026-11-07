@@ -55,6 +55,14 @@ describe('client.js bundle', () => {
     for (const call of calls) expect(call).toMatch(/^fetch\('\/api\/anysearch-loop\/(pool|telemetry|key|key\/remove)'/u)
   })
 
+  it('parses as a script and never injects markup', () => {
+    const source = bundle()
+    expect(() => new Function(source)).not.toThrow()
+    expect(source).not.toContain('dangerouslySetInnerHTML')
+    expect(source).not.toContain('innerHTML')
+    expect(source).not.toContain('eval(')
+  })
+
   it('never carries key material or inline imagery', () => {
     const source = bundle()
     // The hint text may mention the prefix; an actual key value may not ship.

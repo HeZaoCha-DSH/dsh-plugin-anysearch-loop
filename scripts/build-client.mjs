@@ -11,7 +11,7 @@
  * The size budget is enforced here: a client bundle that grows past it fails the
  * build instead of slowing every app start.
  */
-import { existsSync, readFileSync, writeFileSync } from 'node:fs'
+import { existsSync, readFileSync, statSync, writeFileSync } from 'node:fs'
 import { join } from 'node:path'
 import { fileURLToPath } from 'node:url'
 
@@ -27,6 +27,21 @@ const MAX_BYTES = 64_000
 const schemaPath = join(root, 'lib', 'pool-schema.js')
 const clientPath = join(root, 'lib', 'client', 'index.js')
 const outputPath = join(root, 'client.js')
+
+/** Fail when the compiled input is older than its source: a stale bundle ships.
+ * silently otherwise, because the lint test only inspects what is already there. */
+function assertFresh(compiled, source) {
+  if (!existsSync(source)) return
+  const compiledAt = statSync(compiled).mtimeMs
+  const sourceAt = statSync(source).mtimeMs
+  if (sourceAt > compiledAt) {
+    console.error('build:client failed: ' + source + ' is newer than ' + compiled + '; run pnpm build:ts first')
+    process.exit(1)
+  }
+}
+
+assertFresh(join(root, 'lib', 'pool-schema.js'), join(root, 'src', 'pool-schema.ts'))
+assertFresh(join(root, 'lib', 'client', 'index.js'), join(root, 'src', 'client', 'index.ts'))
 
 for (const path of [schemaPath, clientPath]) {
   if (!existsSync(path)) {
@@ -64,6 +79,15 @@ const bundle = [
   '})',
   '',
 ].join('\n')
+
+// Parse the emitted script before writing it: a wrapper mistake must fail the
+// build, not the browser.
+try {
+  new Function(bundle) // eslint-disable-line no-new-func
+} catch (error) {
+  console.error('build:client failed: bundle does not parse: ' + (error instanceof Error ? error.message : String(error)))
+  process.exit(1)
+}
 
 const bytes = Buffer.byteLength(bundle)
 if (bytes > MAX_BYTES) {

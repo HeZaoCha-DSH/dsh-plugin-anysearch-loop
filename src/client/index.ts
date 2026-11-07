@@ -126,6 +126,8 @@ const DICT: Record<string, Record<string, string>> = {
     ok: '成功',
     fail: '失败',
     empty: '还没有任何密钥。点击「新增密钥」粘贴你的第一个 API Key。',
+    loading: '正在载入密钥池…',
+    invalid: '配置未通过校验',
     quotaNote: '每日剩余是本地估算；只有 HTTP 402 是权威耗尽。停用的 key 不会参与轮询。',
     conflict: '配置已被其他窗口修改，请重新载入。',
     reload: '重新载入',
@@ -193,6 +195,8 @@ const DICT: Record<string, Record<string, string>> = {
     ok: 'ok',
     fail: 'failed',
     empty: 'No keys yet. Use "Add key" to paste your first AnySearch API key.',
+    loading: 'Loading the key pool…',
+    invalid: 'The configuration is not valid',
     quotaNote: 'Daily remaining is a local estimate; only HTTP 402 is authoritative exhaustion. Disabled keys never take part in rotation.',
     conflict: 'The pool was changed in another window. Reload to continue.',
     reload: 'Reload',
@@ -249,13 +253,14 @@ const CSS = [
   ".axl-switch input{appearance:none;width:30px;height:17px;border-radius:999px;border:1px solid var(--axl-border);background:transparent;position:relative;cursor:pointer;transition:background-color .15s ease,border-color .15s ease;margin:0}",
   ".axl-switch input:checked{background:var(--axl-focus);border-color:var(--axl-focus)}",
   ".axl-switch input:checked::after{transform:translateX(13px)}",
-  ".axl-switch input::after{content:'';position:absolute;top:2px;left:2px;width:11px;height:11px;border-radius:50%;background:var(--dsw-alias-bg-layer-1,#0f172a);transition:transform .15s ease}",
+  ".axl-switch input::after{content:'';position:absolute;top:2px;left:2px;width:11px;height:11px;border-radius:50%;background:var(--dsw-alias-switch-thumb,#ffffff);transition:transform .15s ease}",
   ".axl-switch input:focus-visible{outline:2px solid var(--axl-focus);outline-offset:2px}",
   ".axl-actions{display:flex;gap:8px;align-items:center;flex-wrap:wrap}",
 ].join('')
 
 interface Row {
-  key: string
+  /** Immutable identity: React key, drafts, expanded and delete-confirm all use it. */
+  uid: string
   id: string
   apiKeyEnv: string
   account: string
@@ -272,13 +277,34 @@ interface KeyDraft {
   error: string
 }
 
+/** Monotonic suffix so a new row never collides with an existing one. */
+let rowCounter = 0
+
+/** Fresh identity for a row the user just added. */
+function nextUid(): string {
+  rowCounter += 1
+  return 'r' + String(rowCounter) + '-' + String(Math.floor(Math.random() * 1e6))
+}
+
+/** First id/ref suffix not already used by the given rows. */
+function nextSuffix(rows: readonly Row[]): number {
+  const used = new Set<string>()
+  for (const row of rows) {
+    used.add(row.id)
+    used.add(row.apiKeyEnv)
+  }
+  let suffix = rows.length + 1
+  while (used.has('key-' + String(suffix)) || used.has('ANYSEARCH_KEY_' + String(suffix))) suffix += 1
+  return suffix
+}
+
 function toRows(endpoints: readonly PoolEndpoint[]): Row[] {
   const rows: Row[] = []
   for (let index = 0; index < endpoints.length; index += 1) {
     const endpoint = endpoints[index]
     if (endpoint === undefined) continue
     rows.push({
-      key: 'row-' + String(index) + '-' + endpoint.id,
+      uid: 'saved-' + String(index) + '-' + endpoint.id,
       id: endpoint.id,
       apiKeyEnv: endpoint.apiKeyEnv,
       account: endpoint.account ?? '',
@@ -326,7 +352,13 @@ function healthOf(
   if (!configured) return 'missing'
   if (telemetry === undefined || telemetry.total === 0) return 'idle'
   const rate = telemetry.total === 0 ? 0 : telemetry.succeeded / telemetry.total
-  const fatal = telemetry.lastErrorCode === 'auth_failed' || telemetry.lastErrorCode === 'quota_exhausted' || telemetry.lastErrorCode === 'invalid_request'
+  // A latched auth failure only matters while it is still the latest outcome.
+  const lastFailureWins =
+    telemetry.lastFailureAt !== undefined &&
+    (telemetry.lastSuccessAt === undefined || telemetry.lastFailureAt > telemetry.lastSuccessAt)
+  const fatal =
+    lastFailureWins &&
+    (telemetry.lastErrorCode === 'auth_failed' || telemetry.lastErrorCode === 'quota_exhausted')
   if (telemetry.consecutiveFailures >= 3 || fatal || (telemetry.total >= 5 && rate < 0.8)) return 'issue'
   if (rate < 0.95 || telemetry.consecutiveFailures > 0) return 'watch'
   return 'healthy'
@@ -361,6 +393,14 @@ export function createPlugin(React: ReactLike) {
       setStrategy(next.strategy)
     }
 
+    /** Adopt the credential view without touching the editor's own state. */
+    const mergeRefs = (next: PoolView): void => {
+      setView((current) => {
+        if (current === undefined) return next
+        return { ...current, refs: next.refs, warnings: next.warnings, revision: next.revision }
+      })
+    }
+
     const load = (): void => {
       setBanner('')
       void fetch('/api/anysearch-loop/pool', { headers: { accept: 'application/json' } })
@@ -388,10 +428,14 @@ export function createPlugin(React: ReactLike) {
         endpoints: toEndpoints(rows),
       })
       const errors = new Map<string, string>()
+      const global: string[] = []
       if (!result.ok) {
-        for (const field of result.fields) errors.set(field.path, field.message)
+        for (const field of result.fields) {
+          if (/^endpoints\[\d+\]\./u.test(field.path)) errors.set(field.path, field.message)
+          else global.push(field.message)
+        }
       }
-      return { errors, document: result.ok ? result.document : undefined }
+      return { errors, global, document: result.ok ? result.document : undefined }
     }, [rows, strategy, view])
 
     const dirty = React.useMemo(() => {
@@ -418,30 +462,39 @@ export function createPlugin(React: ReactLike) {
       let enabled = 0
       for (const row of rows) if (row.enabled) enabled += 1
       let issues = 0
-      let missing = 0
       for (const row of rows) {
         const health = healthOf(telemetryByEndpoint.get(row.id), refState.get(row.apiKeyEnv) === true, row.enabled)
         if (health === 'issue') issues += 1
-        if (health === 'missing') missing += 1
       }
       const today = telemetry === undefined ? undefined : telemetry.today
       const calls = today === undefined ? 0 : today.calls
       const successRate =
         today === undefined || today.calls === 0 ? undefined : today.succeeded / today.calls
-      return { keys: rows.length, enabled, issues, missing, calls, successRate }
+      return { keys: rows.length, enabled, issues, calls, successRate }
     }, [rows, telemetryByEndpoint, telemetry, refState])
 
-    const markKeyDraft = (id: string, patch: Partial<KeyDraft>): void => {
+    const markKeyDraft = (uid: string, patch: Partial<KeyDraft>): void => {
       setDrafts((current) => {
-        const existing = current[id] ?? { value: '', saving: false, done: false, error: '' }
-        return { ...current, [id]: { ...existing, ...patch } }
+        const existing = current[uid] ?? { value: '', saving: false, done: false, error: '' }
+        return { ...current, [uid]: { ...existing, ...patch } }
+      })
+    }
+
+    /** Drop every scratch value tied to a row that no longer exists. */
+    const forgetDrafts = (uids: ReadonlySet<string>): void => {
+      setDrafts((current) => {
+        const next: Record<string, KeyDraft> = {}
+        for (const [uid, draft] of Object.entries(current)) {
+          if (uids.has(uid)) next[uid] = draft
+        }
+        return next
       })
     }
 
     const saveKey = (row: Row): void => {
-      const draft = drafts[row.id]
+      const draft = drafts[row.uid]
       if (draft === undefined || draft.value.trim().length === 0 || draft.saving) return
-      markKeyDraft(row.id, { saving: true, error: '', done: false })
+      markKeyDraft(row.uid, { saving: true, error: '', done: false })
       void fetch('/api/anysearch-loop/key', {
         method: 'POST',
         headers: { 'content-type': 'application/json', accept: 'application/json' },
@@ -457,16 +510,17 @@ export function createPlugin(React: ReactLike) {
           return (await response.json()) as PoolView
         })
         .then((next) => {
-          adopt(next)
-          markKeyDraft(row.id, { value: '', saving: false, done: true })
+          // Only the credential view may change: unsaved row edits stay put.
+          mergeRefs(next)
+          markKeyDraft(row.uid, { value: '', saving: false, done: true })
         })
         .catch((error: unknown) => {
-          markKeyDraft(row.id, { saving: false, error: error instanceof Error ? error.message : String(error) })
+          markKeyDraft(row.uid, { saving: false, error: error instanceof Error ? error.message : String(error) })
         })
     }
 
     const removeKey = (row: Row): void => {
-      markKeyDraft(row.id, { saving: true, error: '', done: false })
+      markKeyDraft(row.uid, { saving: true, error: '', done: false })
       void fetch('/api/anysearch-loop/key/remove', {
         method: 'POST',
         headers: { 'content-type': 'application/json', accept: 'application/json' },
@@ -477,11 +531,11 @@ export function createPlugin(React: ReactLike) {
           return (await response.json()) as PoolView
         })
         .then((next) => {
-          adopt(next)
-          markKeyDraft(row.id, { saving: false, done: false })
+          mergeRefs(next)
+          markKeyDraft(row.uid, { value: '', saving: false, done: false, error: '' })
         })
         .catch((error: unknown) => {
-          markKeyDraft(row.id, { saving: false, error: error instanceof Error ? error.message : String(error) })
+          markKeyDraft(row.uid, { saving: false, error: error instanceof Error ? error.message : String(error) })
         })
     }
 
@@ -518,24 +572,26 @@ export function createPlugin(React: ReactLike) {
       setRows((current) => current.map((row, position) => (position === index ? { ...row, ...patch } : row)))
     }
 
-    const removeRow = (id: string): void => {
-      if (pendingDelete !== id) {
-        setPendingDelete(id)
+    const removeRow = (uid: string): void => {
+      if (pendingDelete !== uid) {
+        setPendingDelete(uid)
         return
       }
       setPendingDelete('')
-      setRows((current) => current.filter((row) => row.id !== id))
+      setExpanded((current) => (current === uid ? '' : current))
+      setRows((current) => current.filter((row) => row.uid !== uid))
+      forgetDrafts(new Set([uid]))
     }
 
     const addRow = (): void => {
       setRows((current) => {
-        const nextIndex = current.length + 1
+        const suffix = nextSuffix(current)
         return [
           ...current,
           {
-            key: 'new-' + String(nextIndex),
-            id: 'key-' + String(nextIndex),
-            apiKeyEnv: 'ANYSEARCH_KEY_' + String(nextIndex),
+            uid: nextUid(),
+            id: 'key-' + String(suffix),
+            apiKeyEnv: 'ANYSEARCH_KEY_' + String(suffix),
             account: '',
             dailyQuota: '',
             label: '',
@@ -604,7 +660,7 @@ export function createPlugin(React: ReactLike) {
         t('statSuccess'),
         overview.successRate === undefined ? '-' : String(Math.round(overview.successRate * 100)) + '%',
       ),
-      statTile(t('statIssues'), String(overview.issues + overview.missing), issueColor),
+      statTile(t('statIssues'), String(overview.issues), issueColor),
     )
 
     const strategyButtons: unknown[] = []
@@ -691,8 +747,8 @@ export function createPlugin(React: ReactLike) {
             : health === 'healthy'
               ? 'var(--axl-ok)'
               : 'var(--axl-muted)'
-      const isOpen = expanded === row.key
-      const draft = drafts[row.id]
+      const isOpen = expanded === row.uid
+      const draft = drafts[row.uid]
 
       const configuredBits: string[] = []
       if (entry !== undefined) {
@@ -807,7 +863,7 @@ export function createPlugin(React: ReactLike) {
           'aria-label': t('apiKey') + ' ' + row.id,
           placeholder: configured ? t('configured') : t('apiKeyHint'),
           value: draft === undefined ? '' : draft.value,
-          onChange: (event: { target: { value: string } }) => markKeyDraft(row.id, { value: event.target.value, done: false }),
+          onChange: (event: { target: { value: string } }) => markKeyDraft(row.uid, { value: event.target.value, done: false }),
         }),
         h(
           'button',
@@ -846,7 +902,7 @@ export function createPlugin(React: ReactLike) {
       )
 
       const recentRows: unknown[] = []
-      const recent = entry === undefined ? [] : entry.recent
+      const recent = entry === undefined || !isOpen ? [] : entry.recent
       for (let position = 0; position < recent.length; position += 1) {
         const record = recent[position]
         if (record === undefined) continue
@@ -903,7 +959,7 @@ export function createPlugin(React: ReactLike) {
       cards.push(
         h(
           'section',
-          { key: row.key, className: 'axl-card', 'data-off': row.enabled ? '0' : '1', 'aria-label': row.id },
+          { key: row.uid, className: 'axl-card', 'data-off': row.enabled ? '0' : '1', 'aria-label': row.id },
           h(
             'div',
             { className: 'axl-head' },
@@ -928,7 +984,7 @@ export function createPlugin(React: ReactLike) {
               ),
               h(
                 'span',
-                { className: 'axl-badge', style: { color: healthColor, borderColor: healthColor } },
+                { className: 'axl-badge', style: { borderColor: healthColor } },
                 h('span', { className: 'axl-dot', style: { background: healthColor }, 'aria-hidden': 'true' }),
                 healthLabel,
               ),
@@ -952,7 +1008,7 @@ export function createPlugin(React: ReactLike) {
                 {
                   type: 'button',
                   className: 'axl-btn',
-                  onClick: () => setExpanded(isOpen ? '' : row.key),
+                  onClick: () => setExpanded(isOpen ? '' : row.uid),
                   'aria-expanded': isOpen,
                 },
                 isOpen ? t('collapse') : t('expand'),
@@ -963,10 +1019,10 @@ export function createPlugin(React: ReactLike) {
                   type: 'button',
                   className: 'axl-btn',
                   'data-danger': '1',
-                  onClick: () => removeRow(row.id),
+                  onClick: () => removeRow(row.uid),
                   onBlur: () => setPendingDelete(''),
                 },
-                pendingDelete === row.id ? t('confirmRemove') : t('remove'),
+                pendingDelete === row.uid ? t('confirmRemove') : t('remove'),
               ),
             ),
           ),
@@ -986,7 +1042,21 @@ export function createPlugin(React: ReactLike) {
       )
     }
 
-    const body = rows.length === 0 ? h('div', { className: 'axl-empty' }, t('empty')) : h('div', { style: { display: 'grid', gap: '12px' } }, ...cards)
+    const loading = view === undefined && banner.length === 0
+    const body = loading
+      ? h('div', { className: 'axl-empty', 'aria-busy': 'true' }, t('loading'))
+      : rows.length === 0
+        ? h('div', { className: 'axl-empty' }, t('empty'))
+        : h('div', { style: { display: 'grid', gap: '12px' } }, ...cards)
+
+    const globalBanner =
+      validation.global.length === 0
+        ? null
+        : h(
+            'div',
+            { className: 'axl-banner', role: 'alert' },
+            h('span', null, t('invalid') + '：' + validation.global.join('；')),
+          )
 
     return h(
       'div',
@@ -1001,6 +1071,7 @@ export function createPlugin(React: ReactLike) {
             h('button', { type: 'button', className: 'axl-btn', onClick: load }, t('reload')),
           ),
       stats,
+      globalBanner,
       bar,
       body,
       h('p', { className: 'axl-note' }, t('quotaNote')),
@@ -1009,12 +1080,16 @@ export function createPlugin(React: ReactLike) {
 
   function apply(ctx: ClientContext): void {
     const t = ctx.locale.bind(NS)
+    // The shell expects an effect to return its disposer; dropping it leaks the
+    // dictionary across a reload and makes the next apply() throw on a re-register.
     ctx.effect(() => {
-      ctx.locale.register(NS, DICT)
+      const dispose = ctx.locale.register(NS, DICT)
+      return typeof dispose === 'function' ? (dispose as () => void) : () => undefined
     }, 'anysearch: dictionaries')
     ctx.effect(() => {
       const style = document.createElement('style')
-      style.setAttribute('data-plugin', 'anysearch-loop')
+      style.setAttribute('data-plugin', '@harnessagent/anysearch-loop')
+      style.setAttribute('data-plugin-css', 'anysearch-loop')
       style.textContent = CSS
       document.head.appendChild(style)
       return () => style.remove()

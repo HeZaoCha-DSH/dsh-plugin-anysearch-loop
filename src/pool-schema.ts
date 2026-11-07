@@ -200,7 +200,10 @@ export function validatePoolDocument(
     } else if (note.length > 0 && hasControlCharacter(note)) {
       fields.push({ path: `${path}.note`, message: 'must not contain control characters' })
     }
-    if (note.includes('as_sk_') || label.includes('as_sk_')) {
+    if (label.includes('as_sk_')) {
+      fields.push({ path: `${path}.label`, message: 'must not contain key material' })
+    }
+    if (note.includes('as_sk_')) {
       fields.push({ path: `${path}.note`, message: 'must not contain key material' })
     }
     const enabledRaw = row.enabled
