@@ -198,8 +198,13 @@ export function createPoolHandler(deps: PoolApiDeps) {
       const reference = typeof body.ref === 'string' ? body.ref.trim() : ''
       const value = typeof body.value === 'string' ? body.value.trim() : ''
       const fields: PoolFieldError[] = []
+      const known = new Set(deps.store.read().endpoints.map((endpoint) => endpoint.apiKeyEnv))
       if (!/^[A-Za-z_][A-Za-z0-9_]*$/u.test(reference)) {
         fields.push({ path: 'ref', message: 'must be a POSIX-style reference: letters, digits and underscores' })
+      } else if (!known.has(reference)) {
+        // Writing an arbitrary reference would let this page overwrite another
+        // plugin's credential, so only the pool's own references are writable.
+        fields.push({ path: 'ref', message: 'is not used by any endpoint in this pool; add the endpoint first' })
       }
       if (value.length < 8) {
         fields.push({ path: 'value', message: 'is too short to be an API key' })
@@ -211,8 +216,9 @@ export function createPoolHandler(deps: PoolApiDeps) {
       try {
         await writer(reference, value)
       } catch (error) {
-        deps.warn?.(`storing credential ${reference} failed`)
-        send(response, 500, { error: 'write-failed', message: error instanceof Error ? error.message : 'credential store refused the write' })
+        deps.warn?.(`storing credential ${reference} failed: ${error instanceof Error ? error.message : String(error)}`)
+        // Fixed text: a provider message could quote the value it refused.
+        send(response, 500, { error: 'write-failed', message: 'the credential store refused the write' })
         return
       }
       send(response, 200, await view())
@@ -251,7 +257,8 @@ export function createPoolHandler(deps: PoolApiDeps) {
       try {
         await remover(reference)
       } catch (error) {
-        send(response, 500, { error: 'write-failed', message: error instanceof Error ? error.message : 'credential store refused the removal' })
+        deps.warn?.(`removing credential ${reference} failed: ${error instanceof Error ? error.message : String(error)}`)
+        send(response, 500, { error: 'write-failed', message: 'the credential store refused the removal' })
         return
       }
       send(response, 200, await view())

@@ -152,6 +152,8 @@ export function normalizePoolSettings(
     const apiKeyEnv = (raw.apiKeyEnv ?? '').trim()
     if (id.length === 0 || id.length > MAX_ID_CHARS) continue
     if (apiKeyEnv.length === 0) continue
+    // Same rule the host applies, so an unusable reference never reaches a request.
+    if (!/^[A-Za-z_][A-Za-z0-9_]*$/u.test(apiKeyEnv)) continue
     if (hasWhitespaceOrControl(id)) continue
     if (seen.has(id)) continue
     const account = (raw.account ?? '').trim()

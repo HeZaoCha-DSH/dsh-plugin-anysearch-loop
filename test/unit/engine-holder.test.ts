@@ -68,6 +68,8 @@ describe('SwappableEngine', () => {
       engine.search({ query: 'q' }, CALL),
       engine.search({ query: 'q' }, CALL),
     ])
+    // The swap releases the old engine before it starts building.
+    await new Promise((resolve) => setImmediate(resolve))
     resolveBuild(second)
     const results = await calls
     expect(build).toHaveBeenCalledTimes(1)
@@ -95,6 +97,48 @@ describe('SwappableEngine', () => {
     await engine.search({ query: 'q' }, CALL)
     await engine.search({ query: 'q' }, CALL)
     expect(build).not.toHaveBeenCalled()
+  })
+
+  it('releases the previous engine before building the replacement', async () => {
+    // The native core holds the state-file lock until it is dropped, so this order
+    // is a correctness requirement: building first made the replacement fall back
+    // to a memory-only ledger.
+    const events: string[] = []
+    const first = fakeEngine('a')
+    const originalShutdown = first.shutdown.bind(first)
+    first.shutdown = async () => {
+      events.push('shutdown')
+      await originalShutdown()
+    }
+    let signature = 'one'
+    const second = fakeEngine('b')
+    const build = vi.fn(async () => {
+      events.push('build')
+      return second
+    })
+    const engine = new SwappableEngine({ initial: first, signature: () => signature, build })
+    await engine.search({ query: 'q' }, CALL)
+    signature = 'two'
+    await engine.search({ query: 'q' }, CALL)
+    expect(events).toEqual(['shutdown', 'build'])
+  })
+
+  it('falls back to the previous configuration when the new one cannot start', async () => {
+    const first = fakeEngine('a')
+    const fallback = fakeEngine('a2')
+    let signature = 'one'
+    const engine = new SwappableEngine({
+      initial: first,
+      signature: () => signature,
+      build: async () => {
+        throw new Error('bad pool')
+      },
+      rebuildPrevious: async () => fallback,
+    })
+    signature = 'two'
+    const result = await engine.search({ query: 'q' }, CALL)
+    expect(result.endpointId).toBe('a2')
+    expect(first.shutdowns).toBe(1)
   })
 
   it('delegates every engine operation and exposes the endpoint-count hint', async () => {

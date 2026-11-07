@@ -10,7 +10,7 @@
 
 use std::future::Future;
 use std::panic::AssertUnwindSafe;
-use std::sync::Arc;
+use std::sync::{Arc, Mutex};
 
 use futures::FutureExt;
 use napi::bindgen_prelude::*;
@@ -21,9 +21,16 @@ use anysearch_core::engine::Engine;
 use anysearch_core::error::CoreError;
 
 /// Native engine handle exposed to the TypeScript adapter.
+///
+/// The engine sits behind an `Option` so `shutdown` can take it out and drop it
+/// immediately. That matters for the state store: its lock file is released only
+/// when the engine is dropped, and the adapter builds the replacement engine right
+/// after shutting this one down. Leaving the drop to the JavaScript garbage
+/// collector kept the lock held, so the replacement degraded to memory-only and
+/// every swap silently restarted the local quota ledger at zero.
 #[napi]
 pub struct AnySearchCore {
-    inner: Arc<Engine>,
+    inner: Mutex<Option<Arc<Engine>>>,
 }
 
 #[napi]
@@ -39,7 +46,22 @@ impl AnySearchCore {
                 )
             })?
             .map_err(to_napi_error)?;
-        Ok(Self { inner: engine })
+        Ok(Self {
+            inner: Mutex::new(Some(engine)),
+        })
+    }
+
+    /// Borrow the live engine, or report that this handle was shut down.
+    fn engine(&self) -> Result<Arc<Engine>> {
+        let guard = self.inner.lock().map_err(|_poison| {
+            napi::Error::from_reason(CoreError::internal("core handle lock is poisoned").js_message())
+        })?;
+        match guard.as_ref() {
+            Some(engine) => Ok(Arc::clone(engine)),
+            None => Err(napi::Error::from_reason(
+                CoreError::internal("core handle was shut down").js_message(),
+            )),
+        }
     }
 
     /// Run one search.
@@ -50,7 +72,7 @@ impl AnySearchCore {
         credentials_json: String,
         request_id: String,
     ) -> Result<String> {
-        let engine = Arc::clone(&self.inner);
+        let engine = self.engine()?;
         guarded(async move {
             let request_json = Zeroizing::new(request_json);
             let credentials_json = Zeroizing::new(credentials_json);
@@ -69,7 +91,7 @@ impl AnySearchCore {
         credentials_json: String,
         request_id: String,
     ) -> Result<String> {
-        let engine = Arc::clone(&self.inner);
+        let engine = self.engine()?;
         guarded(async move {
             let request_json = Zeroizing::new(request_json);
             let credentials_json = Zeroizing::new(credentials_json);
@@ -87,7 +109,7 @@ impl AnySearchCore {
         credentials_json: String,
         request_id: String,
     ) -> Result<String> {
-        let engine = Arc::clone(&self.inner);
+        let engine = self.engine()?;
         guarded(async move {
             let credentials_json = Zeroizing::new(credentials_json);
             engine.list_domains(&credentials_json, &request_id).await
@@ -103,7 +125,7 @@ impl AnySearchCore {
         credentials_json: String,
         request_id: String,
     ) -> Result<String> {
-        let engine = Arc::clone(&self.inner);
+        let engine = self.engine()?;
         guarded(async move {
             let domains_json = Zeroizing::new(domains_json);
             let credentials_json = Zeroizing::new(credentials_json);
@@ -122,7 +144,7 @@ impl AnySearchCore {
         credentials_json: String,
         request_id: String,
     ) -> Result<String> {
-        let engine = Arc::clone(&self.inner);
+        let engine = self.engine()?;
         guarded(async move {
             let items_json = Zeroizing::new(items_json);
             let credentials_json = Zeroizing::new(credentials_json);
@@ -141,7 +163,7 @@ impl AnySearchCore {
         credentials_json: String,
         request_id: String,
     ) -> Result<String> {
-        let engine = Arc::clone(&self.inner);
+        let engine = self.engine()?;
         guarded(async move {
             let options_json = Zeroizing::new(options_json);
             let credentials_json = Zeroizing::new(credentials_json);
@@ -160,7 +182,7 @@ impl AnySearchCore {
         credentials_json: String,
         request_id: String,
     ) -> Result<String> {
-        let engine = Arc::clone(&self.inner);
+        let engine = self.engine()?;
         guarded(async move {
             let options_json = Zeroizing::new(options_json);
             let credentials_json = Zeroizing::new(credentials_json);
@@ -174,27 +196,52 @@ impl AnySearchCore {
     /// Cancel one in-flight operation.
     #[napi]
     pub fn cancel(&self, request_id: String) {
-        self.inner.cancel(&request_id);
+        // Cancelling a shut-down handle is a no-op, not an error.
+        if let Ok(engine) = self.engine() {
+            engine.cancel(&request_id);
+        }
     }
 
     /// Force a state write.
     #[napi]
     pub async fn flush(&self) -> Result<()> {
-        let engine = Arc::clone(&self.inner);
+        let engine = self.engine()?;
         guarded(async move { engine.flush().await }).await
     }
 
-    /// Cancel in-flight work and flush state.
+    /// Cancel in-flight work, flush state and release the engine.
+    ///
+    /// Taking the engine out of the handle is what makes the replacement engine
+    /// able to open the state file: the lock lives as long as the engine does.
     #[napi]
     pub async fn shutdown(&self) -> Result<()> {
-        let engine = Arc::clone(&self.inner);
-        guarded(async move { engine.shutdown().await }).await
+        let taken = {
+            let mut guard = self.inner.lock().map_err(|_poison| {
+                napi::Error::from_reason(
+                    CoreError::internal("core handle lock is poisoned").js_message(),
+                )
+            })?;
+            guard.take()
+        };
+        match taken {
+            Some(engine) => {
+                let result = guarded(async move {
+                    let outcome = engine.shutdown().await;
+                    // Dropping the last strong reference releases the state store lock.
+                    drop(engine);
+                    outcome
+                })
+                .await;
+                result
+            }
+            None => Ok(()),
+        }
     }
 
     /// Configuration and runtime warnings (never secrets).
     #[napi]
     pub fn warnings(&self) -> Vec<String> {
-        self.inner.warnings()
+        self.engine().map(|engine| engine.warnings()).unwrap_or_default()
     }
 
     /// Core crate version.

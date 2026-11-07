@@ -6,7 +6,7 @@
  */
 
 import { describe, expect, it } from 'vitest'
-import { POOL_LIMITS, isPoolStrategy, validatePoolDocument } from '../../src/pool-schema.js'
+import { POOL_LIMITS, emptyPoolDocument, hasControlCharacter, isPoolStrategy, validatePoolDocument } from '../../src/pool-schema.js'
 
 function errorsOf(input: unknown): string[] {
   const result = validatePoolDocument(input)
@@ -126,6 +126,26 @@ describe('validatePoolDocument', () => {
       ],
     })
     expect(oneOn.ok).toBe(true)
+  })
+
+  it('exposes the shared helpers the host and the CLI rely on', () => {
+    expect(emptyPoolDocument()).toEqual({ revision: 0, strategy: 'round-robin', endpoints: [] })
+    expect(hasControlCharacter('plain')).toBe(false)
+    expect(hasControlCharacter('tab\there')).toBe(true)
+    expect(POOL_LIMITS.maxEndpoints).toBe(32)
+    expect(POOL_LIMITS.maxLabelChars).toBe(64)
+  })
+
+  it('ignores non-string label, note and enabled values', () => {
+    const result = validatePoolDocument({
+      revision: 0,
+      strategy: 'round-robin',
+      endpoints: [{ id: 'a', apiKeyEnv: 'K1', label: 7, note: null, enabled: 'yes' }],
+    })
+    expect(result.ok).toBe(false)
+    if (!result.ok) {
+      expect(result.fields.some((field) => field.path === 'endpoints[0].enabled')).toBe(true)
+    }
   })
 
   it('exposes the strategy guard', () => {

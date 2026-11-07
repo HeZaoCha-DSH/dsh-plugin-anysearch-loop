@@ -34,9 +34,17 @@ export interface SwappableEngineOptions {
    * `undefined` means "no settings surface", which disables rebuilding.
    */
   signature: () => string | undefined
-  /** Build the next engine from the current settings; must not throw for a
-   * recoverable settings problem. */
+  /** Build the next engine from the current settings. */
   build: () => Promise<Engine>
+  /**
+   * Rebuild the configuration that was serving before this swap.
+   *
+   * Used when the new configuration cannot start after the old engine was already
+   * released; without it a bad settings save would leave the plugin engine-less.
+   */
+  rebuildPrevious?: () => Promise<Engine>
+  /** Observability hook for a failed swap; never fails a request. */
+  onSwapError?: (error: unknown) => void
 }
 
 /** Engine proxy whose backing implementation can be replaced between calls. */
@@ -118,18 +126,26 @@ export class SwappableEngine implements Engine {
   }
 
   private async swap(signature: string): Promise<void> {
-    let next: Engine
+    const previous = this.current
+    // Release the old engine *before* building: the native core keeps the state
+    // file lock until it is dropped, and a second engine that cannot take that
+    // lock silently falls back to memory-only (quota ledger restarts at zero).
+    await previous.shutdown().catch(() => undefined)
     try {
-      next = await this.options.build()
-    } catch {
-      // A broken settings document must not take the working engine down: keep
-      // serving with the previous one until the next change.
+      this.current = await this.options.build()
       this.lastSignature = signature
       return
+    } catch (error) {
+      try {
+        this.current = await this.options.rebuildPrevious?.() ?? previous
+        this.lastSignature = signature
+        this.options.onSwapError?.(error)
+      } catch (fallbackError) {
+        // Both builds failed: keep the released engine so later calls surface a
+        // clear error instead of silently serving stale configuration.
+        this.lastSignature = signature
+        this.options.onSwapError?.(fallbackError)
+      }
     }
-    const previous = this.current
-    this.current = next
-    this.lastSignature = signature
-    await previous.shutdown().catch(() => undefined)
   }
 }

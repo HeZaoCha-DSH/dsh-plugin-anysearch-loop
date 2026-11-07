@@ -212,6 +212,7 @@ describe('pool API', () => {
 
   it('stores a key through the write-only credential seam', async () => {
     const pool = store()
+    pool.write({ revision: 0, strategy: 'round-robin', endpoints: [{ id: 'k1', apiKeyEnv: 'ANYSEARCH_KEY_1' }] })
     const writes: Array<[string, string]> = []
     const deps = makeDeps(pool)
     deps.writeSecret = async (reference, value) => {
@@ -230,6 +231,7 @@ describe('pool API', () => {
 
   it('rejects a bad reference or a too-short value', async () => {
     const pool = store()
+    pool.write({ revision: 0, strategy: 'round-robin', endpoints: [{ id: 'k1', apiKeyEnv: 'ANYSEARCH_KEY_1' }] })
     const deps = makeDeps(pool)
     deps.writeSecret = async () => undefined
     const badRef = await call(
@@ -254,8 +256,26 @@ describe('pool API', () => {
     expect(shortValue.status).toBe(400)
   })
 
+  it('refuses to write a reference the pool does not use', async () => {
+    const pool = store()
+    pool.write({ revision: 0, strategy: 'round-robin', endpoints: [{ id: 'k1', apiKeyEnv: 'KNOWN_REF' }] })
+    const deps = makeDeps(pool)
+    const written: string[] = []
+    deps.writeSecret = async (reference) => {
+      written.push(reference)
+    }
+    const body = JSON.stringify({ ref: 'FOREIGN_REF', value: 'unit-test-value' })
+    const result = await call(
+      deps,
+      fakeRequest({ url: '/api/anysearch-loop/key', method: 'POST', headers: LOCAL, body }),
+    )
+    expect(result.status).toBe(400)
+    expect(written).toEqual([])
+  })
+
   it('answers 501 when the deployment cannot store credentials', async () => {
     const pool = store()
+    pool.write({ revision: 0, strategy: 'round-robin', endpoints: [{ id: 'k1', apiKeyEnv: 'ANYSEARCH_KEY_1' }] })
     const body = JSON.stringify({ ref: 'ANYSEARCH_KEY_1', value: 'unit-test-value' })
     const result = await call(
       makeDeps(pool),
@@ -266,6 +286,7 @@ describe('pool API', () => {
 
   it('reports a credential store failure without leaking the value', async () => {
     const pool = store()
+    pool.write({ revision: 0, strategy: 'round-robin', endpoints: [{ id: 'k1', apiKeyEnv: 'ANYSEARCH_KEY_1' }] })
     const deps = makeDeps(pool)
     deps.writeSecret = async () => {
       throw new Error('keychain locked')
@@ -281,6 +302,7 @@ describe('pool API', () => {
 
   it('removes a stored key and needs a valid reference', async () => {
     const pool = store()
+    pool.write({ revision: 0, strategy: 'round-robin', endpoints: [{ id: 'k1', apiKeyEnv: 'ANYSEARCH_KEY_1' }] })
     const removed: string[] = []
     const deps = makeDeps(pool)
     deps.removeSecret = async (reference) => {

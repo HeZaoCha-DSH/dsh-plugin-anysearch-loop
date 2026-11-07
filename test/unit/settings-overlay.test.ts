@@ -10,7 +10,7 @@
 import { afterEach, describe, expect, it } from 'vitest'
 import { createContractHarness, type ContractHarness } from '../support/cordis.js'
 import { resolvedConfigFixture } from '../fixtures/config.js'
-import { describeReferences, poolSettingsSignature, withPoolSettings, writeCredential } from '../../src/index.js'
+import { describeReferences, poolSettingsSignature, removeCredential, withPoolSettings, writeCredential } from '../../src/index.js'
 import AnySearchPoolSettings from '../../src/settings.js'
 
 let harness: ContractHarness | undefined
@@ -130,6 +130,21 @@ describe('key-pool settings overlay', () => {
     const byId = new Map(effective.endpoints.map((endpoint) => [endpoint.id, endpoint]))
     expect(byId.get('on')?.enabled).toBe(true)
     expect(byId.get('off')?.enabled).toBe(false)
+  })
+
+  it('removes a credential through the seam and refuses a read-only deployment', async () => {
+    const removed: string[] = []
+    const writer = {
+      async set() {
+        throw new Error('unused')
+      },
+      async unset(ref: { toString(): string }) {
+        removed.push(String(ref))
+      },
+    }
+    await removeCredential(writer, 'ANYSEARCH_KEY_1')
+    expect(removed).toEqual(['ANYSEARCH_KEY_1'])
+    await expect(removeCredential({}, 'ANYSEARCH_KEY_1')).rejects.toThrow(/writable credential provider/u)
   })
 
   it('falls back to the composition config when every row is unusable', async () => {

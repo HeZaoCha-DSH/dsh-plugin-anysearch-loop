@@ -22,6 +22,7 @@ import {
 import { resolveConfig, type ResolvedConfig, type ResolvedEndpoint } from './config.js'
 import { credentialRef } from '@deepseek-ai/dsh-credentials'
 import type { IncomingMessage, ServerResponse } from 'node:http'
+import { tmpdir } from 'node:os'
 import { dirname, join } from 'node:path'
 import { createCredentialResolver } from './credentials.js'
 import { AnySearchError, type Engine } from './engine.js'
@@ -137,22 +138,34 @@ export function apply(ctx: Context, config: unknown): void {
   // Build the native core from the composition configuration plus whatever the
   // key-pool settings surface currently holds. A settings change is applied on
   // the next operation by rebuilding this engine (see SwappableEngine).
-  const buildEngine = (): Engine => {
-    const effective = withPoolSettings(readPoolView(), resolved)
-    return createNativeEngine({
+  // Remember the view the live engine was built from, so a failed swap can fall
+  // back to a configuration that is known to start.
+  let lastGoodView: PoolSettingsView | undefined
+  const buildFrom = (view: PoolSettingsView | undefined): Engine => {
+    const effective = withPoolSettings(view, resolved)
+    const built = createNativeEngine({
       config: effective,
       credentials: createCredentialResolver(ctx.credentials, effective.endpoints),
     })
+    lastGoodView = view
+    return built
   }
+  const buildEngine = (): Engine => buildFrom(readPoolView())
   const validateWithCore = (document: PoolDocument): string | undefined => {
     try {
       const view: PoolSettingsView = { strategy: document.strategy, endpoints: document.endpoints }
       const effective = withPoolSettings(view, resolved)
+      // Validate against a throwaway, non-persistent core: the live engine owns the
+      // real state file and its lock.
       const probe = createNativeEngine({
-        config: effective,
+        config: {
+          ...effective,
+          quota: { ...effective.quota, persist: false },
+          state: { ...effective.state, file: join(tmpdir(), 'anysearch-validate-' + String(process.pid) + '.json') },
+        },
         credentials: createCredentialResolver(ctx.credentials, effective.endpoints),
       })
-      void probe.shutdown()
+      void probe.shutdown().catch(() => undefined)
       return undefined
     } catch (error) {
       return error instanceof Error ? error.message : String(error)
@@ -173,8 +186,8 @@ export function apply(ctx: Context, config: unknown): void {
     })
     scoped.effect(
       () => {
-        server.register({ kind: 'prefix', path: '/api/anysearch-loop', handler })
-        return () => undefined
+        const dispose = server.register({ kind: 'prefix', path: '/api/anysearch-loop', handler })
+        return typeof dispose === 'function' ? (dispose as () => void) : () => undefined
       },
       'anysearch: pool api',
     )
@@ -196,6 +209,10 @@ export function apply(ctx: Context, config: unknown): void {
   }
   const swappable = new SwappableEngine({
     initial: buildEngine(),
+    rebuildPrevious: async () => buildFrom(lastGoodView),
+    onSwapError: (error) => {
+      logger.warn(`engine rebuild failed, keeping the previous configuration: ${error instanceof Error ? error.message : String(error)}`)
+    },
     signature: () => {
       const view = readPoolView()
       if (view === undefined) return undefined
