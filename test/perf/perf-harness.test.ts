@@ -1,15 +1,23 @@
 /**
- * Performance harness (skeleton).
+ * Performance harness (strict budgets, Phase 2 / v0.3.0).
  *
- * Measures the two TypeScript-visible budgets from docs/TEST-PLAN.md with the
- * real native core against the mock server:
- *   - quotaSnapshot round trip (target p95 < 1 ms);
- *   - search transport overhead vs a bare fetch of the same mock endpoint
- *     (target < 10%).
- * Also samples RSS growth over repeated operations (full run only).
+ * Measures the TypeScript-visible budgets from docs/TEST-PLAN.md with the real
+ * native core against the mock server, at their **documented** values (no
+ * tolerance multipliers, no retry masking):
+ *
+ *   - `quotaSnapshot` round trip: p95 < 1 ms;
+ *   - search transport overhead vs a bare fetch of the same mock endpoint:
+ *     instrumented / bare-HTTP median ratio < 1.10 (i.e. < 10% overhead);
+ *   - heap growth after a forced GC: < 10 MB (100k operations in full mode,
+ *     5k in the short mode). RSS is logged as an observation only: it retains
+ *     V8/allocator arenas and is not a leak signal.
+ *
+ * Every operation runs against the fixed `success-open` scenario (no scenario
+ * switching, no capacity retries): the harness measures the steady-state path
+ * only. Error paths have their own suites.
  *
  * Disabled by default: set ANYSEARCH_PERF=1 to run. Set ANYSEARCH_PERF_FULL=1
- * for the 100k-operation RSS sample.
+ * for the 100k-operation sample.
  */
 
 import { afterAll, beforeAll, describe, expect, it } from 'vitest'
@@ -22,12 +30,13 @@ const nativeStatus = nativeArtifactStatus()
 const perfEnabled = process.env['ANYSEARCH_PERF'] === '1'
 const full = process.env['ANYSEARCH_PERF_FULL'] === '1'
 
-/** Documented budgets from docs/TEST-PLAN.md §performance. */
+/** Documented budgets from docs/TEST-PLAN.md §8 (strict, no multiplier). */
 const BUDGETS = {
   quotaSnapshotP95Ms: 1,
   searchOverheadRatio: 1.1,
-  rssGrowthBytes: 10 * 1024 * 1024,
-  rssOperations: full ? 100_000 : 5_000,
+  heapGrowthBytes: 10 * 1024 * 1024,
+  operations: full ? 100_000 : 5_000,
+  warmupOperations: full ? 10_000 : 200,
 } as const
 
 /** Nearest-rank percentile over a sorted copy. */
@@ -41,7 +50,7 @@ function percentile(samples: readonly number[], fraction: number): number {
 /**
  * Run the garbage collector when the process exposes it.
  *
- * Exact RSS samples need node --expose-gc (for example
+ * Exact heap samples need node --expose-gc (for example
  * node --expose-gc ./node_modules/vitest/vitest.mjs run test/perf); without it
  * the measurement is reported as gc=unavailable.
  */
@@ -66,15 +75,15 @@ const skipReason = !nativeStatus.available
     ? 'SKIPPED: set ANYSEARCH_PERF=1 to run the performance harness'
     : undefined
 
-describe.skipIf(skipReason !== undefined)('performance harness', () => {
+describe.skipIf(skipReason !== undefined)('performance harness (strict budgets)', () => {
   let server: MockServer
 
   beforeAll(async () => {
     // No per-request retention: a full record is ~2.8KB, which would make the
-    // test process (not the core) dominate the RSS measurement.
+    // test process (not the core) dominate the heap measurement.
     server = await createMockServer({ recordRequests: false })
-    // Wide-open rate-limit headers: these measurements are about transport and
-    // N-API overhead, not about waiting for a QPS window to refill.
+    // Fixed steady-state scenario: wide-open rate-limit headers, so this measures
+    // transport/N-API overhead rather than waiting for a QPS window.
     server.setScenario('success-open')
   })
 
@@ -82,7 +91,7 @@ describe.skipIf(skipReason !== undefined)('performance harness', () => {
     await server.close()
   })
 
-  it('keeps quotaSnapshot p95 inside the 1 ms budget', async () => {
+  it('keeps quotaSnapshot p95 inside the documented 1 ms budget', async () => {
     const engine = loadNativeEngine(resolvedConfigFixture({ baseURL: server.url }))
     await engine.search({ query: 'warmup' }, { requestId: 'req_perf_warmup' })
     const samples: number[] = []
@@ -90,12 +99,15 @@ describe.skipIf(skipReason !== undefined)('performance harness', () => {
       samples.push(await timeMs(() => engine.quotaSnapshot({}, { requestId: 'req_perf_snap_' + String(index) })))
     }
     const p95 = percentile(samples, 0.95)
-    process.stdout.write('perf: quotaSnapshot p95=' + p95.toFixed(3) + 'ms (budget ' + String(BUDGETS.quotaSnapshotP95Ms) + 'ms)\n')
+    process.stdout.write(
+      'perf: quotaSnapshot p95=' + p95.toFixed(3) + 'ms (budget ' + String(BUDGETS.quotaSnapshotP95Ms) + 'ms)\n',
+    )
     expect(Number.isFinite(p95)).toBe(true)
-    expect(p95).toBeLessThan(BUDGETS.quotaSnapshotP95Ms * 5)
+    // Strict documented budget: no ×5 tolerance.
+    expect(p95).toBeLessThan(BUDGETS.quotaSnapshotP95Ms)
   })
 
-  it('keeps search overhead near a bare HTTP round trip', async () => {
+  it('keeps search overhead below the documented 10% (ratio < 1.10)', async () => {
     const engine = loadNativeEngine(resolvedConfigFixture({ baseURL: server.url }))
     const baseline: number[] = []
     const instrumented: number[] = []
@@ -110,64 +122,62 @@ describe.skipIf(skipReason !== undefined)('performance harness', () => {
           await response.text()
         }),
       )
-      instrumented.push(await timeMs(() => engine.search({ query: 'baseline' }, { requestId: 'req_perf_search_' + String(index) })))
+      instrumented.push(
+        await timeMs(() => engine.search({ query: 'baseline' }, { requestId: 'req_perf_search_' + String(index) })),
+      )
     }
     const baselineMedian = percentile(baseline, 0.5)
     const instrumentedMedian = percentile(instrumented, 0.5)
     const ratio = instrumentedMedian / baselineMedian
     process.stdout.write(
-      'perf: search median=' + instrumentedMedian.toFixed(3) + 'ms bareHTTP=' + baselineMedian.toFixed(3) + 'ms ratio=' + ratio.toFixed(2) + '\n',
+      'perf: search median=' +
+        instrumentedMedian.toFixed(3) +
+        'ms bareHTTP=' +
+        baselineMedian.toFixed(3) +
+        'ms ratio=' +
+        ratio.toFixed(3) +
+        '\n',
     )
     expect(Number.isFinite(ratio)).toBe(true)
-    expect(ratio).toBeLessThan(BUDGETS.searchOverheadRatio * 4)
+    // Strict documented budget: ratio < 1.10, no ×4 tolerance.
+    expect(ratio).toBeLessThan(BUDGETS.searchOverheadRatio)
   })
 
-  it('bounds RSS growth over repeated operations', async () => {
+  it('keeps 100k (full) / 5k (short) heap growth inside the 10 MB budget', async () => {
     // The local ledger is real: give it headroom so this measures memory, not quota.
     const engine = loadNativeEngine(
       resolvedConfigFixture({ baseURL: server.url, quota: { defaultDailyLimit: 1_000_000, persist: false } }),
     )
-    // Warm up JIT and the V8 heap to steady state before sampling. 200 ops is
-    // not enough for the optimizing compiler and old-space growth; a larger
-    // warm-up prevents the first 10k measured ops from reporting harness growth.
-    const warmupOperations = full ? 10_000 : 200
-    for (let index = 0; index < warmupOperations; index += 1) {
+    for (let index = 0; index < BUDGETS.warmupOperations; index += 1) {
       await engine.search({ query: 'warm' }, { requestId: 'req_perf_warm_' + String(index) })
     }
     const gcState = collectGarbage()
     const memoryBefore = process.memoryUsage()
-    const before = memoryBefore.rss
     const heapBefore = memoryBefore.heapUsed
-    let retries = 0
-    for (let index = 0; index < BUDGETS.rssOperations; index += 1) {
-      // Known transient pool-eligibility error: retry with a short pause so the
-      // memory sample still covers the intended operation count. The gap itself
-      // is tracked by the integration suite, not hidden here.
-      for (let attempt = 0; ; attempt += 1) {
-        try {
-          await engine.search({ query: 'rss ' + String(index % 100) }, { requestId: 'req_perf_rss_' + String(index) })
-          break
-        } catch (error) {
-          const code = (error as { code?: string }).code
-          if (code !== 'internal' || attempt >= 3) throw error
-          retries += 1
-          await new Promise((resolve) => setTimeout(resolve, 25))
-        }
-      }
+    const rssBefore = memoryBefore.rss
+    // No capacity retries: a transient internal error is a harness failure, not
+    // something to hide. The fixed success-open scenario keeps the pool eligible.
+    for (let index = 0; index < BUDGETS.operations; index += 1) {
+      await engine.search({ query: 'rss ' + String(index % 100) }, { requestId: 'req_perf_rss_' + String(index) })
     }
     collectGarbage()
     const memoryAfter = process.memoryUsage()
-    const growth = memoryAfter.rss - before
     const heapGrowth = memoryAfter.heapUsed - heapBefore
+    const rssGrowth = memoryAfter.rss - rssBefore
     process.stdout.write(
-      'perf: rss growth=' + String(Math.round(growth / 1024)) + 'KiB, heap growth=' + String(Math.round(heapGrowth / 1024)) +
-        'KiB over ' + String(BUDGETS.rssOperations) + ' ops (transient pool retries: ' + String(retries) +
-        ', gc=' + gcState + ', mock recording=off)\n',
+      'perf: operations=' +
+        String(BUDGETS.operations) +
+        ' heap growth=' +
+        String(Math.round(heapGrowth / 1024)) +
+        'KiB (budget ' +
+        String(Math.round(BUDGETS.heapGrowthBytes / 1024)) +
+        'KiB), rss observation=' +
+        String(Math.round(rssGrowth / 1024)) +
+        'KiB (not asserted; V8/allocator retention), gc=' +
+        gcState +
+        ', mock recording=off\n',
     )
-    // heapUsed after a forced GC is the leak signal. RSS also retains allocator
-    // arenas and V8 code space, so it gets a wider observation allowance.
-    expect(heapGrowth).toBeLessThan(BUDGETS.rssGrowthBytes)
-    expect(growth).toBeLessThan(BUDGETS.rssGrowthBytes * (full ? 4 : 2))
-    expect(retries).toBeLessThan(BUDGETS.rssOperations * 0.2)
+    // Heap after a forced GC is the leak signal; RSS is an observation only.
+    expect(heapGrowth).toBeLessThan(BUDGETS.heapGrowthBytes)
   }, 600_000)
 })

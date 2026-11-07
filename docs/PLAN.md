@@ -28,6 +28,23 @@
   - ARCH-8 架构守卫 28 例；设置页验收 14 例；D6/ARCH-2 证据见 `test-output/team-reviews/{host,settings,core}/report.md`。
 - **下一步**：Phase 2 四模块（core/host/settings/quality）7 角色深审；perf/soak 阈值收紧；ARCH-6 检查器负例；CI 扩展（test:dsh/contract/native、scan-secrets）；Phase 3 集成联调；Phase 4 设置页/隔离 profile 验收与最终签署。
 
+## Phase 2（v0.3.0）计划（2026-11-07 批准）
+
+目标：收口 core/host/settings/quality 四个模块的 P1/P2 残余，发布 v0.3.0 候选；不新增 Provider/搜索工具（设置页“探测并恢复”动作除外）。
+
+| 工作流 | 内容 | 退出条件 |
+|---|---|---|
+| P2.0 契约 | `no_eligible_endpoint`、`QuotaSnapshot.stateMode?`、batch `code?`、quota timeout 60s、pool 锁/strategy-only、日志白名单 | docs/contracts 评审通过；任务板建立 |
+| P2.1 Core | F-06/CORE-P2-05 取消原子化、F-07 state 单飞、F-03 0600/fsync、QPS 乱序、错误码、计费、选择性 P3 | cargo 176+；native 重建后 49+；无 P0/P1 |
+| P2.2 Host | warnings/memory-only、quota 60s/混合置信度、batch code、非法 URL、日志节流、D6 残余、HMR | typecheck/lint/test；日志/渲染证据 |
+| P2.3 Settings | 跨进程 `pool.json.lock`、strategy-only、409 UX、设置页探测恢复 | 并发/锁测试；bundle ≤64KB |
+| P2.4 Quality | perf/soak 严格阈值、ARCH-6 负例/新鲜度、CI 扩展、HMR/1h soak | 严格阈值与负例通过；CI 配置 |
+| P2.5 集成/发布 | 契约调通、全量门禁、文档、版本、提交 | `quality.mjs` 全绿；ACCEPTANCE 更新 |
+
+详细执行手册（工作版）：`test-output/team-reviews/PHASE2-PLAN.md`；模块证据：`test-output/team-reviews/{core,host,settings,quality}/`。
+
+**Phase 2 执行结果（2026-11-07，v0.3.0）**：Rust `cargo test` **191 passed**（F-06/CORE-P2-05、F-07 state 单飞、F-03 0600/fsync、QPS 单调、no_eligible_endpoint、计费语义）；TS **579 passed / 8 skipped**，native **50**、contract **24**、dsh **22/0/0**、E2E **12+1 skip**；`node scripts/quality.mjs` **19/19 PASS**；coverage **93.73/85.37/90.75/91.2**；严格 perf quota p95 **0.093ms**、search ratio **0.065**、100k heap **24KiB**；15s soak **18,759 ops / 0 failures / p95 0.60ms**；native v0.3.0 FFI 探针 **7/7**；client.js **62,876 B**（margin 1,124 B，Phase 3 增 UI 前需预算评审）。残余/Phase 3 backlog 见 QUALITY-REPORT §0.1 与模块报告。
+
 ## 阶段
 
 | 阶段 | 内容 | 退出条件 |

@@ -217,19 +217,42 @@ export interface QuotaSnapshot {
   probe?: ProbeResult[]
   /** Normalized-configuration warnings; never contains secrets or query text. */
   warnings?: string[]
+  /**
+   * Where the daily ledger lives.
+   *
+   * `memory` means the state-file lock was unavailable and the ledger is
+   * in-memory only: the estimate may under-count and is explicitly degraded.
+   * Omitted means `file` (the normal durable ledger).
+   */
+  stateMode?: 'file' | 'memory'
 }
 
+/**
+ * Stable error codes shared by the engine, the engine adapters and the tools.
+ *
+ * This is the single source of truth: `src/errors.ts`, `src/native-engine.ts`
+ * and the tool schemas derive their lists from it instead of copying strings.
+ */
+export const ANYSEARCH_ERROR_CODES = [
+  'aborted',
+  'invalid_request',
+  'auth_failed',
+  'quota_exhausted',
+  'rate_limited',
+  'upstream_error',
+  'network_error',
+  'timeout',
+  'internal',
+  /**
+   * No endpoint is eligible (all disabled, unavailable or exhausted): the pool
+   * cannot serve the request. Distinct from `internal`, which means a genuine
+   * programming/state corruption.
+   */
+  'no_eligible_endpoint',
+] as const
+
 /** Stable error codes. */
-export type AnySearchErrorCode =
-  | 'aborted'
-  | 'invalid_request'
-  | 'auth_failed'
-  | 'quota_exhausted'
-  | 'rate_limited'
-  | 'upstream_error'
-  | 'network_error'
-  | 'timeout'
-  | 'internal'
+export type AnySearchErrorCode = (typeof ANYSEARCH_ERROR_CODES)[number]
 
 /** Normalized error surfaced by the engine. */
 export class AnySearchError extends Error {

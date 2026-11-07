@@ -8,19 +8,26 @@
 
 import type { Context } from '@deepseek-ai/cordis'
 import { defineTool } from '@deepseek-ai/dsh-tools'
-import type {
-  BatchFailure,
-  BatchItem,
-  BatchResult,
-  BatchSuccess,
-  Engine,
-  JsonValue,
-  SearchResult,
-  SearchResultItem,
+import {
+  ANYSEARCH_ERROR_CODES,
+  type AnySearchErrorCode,
+  type BatchFailure,
+  type BatchItem,
+  type BatchResult,
+  type BatchSuccess,
+  type Engine,
+  type JsonValue,
+  type SearchResult,
+  type SearchResultItem,
 } from '../engine.js'
 import { ANYSEARCH_TOOL_TIMEOUT_MS, MAX_BATCH_SEARCH_ITEMS } from '../limits.js'
 import { canonicalSearchResults, parseAdvancedSearchArgs, renderableContentCharacters } from './search.js'
-import { engineEndpointCount, hasSourceURL, toolEngineContext } from './shared.js'
+import {
+  engineEndpointCount,
+  hasSourceURL,
+  sourceHost,
+  toolEngineContext,
+} from './shared.js'
 
 /** Stable model-facing name for bounded client-side search fanout. */
 export const ANYSEARCH_BATCH_SEARCH_TOOL_NAME = 'anysearch_batch_search'
@@ -49,6 +56,14 @@ export interface BatchToolFailure {
   ok: false
   error: {
     message: string
+    /**
+     * Normalized failure code (additive over the upstream shape).
+     *
+     * Optional so an older engine/fake can omit it; the renderer never prints it
+     * (upstream text stays byte-identical), it only appears in the canonical
+     * structured value for programmatic consumers.
+     */
+    code?: AnySearchErrorCode
     endpointId?: string
     httpStatus?: number
     requestId?: string
@@ -139,6 +154,7 @@ const failureSchema = {
       additionalProperties: false,
       properties: {
         message: { type: 'string', required: true },
+        code: { type: 'string', enum: ANYSEARCH_ERROR_CODES },
         endpointId: { type: 'string' },
         httpStatus: { type: 'integer' },
         requestId: { type: 'string' },
@@ -222,6 +238,7 @@ export async function executeBatchSearch(
       ok: false,
       error: {
         message: item.error.message,
+        code: item.error.code,
         ...includeEndpointId && item.error.endpointId !== undefined ? { endpointId: item.error.endpointId } : {},
         ...item.error.httpStatus === undefined ? {} : { httpStatus: item.error.httpStatus },
         ...item.error.requestId === undefined ? {} : { requestId: item.error.requestId },
@@ -287,9 +304,12 @@ export function formatBatchSearchOutput(
     const urlLessResults = item.results.filter((result) => !hasSourceURL(result))
     if (sources.length > 0) lines.push('Sources:')
     for (const result of sources) {
-      lines.push(
-        `- [${result.title.length > 0 ? result.title : new URL(result.url).hostname}](${result.url})${result.snippet === undefined || result.snippet.length === 0 ? '' : ` — ${result.snippet}`}`,
-      )
+      const host = sourceHost(result.url)
+      const label = result.title.length > 0 ? result.title : (host ?? 'Untitled source')
+      const snippet = result.snippet === undefined || result.snippet.length === 0 ? '' : ` — ${result.snippet}`
+      // Malformed upstream URLs must not throw during render: drop the link but
+      // still show the row.
+      lines.push(host === undefined ? `- ${label}${snippet}` : `- [${label}](${result.url})${snippet}`)
     }
     if (urlLessResults.length > 0) {
       lines.push('Structured results without source URLs (useful provider data, but not citeable web sources):')

@@ -8,7 +8,15 @@
 
 import { describe, expect, it, vi } from 'vitest'
 import { AnySearchError, type Engine, type SearchResult } from '../../src/engine.js'
-import { DEFAULT_DRAIN_TIMEOUT_MS, DEGRADED_RETRY_MS, SwappableEngine } from '../../src/engine-holder.js'
+import {
+  DEFAULT_DRAIN_TIMEOUT_MS,
+  DEGRADED_RETRY_MS,
+  MAX_TARGET_RESOLVE_ATTEMPTS,
+  SwappableEngine,
+  type EngineLogSink,
+} from '../../src/engine-holder.js'
+import type { LogEventInput } from '../../src/observability/log.js'
+import { createObservabilityLog } from '../../src/observability/log.js'
 
 const CALL = { requestId: 'test', signal: new AbortController().signal }
 
@@ -425,5 +433,156 @@ describe('SwappableEngine', () => {
     await engine.flush()
     await engine.shutdown()
     expect(first.shutdowns).toBe(1)
+  })
+})
+
+/** Structured sink that records every holder event. */
+function recordingLog(): EngineLogSink & { events: LogEventInput[] } {
+  const events: LogEventInput[] = []
+  return {
+    events,
+    emit(event: LogEventInput): boolean {
+      events.push(event)
+      return true
+    },
+  }
+}
+
+describe('D6 residual: bounded target resolution', () => {
+  it('refuses a call after the retry bound instead of spinning on a stuck swap', async () => {
+    const first = fakeEngine('a')
+    const engine = new SwappableEngine({
+      initial: first,
+      initialSignature: 'one',
+      signature: () => 'two',
+      build: async () => fakeEngine('b'),
+    })
+    const foreign = fakeEngine('foreign')
+    // Simulate a holder whose swaps keep completing between ready() and the
+    // in-flight registration: ready() returns a stale engine every time.
+    ;(engine as unknown as { ready: () => Promise<Engine> }).ready = async () => foreign
+    ;(engine as unknown as { swapping: Promise<void> | undefined }).swapping = Promise.resolve()
+    await expect(engine.search({ query: 'q' }, CALL)).rejects.toThrow(/rebuilding too frequently/u)
+  })
+
+  it('exposes the documented attempt bound', () => {
+    expect(MAX_TARGET_RESOLVE_ATTEMPTS).toBe(3)
+  })
+})
+
+describe('D6 residual: structured holder events', () => {
+  it('reports a bounded swap-drain timeout as engine_swap_timeout', async () => {
+    const first = pendingEngine('a')
+    const log = recordingLog()
+    let signature = 'one'
+    const engine = new SwappableEngine({
+      initial: first,
+      initialSignature: 'one',
+      signature: () => signature,
+      build: async () => fakeEngine('b'),
+      drainTimeoutMs: 10,
+      log,
+    })
+    const inFlight = engine.search({ query: 'stuck' }, { ...CALL, requestId: 'stuck-1' })
+    await until(() => first.pending.length === 1)
+    signature = 'two'
+    await expect(engine.search({ query: 'next' }, { ...CALL, requestId: 'next-1' })).resolves.toMatchObject({
+      endpointId: 'b',
+    })
+    await expect(inFlight).rejects.toBeInstanceOf(AnySearchError)
+    expect(log.events).toContainEqual({ event: 'engine_swap_timeout', durationMs: 10 })
+  })
+
+  it('reports entering degraded and the retry on the next signature change', async () => {
+    const first = fakeEngine('a')
+    const log = recordingLog()
+    let signature = 'one'
+    let buildSucceeds = false
+    const engine = new SwappableEngine({
+      initial: first,
+      initialSignature: 'one',
+      signature: () => signature,
+      build: async () => {
+        if (!buildSucceeds) throw new Error('bad pool')
+        return fakeEngine('recovered')
+      },
+      rebuildPrevious: async () => {
+        throw new Error('fallback also bad')
+      },
+      log,
+    })
+    signature = 'two'
+    await expect(engine.search({ query: 'q' }, CALL)).rejects.toThrow(/unavailable after a settings change/u)
+    expect(log.events).toContainEqual({ event: 'engine_degraded', code: 'internal' })
+    buildSucceeds = true
+    signature = 'three'
+    await expect(engine.search({ query: 'q' }, CALL)).resolves.toMatchObject({ endpointId: 'recovered' })
+    expect(log.events).toContainEqual({ event: 'engine_degraded_retry' })
+  })
+
+  it('reports a refresh/signature probe failure with a stable code and keeps serving', async () => {
+    const first = fakeEngine('a')
+    const log = recordingLog()
+    const engine = new SwappableEngine({
+      initial: first,
+      initialSignature: 'one',
+      signature: () => {
+        throw new Error('bad settings document')
+      },
+      build: async () => fakeEngine('b'),
+      log,
+    })
+    await expect(engine.search({ query: 'q' }, CALL)).resolves.toMatchObject({ endpointId: 'a' })
+    expect(log.events).toContainEqual({ event: 'engine_refresh_failed', code: 'internal' })
+  })
+
+  it('never lets a throwing log sink change the operation outcome', async () => {
+    const first = fakeEngine('a')
+    const engine = new SwappableEngine({
+      initial: first,
+      signature: () => undefined,
+      build: async () => fakeEngine('b'),
+      log: {
+        emit: (): boolean => {
+          throw new Error('sink down')
+        },
+      },
+    })
+    await expect(engine.search({ query: 'q' }, CALL)).resolves.toMatchObject({ endpointId: 'a' })
+  })
+
+  it('routes holder events through the real throttled logger as whitelisted fields', async () => {
+    const lines: string[] = []
+    const log = createObservabilityLog(
+      {
+        info: (message: string): void => {
+          lines.push(`info ${message}`)
+        },
+        warn: (message: string): void => {
+          lines.push(`warn ${message}`)
+        },
+        debug: (message: string): void => {
+          lines.push(`debug ${message}`)
+        },
+      },
+      { level: 'warn', now: () => 0 },
+    )
+    const first = fakeEngine('a')
+    const engine = new SwappableEngine({
+      initial: first,
+      initialSignature: 'one',
+      signature: () => 'two',
+      build: async () => {
+        throw new Error('bad pool')
+      },
+      rebuildPrevious: async () => {
+        throw new Error('fallback also bad')
+      },
+      log,
+    })
+    await expect(engine.search({ query: 'q' }, CALL)).rejects.toThrow(/unavailable after a settings change/u)
+    expect(lines).toContain('warn event=engine_degraded code=internal')
+    expect(lines.every((line) => !line.includes('\n'))).toBe(true)
+    expect(log.stats().size).toBe(1)
   })
 })

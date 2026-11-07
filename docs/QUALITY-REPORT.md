@@ -1,7 +1,7 @@
 # 质量报告（QUALITY-REPORT）
 
-版本：v0.2.0
-状态：**最终版（`node scripts/quality.mjs` 18/18 PASS；1h soak 与 live E2E 见验收记录）**
+版本：v0.3.0
+状态：**最终版（`node scripts/quality.mjs` 19/19 PASS；严格 perf/soak 见 §0.1；1h soak 与 live E2E 见验收记录）**
 日期：2026-11-07
 负责人：docs-quality（文档与质量评审）；最终结论由 Lead 确认
 
@@ -24,15 +24,38 @@
 | `pnpm build` | 成功（TS + client + native） | native 4,558,848 B；client.js 57,374 B ≤ 64,000 |
 | `node scripts/scan-secrets.mjs` | **0 findings（164 files）** | 密钥扫描 |
 | Rust 门禁 | `fmt`/`check`/`clippy -D warnings`/`doc`/`deny`/`audit` 全 exit 0；`cargo test --workspace --locked` **176 passed** | 最终门禁同批 |
-| 性能（19:32 实测） | quotaSnapshot p95 **0.081ms**；search/bare-HTTP ratio **0.04**；100k heap growth **3,219KiB**；RSS observation **20,688KiB** | 见 docs/ARCHITECTURE.md 与 TEST-PLAN §8；perf 断言容差仍待 Phase 2 收紧 |
+| 性能（19:32 实测） | quotaSnapshot p95 **0.081ms**；search/bare-HTTP ratio **0.04**；100k heap growth **3,219KiB**；RSS observation **20,688KiB** | Phase 1 数据；Phase 2 已收紧断言，见 §0.1 |
 | soak（19:40，15s） | **18,754 ops / 0 failures / p95 0.47ms / 88 B/op** | mock recording=off；1h 验收运行仍单独执行 |
 | ARCH-7 文档 | 完成 | `docs/contracts/pool-document.md` 新增；`module-surface.md`/`config.md`/`ARCHITECTURE.md` 同步 |
 | ARCH-8 架构守卫 | **28 tests 全绿** | `test/unit/architecture.test.ts`：请求路径零同步 FS（`telemetry-file.ts` 唯一 load-time allowlist）、index ≤120 行 re-export、client 预算/构建清单、单一事实源、覆盖率阈值不降、文档阈值 vs perf 断言倍率 |
 | 设置页验收 | **14 tests 全绿** | `test/integration/settings-acceptance.test.ts`：六字段 v2 往返、非法字段 400、key-before-save、只写不回显、CAS 409、v1→v2、损坏/future 保留 last-good、重启保留、下一次搜索单次 rebuild |
 | D6/ARCH-2/Rust 证据 | 已归档 | `test-output/team-reviews/host/report.md`、`settings/report.md`、`core/report.md` |
-| 性能/soak 阈值 | **待收紧（P2 已知）** | 现 perf 断言为文档阈值 5×/4× 容差、soak 允许 5% 失败；已由架构守卫锁定并记录，Phase 2 按基线收紧 |
+| 性能/soak 阈值 | **已收紧（Phase 2，见 §0.1）** | perf 断言不再含 5×/4× 容差、soak failureRate=0；ARCH-G-06 守卫锁定文档与断言一致 |
 
-**门禁结论**：最终门禁 **19:39–19:41 已复跑，全部 exit 0**；Phase 1（ARCH-001）质量门禁通过。剩余项仅 Phase 2 的 perf/soak 阈值收紧与 ARCH-6 检查器负例/CI 扩展。
+**门禁结论**：Phase 1 最终门禁 19:39–19:41 通过；Phase 2 最终 **`node scripts/quality.mjs` 19/19 PASS**（23:35，新增 oxlint 步骤），严格 perf/soak 亦通过（§0.1）。
+
+## 0.1 Phase 2（v0.3.0）质量门禁（P2-QUAL-01，**2026-11-07 最终收口**）
+
+> Lead 已重建 native（4,589,568 B，含 no_eligible/stateMode/warnings）。下列为**最终门禁实测**：
+> arch-quality 在新 native 上跑严格 perf/soak、全量测试、coverage、package:check 与 DSH 契约；
+> Rust 测试数由 Lead 最终门禁提供。证据：`test-output/team-reviews/quality/phase2-P2-QUAL-01.md`、`logs/phase2-final-*`。
+
+| 项目 | 结果 | 备注 |
+|---|---|---|
+| `node scripts/quality.mjs` | **19/19 PASS**（2026-11-07 23:38；日志 `test-output/quality/2026-11-07T15-38-43-466Z/`） | 新增 `oxlint --deny-warnings`；`cargo test` 191、TS 579、native 50、contract 24、dsh 22、e2e 12+1、coverage、package、scan 全 PASS |
+| 全量测试 | `pnpm test`：**579 passed / 8 skipped（41 passed + 2 skipped files）** exit 0；`pnpm typecheck` / `pnpm lint` exit 0（lint 0 warnings / 0 errors） | 含 package-check 15 / dsh-contract 8 |
+| 契约 / 原生 / Rust | `test:contract` **24 passed**；`test:native` **50 passed**（含 `hmr.test.ts` 20 轮 reload）；`cargo test --workspace --locked` **191 passed** | Rust 数为 Lead 最终门禁；HMR 由 arch-host 落地 |
+| perf（严格，final native） | `ANYSEARCH_PERF=1 ANYSEARCH_PERF_FULL=1 NODE_OPTIONS=--expose-gc pnpm test:perf`：quota p95 **0.093ms**（<1ms）；search ratio **0.065**（<1.10）；100k heap **24KiB**（<10MB）；RSS 19,960KiB 观察值 | 已移除 ×5/×4 容忍与 transient `internal` 重试；固定 `success-open` |
+| soak（严格，15s） | `ANYSEARCH_SOAK=1 ANYSEARCH_SOAK_SECONDS=15 pnpm test:soak`：**18,759 ops / 0 failures / p95 0.60ms / RSS 992KiB**（短跑断言 10MB 绝对预算；54 B/op 仅观察值） | failures=0；≥100k ops 时才断言 ≤105 B/op；1h 由 quality.yml 定时/手动跑 |
+| 覆盖率 | `pnpm coverage`：**lines 93.73% / branches 85.37% / functions 90.75% / statements 91.2%**（≥ 阈值 85/80/85/85） | 证据 `logs/phase2-coverage-*.log`、`coverage-summary-phase2*.json` |
+| 打包 / DSH / 扫描 | `package:check -- --require-native` **ok（0 warning，32 sources / 64 artifacts / client.js 62,876 B）**；`test:dsh` **22/0/0**；`scan-secrets` **0 findings（174 files）** | client.js 距 64KB 预算 margin **1,124 B**，Phase 3 增页面功能需先评审预算 |
+| 构建 | `pnpm build` 成功（TS + client + native）；native 4,589,568 B；client.js 62,876 B | Lead 统一构建 |
+| E2E | `pnpm test:e2e` → **12 passed / 1 skipped**；隔离 `DSH_HOME`，live 默认关闭，desktop profile 未修改 | 13 步全部执行，cleanup 成功 |
+| ARCH-6 负例/新鲜度 | `test/unit/package-check.test.ts` 15 + `test/unit/dsh-contract.test.ts` 8；`check-package.mjs` `--root`/`--json`/validators/client.js 新鲜度 | 缺 client.js、超预算、缺 marker、语法错误、缺 export/dsh.client/files、stale bundle 均失败 |
+| CI | `ci.yml` 接入 `test:contract`/`test:native`/`test:dsh`/`test:e2e`/`package:check --require-native`/`scan-secrets`/`cargo doc`；`quality.yml` 加 llvm-cov 阈值、coverage、perf（expose-gc）与 1h soak 定时/手动 | `scripts/quality.mjs` 在 `ANYSEARCH_PERF/SOAK=1` 时把 perf/soak 纳为必需步骤，perf 自动加 `--expose-gc` |
+| 架构守卫 | `test/unit/architecture.test.ts` ARCH-G-06 严格守卫（禁止倍率/重试/5% 残留；文档与断言一致） | 28 tests 全绿 |
+
+**环境说明（已收敛）**：`lib/` 与 `client.js` 已重建，`package:check` 绿；`scan-secrets` 由 arch-host 修复后 0 findings；本机 `pnpm test` 全绿。**未放宽任何阈值**；client.js 62,876 B / 64,000 B 的 1,124 B 余量是本阶段已知预算风险，如需增加页面功能，先走 Lead 预算评审（不得静默调大 64KB 或降低 Vitest 阈值）。
 
 ## 1. 评审范围与方法
 

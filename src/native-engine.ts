@@ -12,6 +12,7 @@
 
 import { randomUUID } from 'node:crypto'
 import {
+  ANYSEARCH_ERROR_CODES,
   AnySearchError,
   type AccountQuota,
   type AnySearchErrorCode,
@@ -40,12 +41,23 @@ import {
   MAX_SEARCH_RESULTS,
 } from './limits.js'
 
+/** Longest single core warning kept verbatim. */
+const MAX_WARNING_CHARS = 200
+/** Maximum number of core warnings surfaced at once. */
+const MAX_WARNINGS = 32
+/** Longest core version string kept verbatim. */
+const MAX_CORE_VERSION_CHARS = 64
+
 /**
  * Shape of the napi-rs generated `AnySearchCore` class.
  *
  * All payloads are JSON strings to keep the ABI stable (see
  * `docs/contracts/napi-api.md`). Methods reject with a JS `Error` whose
  * message starts with `AnySearchError:<code>:`.
+ *
+ * `warnings()`/`coreVersion()` are optional so the TypeScript adapter keeps
+ * working against an older native artifact (the host then simply has no core
+ * diagnostics to log).
  */
 export interface NativeCore {
   search(requestJson: string, credentialsJson: string, requestId: string): Promise<string> | string
@@ -57,6 +69,10 @@ export interface NativeCore {
   cancel(requestId: string): void
   flush(): Promise<void> | void
   shutdown(): Promise<void> | void
+  /** Normalized core warnings (never secrets/query/URLs); optional on old artifacts. */
+  warnings?(): string[]
+  /** Core build version for diagnostics; optional on old artifacts. */
+  coreVersion?(): string
 }
 
 /** Options for {@link NativeEngineImpl}. */
@@ -139,6 +155,53 @@ export class NativeEngineImpl implements Engine {
     return this.invoke('quota', context, async (requestId, credentialsJson) => {
       return parseQuotaSnapshot(await this.core.quotaSnapshot(JSON.stringify(dto), credentialsJson, requestId))
     })
+  }
+
+  /**
+   * Bounded, sanitized diagnostics from the native core.
+   *
+   * The host logs these and never renders them to the model. Control characters
+   * are replaced, each entry is bounded, duplicates are removed and at most
+   * {@link MAX_WARNINGS} entries are returned; a failing/absent method is not an
+   * error (older native artifacts have no diagnostics accessor).
+   *
+   * @returns safe warning strings, newest artifact first, bounded.
+   */
+  warnings(): string[] {
+    const read = this.core.warnings
+    if (typeof read !== 'function') return []
+    let raw: string[]
+    try {
+      raw = read.call(this.core)
+    } catch {
+      return []
+    }
+    const values = Array.isArray(raw) ? raw : []
+    const cleaned: string[] = []
+    const seen = new Set<string>()
+    for (const value of values) {
+      if (typeof value !== 'string') continue
+      const warning = sanitizeCoreText(value, MAX_WARNING_CHARS)
+      if (warning.length === 0 || seen.has(warning)) continue
+      seen.add(warning)
+      cleaned.push(warning)
+      if (cleaned.length >= MAX_WARNINGS) break
+    }
+    return cleaned
+  }
+
+  /** Native core build version, bounded; `undefined` on old artifacts. */
+  coreVersion(): string | undefined {
+    const read = this.core.coreVersion
+    if (typeof read !== 'function') return undefined
+    try {
+      const value = read.call(this.core)
+      if (typeof value !== 'string') return undefined
+      const version = sanitizeCoreText(value, MAX_CORE_VERSION_CHARS)
+      return version.length === 0 ? undefined : version
+    } catch {
+      return undefined
+    }
   }
 
   cancel(requestId: string): void {
@@ -594,6 +657,11 @@ function parseQuotaSnapshot(raw: unknown): QuotaSnapshot {
       return value
     })
   }
+  // Optional additive field: `memory` marks an in-memory ledger (degraded
+  // estimate). Unknown values are ignored so a newer core cannot break this host.
+  if (record.stateMode === 'file' || record.stateMode === 'memory') {
+    snapshot.stateMode = record.stateMode
+  }
   return snapshot
 }
 
@@ -762,19 +830,23 @@ function requireEnum<const T extends readonly string[]>(record: Record<string, u
 
 function requireErrorCode(record: Record<string, unknown>, key: string, path: string): AnySearchErrorCode {
   const value = record[key]
-  const codes: readonly AnySearchErrorCode[] = [
-    'aborted',
-    'invalid_request',
-    'auth_failed',
-    'quota_exhausted',
-    'rate_limited',
-    'upstream_error',
-    'network_error',
-    'timeout',
-    'internal',
-  ]
-  if (typeof value !== 'string' || !(codes as readonly string[]).includes(value)) {
+  if (typeof value !== 'string' || !(ANYSEARCH_ERROR_CODES as readonly string[]).includes(value)) {
     throw invalidPayload(`${path}.${key} must be a known error code`)
   }
   return value as AnySearchErrorCode
+}
+
+/** Strip control characters and bound one core-provided diagnostic string. */
+function sanitizeCoreText(value: string, maxChars: number): string {
+  let out = ''
+  for (const character of value) {
+    const code = character.codePointAt(0) ?? 0
+    if (code === 0x0a || code === 0x0d || code === 0x09 || code === 0x20) {
+      out += ' '
+      continue
+    }
+    out += code < 0x20 || code === 0x7f ? '?' : character
+  }
+  const trimmed = out.trim()
+  return trimmed.length > maxChars ? trimmed.slice(0, maxChars) : trimmed
 }

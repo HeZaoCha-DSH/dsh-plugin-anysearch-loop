@@ -16,13 +16,13 @@ import {
   type WebSearchResult,
   type WebSearchSource,
 } from '@deepseek-ai/dsh-web'
-import {
-  AnySearchError,
-  type Engine,
-  type SearchResult,
-  type SearchResultItem,
+import type {
+  Engine,
+  SearchResult,
+  SearchResultItem,
 } from './engine.js'
-import { toAnySearchError, toWebError } from './errors.js'
+import { normalizeEngineError, toWebError } from './errors.js'
+import { hasSourceURL } from './tools/shared.js'
 
 /** Stable provider id selected through `ctx.web`. */
 export const ANYSEARCH_PROVIDER_ID = 'anysearch'
@@ -54,7 +54,7 @@ export class AnySearchWebProvider implements WebSearchProvider {
       )
       return mapAnySearchResponse(result)
     } catch (error) {
-      throw toWebError(normalize(error), 'search')
+      throw toWebError(normalizeEngineError(error, 'AnySearch search failed'), 'search')
     }
   }
 }
@@ -87,22 +87,6 @@ export function mapAnySearchResponse(response: SearchResult): WebSearchResult {
   return {
     sources: response.results.filter(hasSourceURL).map(mapAnySearchResult),
     truncated: false,
-  }
-}
-
-function hasSourceURL(result: SearchResultItem): result is SearchResultItem & { url: string } {
-  return result.url !== undefined && result.url.length > 0
-}
-
-function normalize(error: unknown): AnySearchError {
-  try {
-    return toAnySearchError(error)
-  } catch (mappingError) {
-    // Defensive: a mapping failure must still surface as a WebError below.
-    return new AnySearchError('AnySearch search failed', {
-      code: 'internal',
-      cause: mappingError instanceof Error ? mappingError : error,
-    })
   }
 }
 

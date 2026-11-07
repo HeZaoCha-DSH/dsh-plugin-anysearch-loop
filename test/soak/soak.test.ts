@@ -1,12 +1,18 @@
 /**
- * Soak harness (skeleton).
+ * Soak harness (strict budgets, Phase 2 / v0.3.0).
  *
  * Runs a mixed workload against the mock server for a bounded duration and
- * records failure rate, latency drift and RSS growth. Never calls the public
- * AnySearch API.
+ * enforces the documented budgets with **zero tolerance**:
  *
- * Disabled by default: set ANYSEARCH_SOAK=1 to run. Duration comes from
- * ANYSEARCH_SOAK_SECONDS (default 60; the 1h acceptance soak sets 3600).
+ *   - 0 failures (any operation that throws fails the run);
+ *   - 15 s and 1 h runs must both hold 0 failures;
+ *   - RSS growth: <= 105 B/op for runs with >= 100k operations; short runs use
+ *     the absolute 10 MiB budget (allocator/JIT warm-up dominates otherwise);
+ *   - p95 latency is recorded as an observation.
+ *
+ * Never calls the public AnySearch API. Disabled by default: set
+ * ANYSEARCH_SOAK=1 to run. Duration comes from ANYSEARCH_SOAK_SECONDS
+ * (default 60; the 1 h acceptance soak sets 3600).
  */
 
 import { afterAll, beforeAll, describe, expect, it } from 'vitest'
@@ -18,8 +24,16 @@ import { nativeArtifactStatus } from '../support/native.js'
 const nativeStatus = nativeArtifactStatus()
 const soakEnabled = process.env['ANYSEARCH_SOAK'] === '1'
 const durationSeconds = Number(process.env['ANYSEARCH_SOAK_SECONDS'] ?? '60')
-const maxFailureRate = 0.05
-const rssGrowthBudgetBytes = 10 * 1024 * 1024
+
+/** Documented soak budgets (docs/TEST-PLAN.md §8): zero failures. */
+const BUDGETS = {
+  failures: 0,
+  /** 10 MiB per 100k operations (~= 105 B/op). */
+  bytesPerOp: 105,
+  absoluteRssBytes: 10 * 1024 * 1024,
+  /** Per-op budget is only statistically meaningful above this count. */
+  perOpMinimumOperations: 100_000,
+} as const
 
 const skipReason = !nativeStatus.available
   ? nativeStatus.skipMessage
@@ -27,7 +41,7 @@ const skipReason = !nativeStatus.available
     ? 'SKIPPED: set ANYSEARCH_SOAK=1 (and ANYSEARCH_SOAK_SECONDS) to run the soak harness'
     : undefined
 
-describe.skipIf(skipReason !== undefined)('soak harness', () => {
+describe.skipIf(skipReason !== undefined)('soak harness (strict budgets)', () => {
   let server: MockServer
 
   beforeAll(async () => {
@@ -40,9 +54,9 @@ describe.skipIf(skipReason !== undefined)('soak harness', () => {
     await server.close()
   })
 
-  it('sustains a mixed workload without failures, leaks or hangs', async () => {
-    // Wide-open rate-limit headers keep the soak about stability rather than
-    // about QPS-window refills; error paths have their own suites.
+  it('sustains a mixed workload with 0 failures and the documented memory budget', async () => {
+    // Fixed steady-state scenario: error paths have their own suites and a soak
+    // asserts that the steady path never fails.
     server.setScenario('success-open')
     const engine = loadNativeEngine(
       resolvedConfigFixture({
@@ -105,36 +119,40 @@ describe.skipIf(skipReason !== undefined)('soak harness', () => {
       gc()
     }
     const rssGrowth = process.memoryUsage().rss - rssBefore
-    const failureRate = operations === 0 ? 0 : failures / operations
     const sorted = [...latencies].sort((left, right) => left - right)
     const p95 = sorted[Math.max(0, Math.ceil(sorted.length * 0.95) - 1)] ?? 0
-
     const bytesPerOp = operations === 0 ? 0 : Math.round(rssGrowth / operations)
+
     process.stdout.write(
-      'soak: seconds=' + String(durationSeconds) +
-        ' ops=' + String(operations) +
-        ' failures=' + String(failures) +
-        ' failureRate=' + (failureRate * 100).toFixed(2) + '%' +
-        ' warmupOps=' + String(warmupOps) +
-        ' p95=' + p95.toFixed(2) + 'ms' +
-        ' rssGrowth=' + String(Math.round(rssGrowth / 1024)) + 'KiB' +
-        ' (' + String(bytesPerOp) + ' B/op; budget 10MiB per 100k ops ~= 105 B/op; gc=' + gcState +
+      'soak: seconds=' +
+        String(durationSeconds) +
+        ' ops=' +
+        String(operations) +
+        ' failures=' +
+        String(failures) +
+        ' warmupOps=' +
+        String(warmupOps) +
+        ' p95=' +
+        p95.toFixed(2) +
+        'ms' +
+        ' rssGrowth=' +
+        String(Math.round(rssGrowth / 1024)) +
+        'KiB (' +
+        String(bytesPerOp) +
+        ' B/op observation; per-op budget 105 B/op applies at >=100k ops, ' +
+        'short runs assert the absolute 10MiB budget; gc=' +
+        gcState +
         ', mock recording=off)\n',
     )
 
     expect(operations).toBeGreaterThan(0)
-    expect(failureRate).toBeLessThanOrEqual(maxFailureRate)
-    // The budget is 10 MiB per 100k ops (~105 B/op), not a fixed absolute cap:
-    // a 1-hour run legitimately executes millions of operations. Compare both
-    // the per-op rate and a duration-scaled absolute allowance.
-    const bytesPerOpBudget = Math.floor(rssGrowthBudgetBytes / 100_000)
-    const scaledRssBudget = Math.max(rssGrowthBudgetBytes, operations * bytesPerOpBudget)
-    // Per-op growth is only statistically meaningful for a large sample; short
-    // runs are dominated by allocator/JIT warm-up and use the absolute budget.
-    if (operations >= 100_000) {
-      expect(bytesPerOp).toBeLessThanOrEqual(bytesPerOpBudget)
+    // Strict: a soak run must not lose a single operation.
+    expect(failures).toBe(BUDGETS.failures)
+    if (operations >= BUDGETS.perOpMinimumOperations) {
+      expect(bytesPerOp).toBeLessThanOrEqual(BUDGETS.bytesPerOp)
     }
-    expect(rssGrowth).toBeLessThan(scaledRssBudget)
+    // Short runs use the absolute budget: allocator/JIT warm-up dominates them.
+    expect(rssGrowth).toBeLessThan(BUDGETS.absoluteRssBytes)
 
     await engine.flush()
     await engine.shutdown()

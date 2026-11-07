@@ -59,6 +59,13 @@ export interface ObservableEngineOptions {
   onFlush?: () => void | Promise<void>
   /** Called after each recorded entry; lets the host persist periodically. */
   onRecord?: () => void
+  /**
+   * Called after a quota snapshot settles (success or failure).
+   *
+   * The host uses it to read optional native diagnostics (bounded warnings)
+   * without putting that concern into the request decorator itself.
+   */
+  onQuotaSnapshot?: () => void
   /** Observability hook for a failed flush/record; never fails a request. */
   onFailure?: (failure: ObservableEngineFailure) => void
 }
@@ -70,6 +77,7 @@ export class ObservableEngine implements Engine {
   private readonly now: () => number
   private readonly onFlush: (() => void | Promise<void>) | undefined
   private readonly onRecord: (() => void) | undefined
+  private readonly onQuotaSnapshot: (() => void) | undefined
   private readonly onFailure: ((failure: ObservableEngineFailure) => void) | undefined
 
   constructor(options: ObservableEngineOptions) {
@@ -78,6 +86,7 @@ export class ObservableEngine implements Engine {
     this.now = options.now ?? ((): number => Date.now())
     this.onFlush = options.onFlush
     this.onRecord = options.onRecord
+    this.onQuotaSnapshot = options.onQuotaSnapshot
     this.onFailure = options.onFailure
   }
 
@@ -169,8 +178,13 @@ export class ObservableEngine implements Engine {
     context: EngineCallContext,
   ): Promise<QuotaSnapshot> {
     // Deliberately not recorded: a quota snapshot is a diagnostic read, and a
-    // probe would otherwise show up as traffic on every key it touched.
-    return this.inner.quotaSnapshot(request, context)
+    // probe would otherwise show up as traffic on every key it touched. The
+    // diagnostics hook still runs so the host can log bounded native warnings.
+    try {
+      return await this.inner.quotaSnapshot(request, context)
+    } finally {
+      this.optionsOnQuotaSnapshot()
+    }
   }
 
   cancel(requestId: string): void {
@@ -187,8 +201,7 @@ export class ObservableEngine implements Engine {
     await this.optionsOnFlush()
   }
 
-  /**
-   * Run the persistence hook and await it.
+  /** Run the persistence hook and await it.
    *
    * A failing snapshot must not fail shutdown or leak the original error to the
    * caller: it is reported through {@link ObservableEngineFailure} so the host can
@@ -199,6 +212,15 @@ export class ObservableEngine implements Engine {
       await this.onFlush?.()
     } catch (error) {
       this.reportFailure('flush', error)
+    }
+  }
+
+  /** Diagnostics hook: bounded native warnings, never fails the snapshot call. */
+  private optionsOnQuotaSnapshot(): void {
+    try {
+      this.onQuotaSnapshot?.()
+    } catch {
+      // Diagnostics must never fail a request.
     }
   }
 

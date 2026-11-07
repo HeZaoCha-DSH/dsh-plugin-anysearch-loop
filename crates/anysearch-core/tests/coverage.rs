@@ -729,7 +729,9 @@ fn default_endpoints() -> Value {
 
 #[tokio::test]
 async fn engine_never_returns_internal_for_saturated_or_missing_capacity() {
-    // Disabled endpoint: aggregate "no eligible endpoint" branch.
+    // Disabled endpoint: aggregate "no eligible endpoint" branch. This is a
+    // local configuration state, so it must surface the dedicated code instead
+    // of `internal` (which is reserved for programming/state corruption).
     let disabled = engine_config(
         json!({ "maxAttempts": 1, "requestTimeoutMs": 1000, "operationBudgetMs": 3000 }),
         json!({ "mode": "off" }),
@@ -742,7 +744,12 @@ async fn engine_never_returns_internal_for_saturated_or_missing_capacity() {
         .search(&json!({ "query": "q" }).to_string(), "{}", "req-1")
         .await
         .expect_err("disabled");
-    assert_eq!(error.code, ErrorCode::Internal);
+    assert_eq!(error.code, ErrorCode::NoEligibleEndpoint);
+    assert!(
+        error.message.contains("no eligible endpoint"),
+        "{}",
+        error.message
+    );
     assert_eq!(transport.calls(), 0);
 
     // Every endpoint rejects credentials: aggregate auth failure.
@@ -1197,7 +1204,10 @@ async fn state_rejects_oversized_snapshots() {
             },
         );
     }
-    let error = store.flush(&state).await.expect_err("oversized snapshot");
+    let error = store
+        .write_now(|| state.clone())
+        .await
+        .expect_err("oversized snapshot");
     assert_eq!(error.code, ErrorCode::Internal);
     let _ = std::fs::remove_dir_all(&dir);
 }

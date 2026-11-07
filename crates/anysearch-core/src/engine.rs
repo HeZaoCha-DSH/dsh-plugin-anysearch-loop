@@ -32,7 +32,7 @@ use crate::protocol::{self, Parsed, QuotaHint};
 use crate::quota::QuotaLedger;
 use crate::ratelimit::{self, RateLimitSample};
 use crate::retry::{FailureAction, OperationBudget, RetryPolicy};
-use crate::snapshot::{self, ProbeResultView, SnapshotInputs};
+use crate::snapshot::{self, ProbeResultView, SnapshotInputs, StateMode};
 use crate::state::{STATE_VERSION, StateFile, StateStore};
 use crate::time::{
     Clock, SystemClock, duration_millis, parse_day_key, to_rfc3339, to_std_duration,
@@ -52,6 +52,15 @@ const POLL_INTERVAL_MS: u64 = 10;
 const SHUTDOWN_DRAIN_TIMEOUT: Duration = Duration::from_secs(5);
 /// Registry poll interval used while `shutdown` drains in-flight operations.
 const SHUTDOWN_DRAIN_POLL: Duration = Duration::from_millis(10);
+/// How long a `cancel` for an unregistered request id is remembered.
+///
+/// The adapter registers its abort listener before calling into the native
+/// layer, so an abort can arrive before the operation registered itself. A
+/// short-lived memory turns that race into an immediate `aborted` instead of a
+/// request that runs (and charges quota) after the caller gave up.
+const PRE_CANCEL_TTL: Duration = Duration::from_secs(5);
+/// Maximum number of remembered pre-cancelled request ids.
+const MAX_PRE_CANCELLED: usize = 64;
 
 /// One operation's cancellation token and deadline.
 #[derive(Debug, Clone)]
@@ -81,6 +90,47 @@ impl Drop for RequestGuard {
             .is_some_and(|existing| Arc::ptr_eq(existing, &self.token));
         if owned {
             registry.remove(&self.request_id);
+        }
+    }
+}
+
+/// Short-lived memory of `cancel` calls for request ids that were not registered
+/// yet.
+///
+/// Bounded by [`MAX_PRE_CANCELLED`] and [`PRE_CANCEL_TTL`]; the set is only
+/// consulted while holding the request-registry lock, so a racing registration
+/// can never both pass the lookup and be missed by the canceller.
+#[derive(Debug, Default)]
+struct PreCancelSet {
+    entries: Vec<(String, std::time::Instant)>,
+}
+
+impl PreCancelSet {
+    /// Drop expired entries and report how many remain.
+    fn prune(&mut self, now: std::time::Instant) -> usize {
+        self.entries
+            .retain(|(_, at)| now.saturating_duration_since(*at) < PRE_CANCEL_TTL);
+        self.entries.len()
+    }
+
+    /// Remember one pre-cancel, evicting the oldest entry when full.
+    fn insert(&mut self, request_id: &str, now: std::time::Instant) {
+        let _remaining = self.prune(now);
+        while self.entries.len() >= MAX_PRE_CANCELLED {
+            self.entries.remove(0);
+        }
+        self.entries.push((request_id.to_owned(), now));
+    }
+
+    /// Consume a matching pre-cancel, pruning expired entries first.
+    fn take(&mut self, request_id: &str, now: std::time::Instant) -> bool {
+        let _remaining = self.prune(now);
+        match self.entries.iter().position(|(id, _)| id == request_id) {
+            Some(position) => {
+                self.entries.remove(position);
+                true
+            }
+            None => false,
         }
     }
 }
@@ -142,6 +192,8 @@ pub struct Engine {
     quota: Mutex<QuotaLedger>,
     store: Option<Arc<StateStore>>,
     registry: Arc<Mutex<HashMap<String, Arc<CancellationToken>>>>,
+    /// Cancels that arrived before their request registered (bounded TTL).
+    pre_cancelled: Mutex<PreCancelSet>,
     global: Arc<Semaphore>,
     probes: ProbeCoordinator,
     warnings: Mutex<Vec<String>>,
@@ -215,6 +267,7 @@ impl Engine {
             quota: Mutex::new(ledger),
             store: store.map(Arc::new),
             registry: Arc::new(Mutex::new(HashMap::new())),
+            pre_cancelled: Mutex::new(PreCancelSet::default()),
             global: Arc::new(Semaphore::new(max_concurrent)),
             probes: ProbeCoordinator::new(),
             warnings: Mutex::new(warnings),
@@ -233,14 +286,27 @@ impl Engine {
         self.warnings.lock().clone()
     }
 
+    /// Maximum distinct runtime warnings retained (defensive bound).
+    const MAX_WARNINGS: usize = 32;
+
     fn append_warning(&self, message: impl Into<String>) {
         let message = message.into();
         let mut warnings = self.warnings.lock();
+        if warnings.len() >= Self::MAX_WARNINGS {
+            return;
+        }
         if !warnings.iter().any(|existing| existing == &message) {
             warnings.push(message);
         }
     }
 
+    /// Register one operation and hand back its cancellation guard.
+    ///
+    /// The shutdown-flag check and the token insertion happen under the same
+    /// registry lock that [`Self::cancel`] and [`Self::shutdown`] take. `shutdown`
+    /// stores the flag *before* taking that lock, so every registration is
+    /// either rejected here or visible to the shutdown snapshot: there is no
+    /// "passed the flag check, registered after the snapshot" window.
     fn begin_request(&self, request_id: &str) -> CoreResult<RequestGuard> {
         if request_id.trim().is_empty() {
             return Err(CoreError::invalid_request(
@@ -250,11 +316,18 @@ impl Engine {
         if request_id.chars().count() > MAX_REQUEST_ID_CHARS {
             return Err(CoreError::invalid_request("requestId is too long"));
         }
+        let token = Arc::new(CancellationToken::new());
+        let mut registry = self.registry.lock();
         if self.shutting_down.load(Ordering::Acquire) {
             return Err(CoreError::internal("engine is shutting down"));
         }
-        let token = Arc::new(CancellationToken::new());
-        let mut registry = self.registry.lock();
+        if self
+            .pre_cancelled
+            .lock()
+            .take(request_id, std::time::Instant::now())
+        {
+            return Err(CoreError::aborted());
+        }
         if registry.contains_key(request_id) {
             return Err(CoreError::invalid_request("requestId is already in use"));
         }
@@ -267,10 +340,37 @@ impl Engine {
         })
     }
 
-    /// Cancel one in-flight operation. Unknown ids are ignored.
+    /// Cancel one in-flight operation.
+    ///
+    /// An id that is not registered yet is remembered for a short TTL (bounded):
+    /// the adapter may abort before the operation registered itself, and the
+    /// later registration must fail as `aborted` instead of running the request
+    /// after the caller gave up. The pre-cancel insert happens while the
+    /// registry lock is held, so it cannot race the registration lookup.
     pub fn cancel(&self, request_id: &str) {
-        let token = self.registry.lock().get(request_id).cloned();
-        if let Some(token) = token {
+        let token = {
+            let registry = self.registry.lock();
+            match registry.get(request_id).cloned() {
+                Some(token) => token,
+                None => {
+                    if !request_id.trim().is_empty()
+                        && request_id.chars().count() <= MAX_REQUEST_ID_CHARS
+                    {
+                        self.pre_cancelled
+                            .lock()
+                            .insert(request_id, std::time::Instant::now());
+                    }
+                    return;
+                }
+            }
+        };
+        token.cancel();
+    }
+
+    /// Cancel every currently registered operation.
+    fn cancel_registered(&self) {
+        let tokens: Vec<Arc<CancellationToken>> = self.registry.lock().values().cloned().collect();
+        for token in tokens {
             token.cancel();
         }
     }
@@ -281,8 +381,7 @@ impl Engine {
             return Ok(());
         };
         store.mark_dirty();
-        let snapshot = self.build_state_file();
-        store.flush(&snapshot).await
+        store.write_now(|| self.build_state_file()).await
     }
 
     /// Cancel every in-flight operation, wait for them to settle and flush the
@@ -300,10 +399,7 @@ impl Engine {
     /// drops.
     pub async fn shutdown(&self) -> CoreResult<()> {
         self.shutting_down.store(true, Ordering::Release);
-        let tokens: Vec<Arc<CancellationToken>> = self.registry.lock().values().cloned().collect();
-        for token in tokens {
-            token.cancel();
-        }
+        self.cancel_registered();
         if !self.drain_requests(SHUTDOWN_DRAIN_TIMEOUT).await {
             self.append_warning(format!(
                 "core shutdown timed out after {}ms waiting for in-flight operations",
@@ -322,15 +418,24 @@ impl Engine {
 
     /// Wait until no operation holds a request registration.
     ///
-    /// The caller must have cancelled every registered token first. Returns
-    /// `true` when the registry drained within `timeout`. The registry lock is
-    /// only held for the emptiness check (never across the sleep), so the wait
-    /// cannot block a settling operation.
+    /// Registered tokens are re-cancelled on every round (defence in depth even
+    /// though [`Self::begin_request`] rejects registrations after the shutdown
+    /// flag is set). Returns `true` when the registry drained within `timeout`.
+    /// The registry lock is only held for the emptiness check / token snapshot
+    /// (never across the sleep), so the wait cannot block a settling operation.
     async fn drain_requests(&self, timeout: Duration) -> bool {
         let deadline = std::time::Instant::now() + timeout;
         loop {
-            if self.registry.lock().is_empty() {
-                return true;
+            {
+                let registry = self.registry.lock();
+                if registry.is_empty() {
+                    return true;
+                }
+                let tokens: Vec<Arc<CancellationToken>> = registry.values().cloned().collect();
+                drop(registry);
+                for token in tokens {
+                    token.cancel();
+                }
             }
             if std::time::Instant::now() >= deadline {
                 return false;
@@ -700,6 +805,9 @@ impl Engine {
         state: &mut RetryState,
         credentials: &Credentials,
     ) -> CoreResult<LeaseStep> {
+        if ctx.token.is_cancelled() {
+            return Err(CoreError::aborted());
+        }
         let now = self.clock.now();
         let exhausted_accounts = self.quota.lock().exhausted_accounts();
         let Some(lease) = pool::lease(&self.pool, now, &state.excluded, &exhausted_accounts) else {
@@ -740,20 +848,30 @@ impl Engine {
             ));
         };
 
-        match tokio::time::timeout(
-            ctx.budget.remaining(),
-            Arc::clone(&self.global).acquire_owned(),
-        )
-        .await
-        {
-            Ok(Ok(permit)) => Ok(LeaseStep::Ready(lease, permit)),
-            Ok(Err(_)) => Err(CoreError::internal("concurrency limiter is closed")),
-            Err(_) => Err(Self::capacity_error(
-                "global concurrency limit is saturated",
-                POLL_INTERVAL_MS,
-                state.attempts,
-            )),
-        }
+        // Wait for the global permit *or* cancellation, whichever comes first.
+        // The endpoint lease is already held and is released by its `Drop` on
+        // the abort path, so a cancelled operation cannot leak a concurrency
+        // slot or wait for the whole operation budget.
+        let permit = match tokio::select! {
+            biased;
+            _ = ctx.token.cancelled() => Err(CoreError::aborted()),
+            result = tokio::time::timeout(
+                ctx.budget.remaining(),
+                Arc::clone(&self.global).acquire_owned(),
+            ) => match result {
+                Ok(Ok(permit)) => Ok(permit),
+                Ok(Err(_)) => Err(CoreError::internal("concurrency limiter is closed")),
+                Err(_) => Err(Self::capacity_error(
+                    "global concurrency limit is saturated",
+                    POLL_INTERVAL_MS,
+                    state.attempts,
+                )),
+            },
+        } {
+            Ok(permit) => permit,
+            Err(error) => return Err(error),
+        };
+        Ok(LeaseStep::Ready(lease, permit))
     }
 
     /// Build one rate/concurrency limit error for the current attempt count.
@@ -788,6 +906,13 @@ impl Engine {
         observation: &AttemptObservation,
         result: CoreResult<Parsed<T>>,
     ) -> CoreResult<AttemptOutcome<T>> {
+        // Cancellation wins over settlement: a response that arrived after the
+        // caller aborted must not be charged, written to state or recorded as
+        // endpoint health. `attempt` races the transport against the token; this
+        // second check closes the (short) window between parsing and charging.
+        if ctx.token.is_cancelled() {
+            return Err(CoreError::aborted());
+        }
         let now = self.clock.now();
         match result {
             Ok(parsed) => {
@@ -1115,7 +1240,12 @@ impl Engine {
                 "operation budget exhausted before an eligible endpoint was found",
             );
         }
-        CoreError::internal("no eligible endpoint is available")
+        // Every endpoint is disabled or otherwise unavailable: this is a
+        // configuration state, not an internal bug (docs/contracts/error-taxonomy.md).
+        CoreError::new(
+            ErrorCode::NoEligibleEndpoint,
+            "no eligible endpoint is available: all configured endpoints are disabled or unavailable",
+        )
     }
 
     fn build_state_file(&self) -> StateFile {
@@ -1136,9 +1266,10 @@ impl Engine {
             return;
         };
         store.mark_dirty();
-        let snapshot = self.build_state_file();
+        // The single-flight writer calls `build_state_file` inside its write
+        // lock, so a debounced write always persists the newest ledger snapshot.
         if let Err(error) = store
-            .flush_if_due(&snapshot, std::time::Instant::now())
+            .write_if_due(|| self.build_state_file(), std::time::Instant::now())
             .await
         {
             self.append_warning(format!("state persistence failed: {}", error.message));
@@ -1150,8 +1281,7 @@ impl Engine {
             return;
         };
         store.mark_dirty();
-        let snapshot = self.build_state_file();
-        if let Err(error) = store.flush(&snapshot).await {
+        if let Err(error) = store.write_now(|| self.build_state_file()).await {
             self.append_warning(format!("state persistence failed: {}", error.message));
         }
     }
@@ -1180,6 +1310,11 @@ impl Engine {
             credentialed: &credentialed,
             endpoint_filter,
             warnings: &warnings,
+            state_mode: if self.store.is_some() {
+                StateMode::File
+            } else {
+                StateMode::Memory
+            },
             probe,
         })
     }

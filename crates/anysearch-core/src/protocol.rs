@@ -579,6 +579,10 @@ pub fn parse_search(body: &[u8]) -> CoreResult<Parsed<SearchPayload>> {
             "data.results must contain at most {MAX_RESPONSE_RESULTS} entries"
         )));
     }
+    // Any returned result is a billable upstream call, even when every result is
+    // later dropped for a non-citeable URL. Compute chargeability before the
+    // per-result filtering so dropping never turns a billed call into a free one.
+    let chargeable = !results_value.is_empty();
 
     let mut results = Vec::with_capacity(results_value.len());
     let mut url_less: u64 = 0;
@@ -640,7 +644,6 @@ pub fn parse_search(body: &[u8]) -> CoreResult<Parsed<SearchPayload>> {
         dropped_invalid_url_results: (dropped > 0).then_some(dropped),
     };
 
-    let chargeable = !results.is_empty();
     Ok(Parsed {
         value: SearchPayload { results, metadata },
         request_id: envelope.request_id,
@@ -658,8 +661,11 @@ pub fn parse_extract(body: &[u8], max_content_chars: usize) -> CoreResult<Parsed
         return Err(invalid_response("data.url must be an absolute HTTP(S) URL"));
     }
     let title = bounded_string(&data, "title", "data", MAX_TITLE_CHARS)?;
-    let content = bounded_string(&data, "content", "data", usize::MAX)?;
-    let content = truncate_chars(&content, max_content_chars).to_owned();
+    // Truncate while reading: one bounded scan instead of counting the whole
+    // body string and then scanning it again (`usize::MAX` pre-check).
+    let raw_content = string_field(&data, "content")
+        .ok_or_else(|| invalid_response("data.content must be a string"))?;
+    let content = truncate_chars(raw_content, max_content_chars).to_owned();
     let chargeable = !content.is_empty();
     Ok(Parsed {
         value: ExtractPayload {
@@ -1233,10 +1239,11 @@ fn is_request_url(raw: &str) -> bool {
 }
 
 /// Truncate `text` to at most `max_chars` characters on a char boundary.
+///
+/// Single bounded scan: `char_indices().nth(max_chars)` walks at most
+/// `max_chars + 1` characters, instead of counting the whole string first and
+/// then locating the cut (two scans of large upstream payloads).
 pub fn truncate_chars(text: &str, max_chars: usize) -> &str {
-    if text.chars().count() <= max_chars {
-        return text;
-    }
     match text.char_indices().nth(max_chars) {
         Some((index, _)) => &text[..index],
         None => text,

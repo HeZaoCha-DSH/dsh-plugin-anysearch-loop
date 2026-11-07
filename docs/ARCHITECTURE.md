@@ -323,7 +323,7 @@ Cost and safeguards:
 - Path: configured by `state.file`; default `$DSH_HOME/storages/anysearch-loop/quota-state.json` (the config contract is authoritative for the default path).
 - Schema version 1: `version`, `day`, `updatedAt`, `accounts` (limit, used, exhaustedAt, last402At), endpoint health hints (lastSuccessAt, lastErrorKind, latencyEwmaMs). No keys, queries, response bodies or full URLs.
 - Writes are atomic (temp file + rename), debounced by `state.flushIntervalMs`, forced on 402 and on `flush()`. Unix permissions are 0600.
-- A per-state lock file prevents two processes from clobbering each other. If the lock is unavailable, the core logs a warning and runs in memory-only mode; the snapshot confidence must reflect that this process may under-count.
+- A per-state lock file prevents two processes from clobbering each other. If the lock is unavailable, the core surfaces a warning through `warnings()` (the host logs it) and runs in memory-only mode; the snapshot reports `stateMode: "memory"` because used calls may be under-counted, so the remaining estimate can be too high (never claim otherwise).
 - A corrupt or future-version file is quarantined (renamed to `*.corrupt-<timestamp>`) and rebuilt. The plugin never silently trusts an unreadable ledger.
 
 ### Key-pool document (settings page)

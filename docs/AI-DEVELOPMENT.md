@@ -474,20 +474,21 @@ node scripts/quality.mjs
 
 Windows MSVC 上 llvm-cov 不报告 branch 覆盖率，该指标在 Linux CI 测量并记录；不得因平台缺失而宣称达标。
 
-当前验证基线（2026-11-07，`node scripts/quality.mjs` 18/18 PASS）：
+当前验证基线（2026-11-07，Phase 2 / v0.3.0，`node scripts/quality.mjs` **19/19 PASS**）：
 
 | 指标 | 实测 |
 |---|---|
-| Rust core lines | 93.64% |
-| TypeScript lines / branches | 91.01% / 81.95% |
-| pool select p50 / p99 | 2.8µs / 5.3µs（32 endpoints） |
-| quotaSnapshot p95 | 0.078–0.136ms |
-| HTTP 开销 | 4–7%（search/bare-HTTP） |
-| 100k ops | heap growth 34KiB；RSS observation 15,004KiB |
-| 15s soak | 18,729 ops / 0 failures / 88 B/op |
-| HMR | 20 次无重复注册 |
+| Rust tests | **191 passed**（Phase 2 final）；core lines 92.13%（F-05 复核，Phase 2 未重跑 llvm-cov） |
+| TypeScript tests | **579 passed / 8 skipped（41+2 files）** |
+| TypeScript lines / branches / functions / statements | **93.73% / 85.37% / 90.75% / 91.2%** |
+| pool select p50 / p99 | 2.8µs / 5.3µs（32 endpoints，历史基线） |
+| quotaSnapshot p95 | **0.093ms**（严格阈值 <1ms） |
+| HTTP 开销 | **0.065**（search/bare-HTTP，严格阈值 <1.10） |
+| 100k ops | heap growth **24KiB**（<10MB）；RSS 仅观察 |
+| 15s soak | **18,759 ops / 0 failures / p95 0.60ms / 54 B/op**（短跑观测） |
+| HMR | 20 次无重复注册（`test/integration/native/hmr.test.ts`） |
 
-RSS 含 V8/allocator 保留，泄漏判据使用强制 GC 后的 `heapUsed`；RSS 作为观察值。
+RSS 含 V8/allocator 保留，泄漏判据使用强制 GC 后的 `heapUsed`；RSS 作为观察值。Phase 1 历史基线（18/18、TS 474、Rust 176、client 57,374 B）见 QUALITY-REPORT §0。
 
 ### 8.3 测试层级
 

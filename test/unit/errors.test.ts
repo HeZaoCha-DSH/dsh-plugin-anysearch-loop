@@ -50,6 +50,14 @@ describe('toAnySearchError', () => {
     expect(error.code).toBe('quota_exhausted')
   })
 
+  it('accepts the no_eligible_endpoint pool code', () => {
+    const error = toAnySearchError(
+      nativeError('no_eligible_endpoint', { message: 'no endpoint is eligible' }),
+    )
+    expect(error.code).toBe('no_eligible_endpoint')
+    expect(error.message).toBe('no endpoint is eligible')
+  })
+
   it('lets the detail code win over the prefix code', () => {
     const error = toAnySearchError(nativeError('upstream_error', { code: 'timeout', message: 'late' }))
     expect(error.code).toBe('timeout')
@@ -115,10 +123,16 @@ describe('toWebError', () => {
   })
 
   it('maps every other code to WEB_PROVIDER_ERROR', () => {
-    for (const code of ['invalid_request', 'auth_failed', 'quota_exhausted', 'rate_limited', 'upstream_error', 'network_error', 'internal'] as const) {
+    for (const code of ['invalid_request', 'auth_failed', 'quota_exhausted', 'rate_limited', 'upstream_error', 'network_error', 'internal', 'no_eligible_endpoint'] as const) {
       const web = toWebError(new AnySearchError('failure', { code }), 'search')
       expect(web.code).toBe('WEB_PROVIDER_ERROR')
     }
+  })
+
+  it('maps no_eligible_endpoint to WEB_PROVIDER_ERROR for search and fetch', () => {
+    const error = new AnySearchError('no endpoint is eligible', { code: 'no_eligible_endpoint' })
+    expect(toWebError(error, 'search').code).toBe('WEB_PROVIDER_ERROR')
+    expect(toWebError(error, 'fetch').code).toBe('WEB_PROVIDER_ERROR')
   })
 
   it('preserves the message and chains the cause', () => {

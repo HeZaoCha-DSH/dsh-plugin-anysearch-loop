@@ -90,6 +90,13 @@ export interface PoolView {
   refs: PoolReferenceState[]
   limits: typeof POOL_LIMITS
   warnings: string[]
+  /**
+   * True when a valid document exists but carries no endpoint rows.
+   *
+   * The composition endpoints keep serving; the document only overrides the
+   * strategy. The page must say so instead of pretending the pool is empty.
+   */
+  strategyOnly: boolean
 }
 
 /** Empty document used when nothing has been saved yet. */

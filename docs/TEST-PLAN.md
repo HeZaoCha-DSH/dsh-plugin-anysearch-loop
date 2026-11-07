@@ -1,9 +1,9 @@
 # 测试计划（TEST-PLAN）
 
-版本：v0.1.0（Phase 2 起草，随实现落地更新）
+版本：v0.3.0（Phase 2 已落地，随最终门禁更新）
 日期：2026-11-07
 
-> **配额诚实性**：所有配额相关测试必须断言"本地估算 + 402 权威耗尽 + 响应头权威 QPS"的语义。测试不得断言插件能获取权威每日用量；渲染器测试必须检查估算说明存在。
+> **配额诚实性**：所有配额相关测试必须断言"本地估算 + 402 权威耗尽 + 响应头仅在采样时刻权威、派生 QPS 不冒充权威"的语义。测试不得断言插件能获取权威每日用量；渲染器测试必须检查估算说明存在。
 
 ## 1. 目标与范围
 
@@ -61,19 +61,20 @@ flowchart TD
 |---|---|---|---|
 | 全量默认 | `pnpm test` | 228（220 pass / 8 skip） | **PASS**，2026-11-07 08:23（perf/soak 默认 skip） |
 | 全量默认（Phase 1 / ARCH-001） | `pnpm test` | **482（474 pass / 8 skip）** | **PASS**，最终门禁 2026-11-07 19:39–19:41（33 passed + 2 skipped files）；新增 settings-acceptance、architecture 守卫、bootstrap-*、pool-service/pool-store/pool-api、telemetry-persister 等；perf/soak 仍默认 skip |
-| 单元 | `pnpm test:unit` | 见全量 474 | 通过（含 config/errors/tools/native-loader/tool-surface/settings/pool/telemetry/bootstrap/architecture） |
+| 全量默认（Phase 2 / v0.3.0） | `pnpm test` | **587（579 pass / 8 skip）** | **PASS**，最终门禁 2026-11-07 23:26（41 passed + 2 skipped files）；新增 package-check 15、dsh-contract 8；perf/soak 仍默认 skip |
+| 单元 | `pnpm test:unit` | 见全量 579 | 通过（含 config/errors/tools/native-loader/tool-surface/settings/pool/telemetry/bootstrap/architecture/package-check/dsh-contract） |
 | 契约 | `pnpm test:contract` | 24 | 通过（含 20 次 HMR、dispose、Provider/工具契约） |
-| 集成 / 原生 | `pnpm test:native` | 49 | **通过（49/49）**（含并发排队、QPS 等待、402 reset 提示） |
+| 集成 / 原生 | `pnpm test:native` | 50 | **通过（50/50，含 hmr.test.ts 20 轮）**（含并发排队、QPS 等待、402 reset 提示） |
 | 故障注入 | `pnpm exec vitest run test/fault` | 11 | 通过 |
-| 性能 | `ANYSEARCH_PERF=1 pnpm test:perf` | 3 | **通过（3/3）**：quotaSnapshot p95 **0.081ms**；search/bare-HTTP ratio **0.04**；100k heap growth **3,219KiB**、RSS observation **20,688KiB**（最终门禁 19:32） |
-| 性能 100k 全量 | `ANYSEARCH_PERF=1 ANYSEARCH_PERF_FULL=1 pnpm test:perf` | 3 | **通过（3/3）**：100k ops heap growth **3,219KiB**；RSS observation **20,688KiB**（V8/allocator 保留，4× allowance） |
-| Soak | `ANYSEARCH_SOAK=1 ANYSEARCH_SOAK_SECONDS=<n> pnpm test:soak` | 1 | **通过（15s + 1h）**：15s（19:40）**18,754 ops / 0 failures / p95 0.47ms / 88 B/op**；1h 历史记录 4,500,009 ops / 0 failures / p95 0.61ms / 22 B/op（预算 105 B/op）；mock recording=off |
+| 性能（严格） | `ANYSEARCH_PERF=1 NODE_OPTIONS=--expose-gc pnpm test:perf` | 3 | **通过（3/3，Phase 2 strict）**：quotaSnapshot p95 **0.093ms**（<1ms）；search/bare-HTTP ratio **0.065**（<1.10）；heap growth 100k **24KiB**（<10MB，gc=collected）；RSS 观察值 **19,960KiB**（不断言） |
+| 性能 100k 全量（严格） | `ANYSEARCH_PERF=1 ANYSEARCH_PERF_FULL=1 NODE_OPTIONS=--expose-gc pnpm test:perf` | 3 | **通过（3/3）**：100k heap growth **24KiB** < 10MB；RSS 19,960KiB 仅观察；无 transient `internal` 重试容忍（Phase 2 移除） |
+| Soak（严格） | `ANYSEARCH_SOAK=1 ANYSEARCH_SOAK_SECONDS=<n> pnpm test:soak` | 1 | **通过（15s strict）**：**18,759 ops / 0 failures / p95 0.60ms / RSS 992KiB**（短跑断言 10MB 绝对预算；54 B/op 为观察值，≥100k ops 才断言 ≤105 B/op）；1h 直接以 `ANYSEARCH_SOAK_SECONDS=3600` 运行并要求 0 failures；mock recording=off |
 | DSH 契约脚本 | `pnpm test:dsh` | 22 checks | **PASS（22/0/0）** |
 | E2E profile 脚本 | `pnpm test:e2e` | 13 steps | **PASS（12 passed / 1 skipped），隔离 `DSH_HOME`；live 步骤默认 skip；未修改 desktop profile** |
-| 密钥扫描 | `node scripts/scan-secrets.mjs` | 8 patterns | **PASS**（164 files，0 findings） |
-| 类型/静态/打包 | `pnpm typecheck` / `pnpm lint` / `pnpm package:check -- --require-native` | — | **PASS**（85 files，0 lint warnings；package 0 warnings；client.js 57,374 B） |
-| 构建 | `pnpm build` | — | **PASS**（TS + client + native；native 4,558,848 B） |
-| Rust 门禁 | fmt/check/clippy/doc/deny/audit + `cargo test --locked` | 176 | 全部 exit 0；cargo test **176 passed** |
+| 密钥扫描 | `node scripts/scan-secrets.mjs` | 8 patterns | **PASS**（174 files，0 findings） |
+| 类型/静态/打包 | `pnpm typecheck` / `pnpm lint` / `pnpm package:check -- --require-native` | — | **PASS**（96 files，0 lint warnings；package 0 warnings；client.js **62,876 B** / 64,000） |
+| 构建 | `pnpm build` | — | **PASS**（TS + client + native；native **4,589,568 B**） |
+| Rust 门禁 | fmt/check/clippy/doc/deny/audit + `cargo test --locked` | 191 | 全部 exit 0；cargo test **191 passed**（Lead 最终门禁） |
 | 聚合门禁 | `node scripts/quality.mjs` | 18 steps | 历史 PASS 18/18（2026-11-07 08:23）；Phase 1 最终门禁由 Lead 于 19:39–19:41 分项复跑（见 docs/QUALITY-REPORT.md §0） |
 
 环境开关：
@@ -91,7 +92,7 @@ flowchart TD
 测试强制的配额诚实性（文档与实现必须一致）：
 
 - `used/limit` 是**本地估算**，`confidence=estimated`；只有 HTTP 402 产生 authoritative exhaustion。
-- `X-Ratelimit-*` 是权威 QPS；不得把配置播种的令牌桶当作权威头样本。
+- `X-Ratelimit-*` 仅在采样时刻权威；报告窗口是从最后一次样本派生的，不得把配置播种的令牌桶当作权威头样本。
 - `anysearch_quota` 渲染器必须以 “AnySearch does not expose account usage; this is local metering. HTTP 402 is authoritative exhaustion.” 结尾。
 - 测试断言渲染器不声称权威每日用量，且不打印密钥或完整 URL。
 
@@ -270,10 +271,10 @@ flowchart TD
 | ID | 场景 | 类型 | 期望 | 优先级 |
 |---|---|---|---|---|
 | PERF-01 | pool 选择 p99 < 10µs | criterion | 达标 | P0 |
-| PERF-02 | quotaSnapshot N-API p95 < 1ms | 基准脚本 | 达标 | P0 |
-| PERF-03 | HTTP 端到端开销 < 10% | 基准对比 | 达标 | P0 |
-| PERF-04 | 100k 操作 RSS 增长 < 10MB | soak | 达标 | P0 |
-| PERF-05 | 1h soak 无 panic/泄漏 | soak | 达标 | P0 |
+| PERF-02 | quotaSnapshot N-API p95 < 1ms（严格，无倍率） | 基准脚本 | 达标（Phase 2 final：0.093ms） | P0 |
+| PERF-03 | HTTP 端到端开销 ratio < 1.10（严格） | 基准对比 | 达标（Phase 2 final：0.065） | P0 |
+| PERF-04 | 100k 操作 heap growth < 10MB（GC 后 heapUsed；RSS 观察值） | perf 脚本 | 达标（Phase 2 final：24KiB） | P0 |
+| PERF-05 | 15s / 1h soak 0 failures；≥100k ops 时 ≤105 B/op | soak | 达标（Phase 2 final 15s：18,759 ops / 0 failures / RSS 992KiB） | P0 |
 | PERF-06 | 重试风暴/全耗尽场景无饥饿 | 压力 | 有界 | P1 |
 
 ## 6. 通过标准（退出条件）
@@ -300,18 +301,25 @@ flowchart TD
 
 Phase 1（ARCH-001）最终门禁（2026-11-07 19:39–19:41，Lead 实跑，src 已冻结）：TypeScript **lines 93.7% / branches 84.41% / functions 91.19% / statements 90.9%**（均 ≥ 阈值，exclusion 与阈值未变）；`pnpm test` **474 passed / 8 skipped（33+2 files）**；`test:native` 49、`test:contract` 24、`test:dsh` 22/0、`test:e2e` 12+1 skip（隔离 profile）；`package:check --require-native` exit 0（32 sources / 64 artifacts / client.js 57,374 B）；`pnpm build` 成功；scan-secrets 0 findings（164 files）；Rust fmt/check/clippy/doc/deny/audit exit 0、`cargo test` 176 passed。阈值与 exclusion 保持不变（architecture guard ARCH-G-07 静态锁定）。Rust 覆盖率本节第一段为 v0.1.0 历史记录，本轮未重跑 `cargo llvm-cov`。
 
+Phase 2（v0.3.0）复测（2026-11-07 23:21–23:22，arch-quality）：**lines 93.73% / branches 85.37% / functions 90.75% / statements 91.2%**（均 ≥ 阈值，exclusion 与阈值未变）；`pnpm test` **579 passed / 8 skipped（41+2 files）**；严格 perf/soak 实测见 §3.1 与 §8；最终门禁由 Lead 于 2026-11-07 23:26 复跑，Rust 191 passed、native 50、contract 24、test:dsh 22/0/0、package:check ok（client.js 62,876 B）、scan-secrets 0（174 files）。Rust 覆盖率由 `quality.yml` 的 `cargo llvm-cov --fail-under-lines 90 --fail-under-functions 85` 在 Linux CI 强制执行。
+
 覆盖率不得通过排除文件、删断言或放宽阈值达标；排除项必须写入本文件与质量报告。
 
 ## 8. 性能与稳定性门槛
 
+> **Phase 2（v0.3.0）已严格化**：移除 perf 的 ×5/×4 倍率容忍、transient `internal` 重试容忍，
+> soak failureRate 由 5% 收紧为 **0**。`test/unit/architecture.test.ts`（ARCH-G-06）静态锁定
+> 下表的文档阈值与测试断言一一对应，任何放宽都会失败。
+
 | 指标 | 门槛 | 方法 |
 |---|---|---|
 | pool 选择 | p99 < 10µs | criterion |
-| quotaSnapshot N-API | p95 < 1ms | 基准脚本 |
-| HTTP 端到端开销 | < 10% | 同场景 mock 对比 |
-| 100k 操作 RSS | < 10MB | soak 脚本采样 |
-| 1h soak | 0 panic/0 泄漏 | 进程监控 |
-| HMR 20 次 | 0 重复注册/0 计数翻倍 | 契约测试 |
+| quotaSnapshot N-API | p95 < 1ms（严格，无倍率） | 基准脚本 |
+| HTTP 端到端开销 | instrumented/bare-HTTP median ratio < 1.10（即 <10%，严格） | 同场景 mock 对比 |
+| 100k 操作 | heap growth < 10MB（强制 GC 后 heapUsed；RSS 仅观察值） | perf 脚本（`NODE_OPTIONS=--expose-gc`） |
+| 短跑（5k） | heap growth < 10MB（绝对预算） | perf 脚本 |
+| 15s / 1h soak | **0 failures**；≥100k ops 时 ≤105 B/op；短跑 RSS < 10MB 绝对预算 | soak 脚本 |
+| HMR 20 次 | 0 重复注册/0 计数翻倍 | 契约测试（CI `test:contract`） |
 | 并发上限 | 不超 `maxConcurrent` / `maxConcurrentPerEndpoint` | mock 并发记录 |
 
 ## 9. 执行与证据
@@ -368,10 +376,10 @@ $env:ANYSEARCH_E2E=1; pnpm test   # live AnySearch，显式 opt-in
 
 Phase 1（ARCH-001）新增缺口/后续项（2026-11-07）：
 
-7. **性能/soak 阈值与断言不一致（P2，Phase 2 收紧）**：`test/perf` 的 quotaSnapshot 断言为文档 1 ms 的 5×（`BUDGETS.quotaSnapshotP95Ms * 5`）、search overhead 为文档 1.1 的 4×（`BUDGETS.searchOverheadRatio * 4`）、重试循环容忍 20% transient `internal`；`test/soak` 允许 5% 失败（验收要求 0）。`test/unit/architecture.test.ts` 的 ARCH-G-06 已静态锁定"文档阈值 vs 断言倍率"，收紧时必须同步本节与 `AI-DEVELOPMENT.md` §8.2。
-8. **ARCH-6 检查器缺负例测试**：`scripts/check-package.mjs` / `scripts/test-dsh-contract.mjs` 的正向校验已通过（client.js 存在/≤64,000 B/可解析/标记、`exports['./client']`、`dsh.client`、`files`）；但缺"缺 client.js/超预算/缺 marker/语法错误应失败"的变异测试，且未校验 `client.js` 与 `src/client/**` 的新鲜度（stale bundle 可通过）。建议 Phase 2 用临时 `--root` fixture 补充。
-9. **HMR/CI 扩展**：现有契约测试覆盖 20 次 reload 的工具/provider 清理；settings 服务挂载、PoolService 订阅释放、telemetry flush 联动 HMR 未覆盖。`.github/workflows/ci.yml` 尚未包含 `test:dsh`/`test:contract`/`test:native`/`scan-secrets`，`quality.yml` 仅每周跑 coverage。
-10. **交叉引用**：Phase 1 详细证据见 `test-output/team-reviews/quality/{test-plan.md,report.md}` 与 `logs/`；本文件 §3.1/§7 已更新 Phase 1 实测数字。
+7. **已解决（Phase 2 / P2-QUAL-01）**：`test/perf` 已改为严格断言（quota p95 <1ms、ratio <1.10），移除 ×5/×4 容差与 transient `internal` 重试容忍；`test/soak` failureRate=0、≥100k ops 时 ≤105 B/op、短跑 10MB 绝对预算。实测（final native）：perf 0.093ms / 0.065 / heap 24KiB；soak 15s 18,759 ops / 0 failures / p95 0.60ms / RSS 992KiB（短跑绝对预算；54 B/op 仅观察值）。ARCH-G-06 已同步为严格守卫。
+8. **已解决（Phase 2）**：`scripts/check-package.mjs` 增加 `--root`/`--json`/可测试 validators 与 `client.js` 新鲜度校验；新增 `test/unit/package-check.test.ts`（15 例）与 `test/unit/dsh-contract.test.ts`（8 例）覆盖缺 client.js/超预算/缺 marker/语法错误/缺 export/dsh.client/files/新鲜度等负例。
+9. **部分解决（Phase 2）**：`.github/workflows/ci.yml` 已加 `test:contract`/`test:native`/`test:dsh`/`test:e2e`/`package:check --require-native`/`scan-secrets`/`cargo doc`；`quality.yml` 增加 llvm-cov 阈值（lines≥90/functions≥85）与 perf/soak 定时+手动作业。HMR 正式 20 轮测试由 arch-host 落地，CI 的 `test:contract` 会执行。
+10. **交叉引用**：Phase 1 证据见 `test-output/team-reviews/quality/{test-plan.md,report.md}`；Phase 2 证据见 `test-output/team-reviews/quality/phase2-P2-QUAL-01.md`；本文件 §3.1/§7/§8 已更新。Phase 2 前存在、现已解决的残余风险见 §10.1。
 
 - 真实 AnySearch API 的行为漂移（默认不跑 live E2E）。
 - 多进程真实锁竞争（以模拟与两进程测试近似）。

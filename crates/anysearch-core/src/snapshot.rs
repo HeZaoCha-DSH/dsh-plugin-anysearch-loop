@@ -37,6 +37,30 @@ impl AuthKind {
     }
 }
 
+/// Where the daily quota ledger is persisted for this engine instance.
+///
+/// `memory` is the documented degradation when persistence is off or the state
+/// file/lock cannot be used: the daily remaining is then a memory-only estimate
+/// that may under-count, so renderers must label it as degraded.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "lowercase")]
+pub enum StateMode {
+    /// The state file was opened and the process lock acquired.
+    File,
+    /// `quota.persist=false`, the lock is held elsewhere, or the path failed.
+    Memory,
+}
+
+impl StateMode {
+    /// Wire representation used in the snapshot DTO.
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            Self::File => "file",
+            Self::Memory => "memory",
+        }
+    }
+}
+
 /// Account-level quota view.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "camelCase")]
@@ -165,6 +189,8 @@ pub struct QuotaSnapshot {
     pub day: String,
     /// Next UTC midnight.
     pub reset_at: String,
+    /// Where the ledger is persisted (`file` or memory-only `memory`).
+    pub state_mode: StateMode,
     /// Account views.
     pub accounts: Vec<AccountQuotaView>,
     /// Endpoint views.
@@ -195,6 +221,8 @@ pub struct SnapshotInputs<'a> {
     pub warnings: &'a [String],
     /// Probe results, when probing was requested.
     pub probe: Option<Vec<ProbeResultView>>,
+    /// Where the ledger is persisted for this engine.
+    pub state_mode: StateMode,
 }
 
 /// Build the canonical snapshot.
@@ -281,6 +309,7 @@ pub fn build(inputs: SnapshotInputs<'_>) -> QuotaSnapshot {
         generated_at: to_rfc3339(inputs.now),
         day: inputs.ledger.day_key(),
         reset_at,
+        state_mode: inputs.state_mode,
         accounts,
         endpoints,
         summary,
@@ -362,10 +391,12 @@ mod tests {
             credentialed: &credentialed,
             endpoint_filter: None,
             warnings: &warnings,
+            state_mode: StateMode::File,
             probe: None,
         });
         assert_eq!(snapshot.day, "2026-11-07");
         assert_eq!(snapshot.reset_at, "2026-11-08T00:00:00Z");
+        assert_eq!(snapshot.state_mode, StateMode::File);
         assert_eq!(snapshot.accounts.len(), 2);
         assert_eq!(snapshot.endpoints.len(), 2);
         assert_eq!(snapshot.endpoints[0].auth, "credential");
@@ -401,6 +432,7 @@ mod tests {
             credentialed: &credentialed,
             endpoint_filter: Some("primary"),
             warnings: &[],
+            state_mode: StateMode::File,
             probe: None,
         });
         assert_eq!(snapshot.endpoints.len(), 1);
@@ -423,14 +455,38 @@ mod tests {
             credentialed: &credentialed,
             endpoint_filter: None,
             warnings: &[],
+            state_mode: StateMode::File,
             probe: Some(Vec::new()),
         });
         let value = serde_json::to_value(&snapshot).expect("json");
         assert!(value.get("warnings").is_none());
+        assert_eq!(value["stateMode"], "file");
         assert_eq!(value["probe"], serde_json::json!([]));
         assert_eq!(value["endpoints"][0]["health"], "healthy");
         // Without a response header sample there is no QPS observation to show.
         assert!(value["endpoints"][0].get("rateLimit").is_none());
+    }
+
+    #[test]
+    fn memory_state_mode_is_reported_as_degraded_storage() {
+        let now = datetime!(2026-11-07 12:00:00 UTC);
+        let ledger = QuotaLedger::new(now);
+        let views = vec![view("primary", "primary")];
+        let credentialed = BTreeSet::new();
+        let snapshot = build(SnapshotInputs {
+            now,
+            ledger: &ledger,
+            views: &views,
+            credentialed: &credentialed,
+            endpoint_filter: None,
+            warnings: &[],
+            probe: None,
+            state_mode: StateMode::Memory,
+        });
+        let value = serde_json::to_value(&snapshot).expect("json");
+        assert_eq!(value["stateMode"], "memory");
+        assert_eq!(StateMode::File.as_str(), "file");
+        assert_eq!(StateMode::Memory.as_str(), "memory");
     }
 
     #[test]

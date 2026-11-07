@@ -128,15 +128,27 @@ export function loadNativeCore(configJson: string, options: LoadNativeCoreOption
 export interface NativeEngineOptions {
   config: ResolvedConfig
   credentials: Record<string, string> | (() => Promise<Record<string, string | undefined>>)
+  /**
+   * Bounded wait for in-flight calls while shutting the native core down.
+   *
+   * Derived by the composition from the operation budget so disposal can never
+   * exceed it; defaults to the value in `src/native-engine.ts`.
+   */
+  drainTimeoutMs?: number
 }
 
 /**
  * Engine shape exposed by {@link createNativeEngine}: the frozen `Engine`
- * contract plus a renderer-only endpoint count hint.
+ * contract plus a renderer-only endpoint count hint and bounded native
+ * diagnostics (both optional so older artifacts keep loading).
  */
 export interface NativeEngine extends Engine {
   /** Number of enabled endpoints; renderer-only hint, not part of `Engine`. */
   readonly endpointCount: number
+  /** Normalized core warnings (already bounded/sanitized by the adapter). */
+  warnings?(): string[]
+  /** Core build version for diagnostics; `undefined` on older artifacts. */
+  coreVersion?(): string | undefined
 }
 
 /**
@@ -157,6 +169,7 @@ export function createNativeEngine(options: NativeEngineOptions): NativeEngine {
     core,
     resolveCredentials,
     endpointCount: countEnabledEndpoints(options.config),
+    ...options.drainTimeoutMs === undefined ? {} : { drainTimeoutMs: options.drainTimeoutMs },
   })
 }
 

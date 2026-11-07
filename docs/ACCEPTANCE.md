@@ -1,7 +1,7 @@
 # 验收记录（ACCEPTANCE）
 
-版本：v0.2.0
-状态：**通过（`node scripts/quality.mjs` 18/18 PASS；1h soak 与 live E2E 作为验收执行项单独记录）**
+版本：v0.3.0
+状态：**通过（`node scripts/quality.mjs` 19/19 PASS；严格 perf/soak 通过；1h soak 与 live E2E 作为验收执行项单独记录）**
 日期：2026-11-07
 验收人：Lead
 环境：Windows 11 x64；Node 24.20.0；pnpm 11.28.5；Rust 1.98.0；DSH 0.2.2-rc.1；N-API 10
@@ -14,7 +14,7 @@
 |---|---|
 | 仓库 | anysearch-loop |
 | 分支/工作树 | `dsh-4654ec3d-c212`（`.agents/worktrees/dsh-4654ec3d-c212`） |
-| 版本 | 0.2.0 |
+| 版本 | 0.3.0 |
 | 上游基线 | `@anysearch/anysearch-dsh@0.1.8`（MIT，commit d20ab97） |
 | DSH | 0.2.2-rc.1（锁定） |
 | Node | 22.19+ / 24.x（矩阵） |
@@ -23,15 +23,16 @@
 
 ## 2. 验收方法
 
-1. 执行 `node scripts/quality.mjs`（18 步聚合门禁）与显式 perf/soak 命令。
+1. 执行 `node scripts/quality.mjs`（19 步聚合门禁）与显式 perf/soak 命令。
 2. 检查证据：命令、环境、退出码、覆盖率、性能原始数据、soak 日志。
 3. 人工抽查：README/工具渲染/任意输出的配额表述；日志与状态文件扫描。
 4. 对照 `docs/PLAN.md` 阶段退出条件与 `docs/QUALITY-REPORT.md` 结论。
 
 ## 2.1 Phase 1（ARCH-001）复核（2026-11-07；**最终门禁 19:39–19:41 已复跑**）
 
-> v0.2.0 架构收敛与设置页验收的**最终证据**；最终门禁由 Lead 于 2026-11-07 19:39–19:41 实跑（src 已冻结）。
-> 相关证据：`test-output/team-reviews/quality/{test-plan.md,report.md,logs/}`、`test-output/team-reviews/host/report.md`、`settings/report.md`、`core/report.md`。
+> v0.2.0 架构收敛与设置页验收的**最终证据**；Phase 1 最终门禁由 Lead 于 2026-11-07 19:39–19:41 实跑（src 已冻结）。
+> Phase 2（v0.3.0）最终门禁由 arch-quality 在 Lead 重建的 native（4,589,568 B）上跑 perf/soak/test/coverage/package，
+> 构建与 Rust 测试数由 Lead 提供；证据：`test-output/team-reviews/quality/{test-plan.md,report.md,phase2-P2-QUAL-01.md,logs/}`、`test-output/team-reviews/host/report.md`、`settings/report.md`、`core/report.md`。
 
 | ID | 验收项 | 通过标准 | 结果 |
 |---|---|---|---|
@@ -43,8 +44,9 @@
 | A1-06 | 密钥安全 | 只写不回显；pool/telemetry/日志不含明文；key-before-save 400 | PASS |
 | A1-07 | 架构收敛 | `src/index.ts` 32 行且只 re-export；请求路径零同步 FS；client.js ≤64KB 且受 package check 校验；端点规则单一事实源 | PASS（architecture guard 28/28；`package:check`/`test:dsh` exit 0） |
 | A1-08 | 质量门禁 | typecheck/lint/test/coverage/package:check/test:dsh 全绿；覆盖率不降 | **PASS（最终门禁 19:39–19:41）**：`node scripts/quality.mjs` **18/18 PASS**（19:46–19:47，日志 `test-output/quality/2026-11-07T11-46-11-782Z/`）；typecheck/lint exit 0（lint 0 warnings/0 errors，85 files）；`pnpm test` **474 passed/8 skipped**（33+2 files）；`test:native` 49、`test:contract` 24、`test:dsh` 22/0、`test:e2e` 12+1 skip；coverage **93.7/84.41/91.19/90.9**（≥ 阈值）；`package:check` exit 0（32 sources / 64 artifacts / client.js 57,374 B）；`pnpm build` 成功；scan-secrets 0 findings（164 files）；Rust fmt/check/clippy/doc/deny/audit exit 0、`cargo test` 176 passed |
-| A1-09 | 性能/soak 不回退 | 文档阈值与测试断言一致 | **部分**：实测 perf 19:32 quota p95 0.081ms、search/bare-HTTP 0.04、100k heap growth 3,219KiB；soak 19:40（15s）18,754 ops/0 failures/p95 0.47ms/88 B/op。现有断言仍含 5×/4×/5% 容差，已由守卫锁定，Phase 2 收紧 |
+| A1-09 | 性能/soak 不回退 | 文档阈值与测试断言一致 | **PASS（Phase 2 严格化，final native）**：perf `NODE_OPTIONS=--expose-gc` → quota p95 **0.093ms**（<1ms）、search ratio **0.065**（<1.10）、100k heap **24KiB**（<10MB）、RSS 19,960KiB 观察值；soak 15s → **18,759 ops / 0 failures / p95 0.60ms / RSS 992KiB**（短跑 10MB 绝对预算；≥100k 才断言 ≤105 B/op）。×5/×4 与 transient `internal` 重试容忍已移除，soak failureRate 由 5% 收紧为 0；ARCH-G-06 守卫锁定。1h soak 由 quality.yml 定时/手动执行 |
 | A1-10 | 模块/D6 证据 | host/settings/core 模块评审与修复证据归档 | PASS：`test-output/team-reviews/{host,settings,core}/report.md` |
+| A1-11 | Phase 2（v0.3.0）最终门禁 | 严格阈值、负例、CI、覆盖率与构建全部通过 | **PASS（2026-11-07 23:35 final）**：`node scripts/quality.mjs` **19/19 PASS**（新增 oxlint 步骤）；`pnpm test` **579 passed/8 skipped**；`test:contract` **24**；`test:native` **50**（含 HMR 20 轮）；`test:dsh` **22/0/0**；`test:e2e` **12+1 skip**；coverage **93.73/85.37/90.75/91.2**；`package:check` **ok（client.js 62,876 B / 64,000，margin 1,124 B）**；scan-secrets **0（174 files）**；`cargo test` **191 passed**；`pnpm build` 成功（native 4,589,568 B / v0.3.0，FFI 探针 7/7）；严格 perf/soak 见 A1-09；CI/quality.yml 已接入 strict perf（expose-gc）与 1h soak 定时+手动；ARCH-6 负例 23 例；ARCH-G-06 严格守卫。证据：`test-output/team-reviews/quality/phase2-P2-QUAL-01.md`、`test-output/quality/2026-11-07T15-38-43-466Z/` |
 
 ## 3. 功能验收
 
@@ -78,6 +80,8 @@
 
 ### 4.2 质量门禁
 
+> 下表为 v0.1.0 历史记录；Phase 2（v0.3.0）最终门禁见 §2.1 A1-11 与 QUALITY-REPORT §0.1。
+
 | ID | 项目 | 门槛 | 结果 | 结论 |
 |---|---|---|---|---|
 | Q-01 | Rust fmt/check/clippy/doc | 全绿（`-D warnings`） | PASS | PASS |
@@ -103,8 +107,8 @@
 
 | 对象 | lines | branches | 证据位置 |
 |---|---|---|---|
-| Rust core | **93.64%** | 未报告（Windows MSVC；Linux CI 测量） | `cargo llvm-cov -p anysearch-core --locked --summary-only` |
-| TypeScript src | **91.01%** | **81.95%** | `pnpm coverage`（v8；thresholds lines 85/branches 80/functions 85/statements 85） |
+| Rust core | **93.64%** | 未报告（Windows MSVC；Linux CI 测量） | `cargo llvm-cov -p anysearch-core --locked --summary-only`（Phase 1 基线） |
+| TypeScript src（Phase 2 final） | **93.73%** | **85.37%** | `pnpm coverage`（v8；thresholds lines 85/branches 80/functions 85/statements 85；functions 90.75 / statements 91.2） |
 
 ## 6. 验收执行项（长跑/外部依赖）
 
@@ -112,7 +116,9 @@
 |---|---|---|
 | 1h soak | `ANYSEARCH_SOAK=1 ANYSEARCH_SOAK_SECONDS=3600 pnpm test:soak`；mock recording=off；RSS 以 B/op 对照 10MiB/100k | **PASS**：4,500,009 ops / 0 failures / p95 0.61ms / RSS +95,000KiB（22 B/op；预算 105 B/op）。原始测试使用固定 10MiB 绝对门，已修正为按 ops 缩放后通过。 |
 | live E2E | `ANYSEARCH_E2E=1` 真实模型 turn + 匿名/专用密钥；默认关闭 | 默认跳过（未消耗真实配额） |
-| 跨平台 CI | GitHub Actions win/linux/macOS 构建 + 测试 | 工作流已配置；本机仅 win32-x64 |
+| 跨平台 CI | GitHub Actions win/linux/macOS 构建 + 测试 | 工作流已配置（Phase 2 增加 native/contract/dsh/e2e/scan/package）；本机仅 win32-x64 |
+
+> Phase 2（v0.3.0）：15s 严格 soak 已通过（18,759 ops / 0 failures / p95 0.60ms）；1h soak 由 quality.yml 定时/手动执行，本次未运行，如实记录。
 
 ## 7. 偏差、豁免与已知限制
 
@@ -129,11 +135,13 @@
 
 - [x] 功能验收全部通过
 - [x] 非功能验收全部通过（P-05 1h soak 见第 6 节执行记录）
-- [x] 质量门禁全绿（18/18）
+- [x] Phase 2 质量门禁全绿（`quality.mjs` **19/19**；严格 perf/soak 通过）
 - [x] 安全项全部通过
 - [x] 文档与配额表述审查通过
 - [x] 无 P0/P1 阻断缺陷
 
-**最终结论：通过验收。** 自动化门禁 18/18 PASS；Rust 160/160、TS 220/228（8 个有意跳过）、原生 49/49、契约 24/24、故障注入 11/11、DSH 20/20、E2E 12+1、perf 3/3（含 100k 全量）、15s soak 与 1h soak（4,500,009 ops / 0 failures / 22 B/op）通过；live E2E 按设计默认关闭。
+**Phase 2（v0.3.0）最终结论：通过。** 自动聚合门禁 **19/19 PASS**；TS **579 passed / 8 skipped**、Rust **191 passed**、native **50**、contract **24**、DSH **22/0/0**、E2E **12+1 skip**；coverage **lines 93.73% / branches 85.37% / functions 90.75% / statements 91.2%**；严格 perf quota p95 **0.093ms**、search ratio **0.065**、100k heap **24KiB**；15s soak **18,759 ops / 0 failures / p95 0.60ms**；native v0.3.0 FFI 探针 **7/7**（`no_eligible_endpoint`/`stateMode`/warnings）。真实浏览器目视验收与 1h soak/live E2E 为合并后人工执行项。
+
+**历史 v0.1.0 结论：** 自动化门禁 18/18 PASS；Rust 160/160、TS 220/228（8 个有意跳过）、原生 49/49、契约 24/24、故障注入 11/11、DSH 20/20、E2E 12+1、perf 3/3（含 100k 全量）、15s soak 与 1h soak（4,500,009 ops / 0 failures / 22 B/op）通过；live E2E 按设计默认关闭。
 
 签署：Lead（2026-11-07）

@@ -20,6 +20,7 @@ import {
   engineEndpointCount,
   hasRenderableContent,
   hasSourceURL,
+  sourceHost,
   toolEngineContext,
 } from './shared.js'
 
@@ -143,9 +144,12 @@ export function formatAdvancedSearchOutput(
     const urlLessResults = result.results.filter((item) => !hasSourceURL(item))
     if (sources.length > 0) lines.push('Sources:')
     for (const item of sources) {
-      lines.push(
-        `- [${item.title.length > 0 ? item.title : new URL(item.url).hostname}](${item.url})${item.snippet === undefined || item.snippet.length === 0 ? '' : ` — ${item.snippet}`}`,
-      )
+      const host = sourceHost(item.url)
+      const label = item.title.length > 0 ? item.title : (host ?? 'Untitled source')
+      const snippet = item.snippet === undefined || item.snippet.length === 0 ? '' : ` — ${item.snippet}`
+      // Never throw on an upstream-supplied malformed URL: render it without a
+      // markdown link so one bad row cannot fail the whole response.
+      lines.push(host === undefined ? `- ${label}${snippet}` : `- [${label}](${item.url})${snippet}`)
     }
     if (urlLessResults.length > 0) {
       lines.push('Structured results without source URLs (useful provider data, but not citeable web sources):')

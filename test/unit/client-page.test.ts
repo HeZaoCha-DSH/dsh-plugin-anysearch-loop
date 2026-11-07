@@ -282,6 +282,8 @@ interface FakePoolState {
   strategy: PoolStrategy
   endpoints: PoolEndpoint[]
   configured: Set<string>
+  /** A document exists but only overrides the strategy. */
+  strategyOnly: boolean
 }
 
 interface FetchCall {
@@ -324,15 +326,23 @@ function poolView(state: FakePoolState): PoolView {
     })),
     limits: POOL_LIMITS,
     warnings: [],
+    strategyOnly: state.strategyOnly,
   }
 }
 
-function installFakeServer(): FakeServer {
+interface FakeServerOptions {
+  revision?: number
+  endpoints?: PoolEndpoint[]
+  strategyOnly?: boolean
+}
+
+function installFakeServer(options: FakeServerOptions = {}): FakeServer {
   const state: FakePoolState = {
-    revision: 0,
+    revision: options.revision ?? 0,
     strategy: 'round-robin',
-    endpoints: [],
+    endpoints: options.endpoints ?? [],
     configured: new Set<string>(),
+    strategyOnly: options.strategyOnly ?? false,
   }
   const calls: FetchCall[] = []
 
@@ -344,6 +354,9 @@ function installFakeServer(): FakeServer {
     state.endpoints = Array.isArray(document.endpoints)
       ? document.endpoints.map((endpoint) => ({ ...endpoint }))
       : []
+    // An empty document is the strategy-only override; ordering matters: this
+    // mirrors the host's PoolService.resolve().
+    state.strategyOnly = state.endpoints.length === 0
     return respond(200, poolView(state))
   }
 
@@ -372,6 +385,19 @@ function installFakeServer(): FakeServer {
       const payload = body as { ref?: string }
       state.configured.delete(payload.ref ?? '')
       return respond(200, poolView(state))
+    }
+    if (input === '/api/anysearch-loop/probe' && method === 'POST') {
+      const payload = body as { endpointId?: string }
+      const endpoint = state.endpoints.find((candidate) => candidate.id === payload.endpointId)
+      if (endpoint === undefined) {
+        return respond(400, { error: 'invalid', fields: [{ path: 'endpointId', message: 'is not configured in the pool document' }] })
+      }
+      return respond(200, {
+        ok: true,
+        snapshot: {
+          probe: [{ endpointId: endpoint.id, recovered: true, consumedQuota: true, message: 'recovered' }],
+        },
+      })
     }
     return respond(404, {})
   }
@@ -521,5 +547,85 @@ describe('settings page', () => {
 
     expect(server.calls.filter((call) => call.method === 'POST')).toEqual([])
     expect(textOf(driver.tree())).toContain('配置未通过校验')
+  })
+
+  it('shows the winning revision when a save conflicts and reloads on demand', async () => {
+    const server = installFakeServer()
+    vi.stubGlobal('fetch', server.fetch)
+    const driver = createPageDriver()
+    await driver.settle()
+
+    // Make the editor dirty (strategy switch), then simulate another window that
+    // advanced the revision while this page still held its mount-time revision.
+    click(buttonByLabel(driver.tree(), '延迟低的优先'))
+    await driver.settle()
+    server.state.revision = 5
+    click(buttonByLabel(driver.tree(), '保存变更'))
+    await driver.settle()
+
+    const conflicted = driver.tree()
+    expect(textOf(conflicted)).toContain('当前 revision 5')
+    // The banner offers the reload action instead of leaving the user stuck.
+    expect(buttonByLabel(conflicted, '重新载入')).toBeDefined()
+
+    click(buttonByLabel(conflicted, '重新载入'))
+    await driver.settle()
+    expect(textOf(driver.tree())).not.toContain('当前 revision 5')
+    // Reload picked up the winning revision from the server.
+    const getPool = server.calls.filter((call) => call.method === 'GET' && call.url === '/api/anysearch-loop/pool')
+    expect(getPool.length).toBeGreaterThanOrEqual(2)
+  })
+
+  it('tells the user a strategy-only document keeps the composition endpoints', async () => {
+    const server = installFakeServer({ strategyOnly: true, revision: 2 })
+    vi.stubGlobal('fetch', server.fetch)
+    const driver = createPageDriver()
+    await driver.settle()
+
+    const tree = driver.tree()
+    // Not the "no keys yet — add your first key" empty state: the composition is
+    // serving, and this page's save only switches strategy.
+    expect(textOf(tree)).toContain('当前池文档没有端点')
+    expect(textOf(tree)).toContain('这里的保存只切换轮询策略')
+    expect(textOf(tree)).not.toContain('还没有任何密钥')
+  })
+
+  it('probes a persisted endpoint, states the cost and refreshes both views', async () => {
+    const server = installFakeServer({
+      revision: 3,
+      endpoints: [{ id: 'k1', apiKeyEnv: 'ANYSEARCH_KEY_1' }],
+    })
+    vi.stubGlobal('fetch', server.fetch)
+    const driver = createPageDriver()
+    await driver.settle()
+
+    click(buttonByLabel(driver.tree(), '探测恢复'))
+    await driver.settle()
+
+    const probe = server.calls.find((call) => call.method === 'POST' && call.url === '/api/anysearch-loop/probe')
+    expect(probe).toBeDefined()
+    expect(probe?.body).toEqual({ endpointId: 'k1' })
+
+    const tree = driver.tree()
+    expect(textOf(tree)).toContain('探测成功')
+    expect(textOf(tree)).toContain('本次探测消耗了 1 次调用')
+    // The page states the cost next to the button before the click.
+    expect(textOf(tree)).toContain('成功且结果非空会消耗 1 次额度')
+    // A probe changes counters: the page refreshes the pool and telemetry.
+    expect(server.calls.filter((call) => call.method === 'GET' && call.url === '/api/anysearch-loop/pool').length).toBeGreaterThanOrEqual(2)
+  })
+
+  it('does not probe a row that only exists in the editor', async () => {
+    const server = installFakeServer()
+    vi.stubGlobal('fetch', server.fetch)
+    const driver = createPageDriver()
+    await driver.settle()
+
+    click(buttonByLabel(driver.tree(), '新增密钥'))
+    await driver.settle()
+
+    const probeButton = buttonByLabel(driver.tree(), '探测恢复')
+    expect(probeButton.props.disabled).toBe(true)
+    expect(server.calls.some((call) => call.url === '/api/anysearch-loop/probe')).toBe(false)
   })
 })

@@ -59,9 +59,10 @@ impl RetryPolicy {
     /// Classify one failure.
     pub fn decide(&self, code: ErrorCode, retry_after: Option<Duration>) -> FailureAction {
         match code {
-            ErrorCode::Aborted | ErrorCode::InvalidRequest | ErrorCode::Internal => {
-                FailureAction::Fail
-            }
+            ErrorCode::Aborted
+            | ErrorCode::InvalidRequest
+            | ErrorCode::NoEligibleEndpoint
+            | ErrorCode::Internal => FailureAction::Fail,
             ErrorCode::AuthFailed | ErrorCode::QuotaExhausted => FailureAction::Rotate,
             ErrorCode::RateLimited => match retry_after {
                 Some(delay) if self.respect_retry_after && !delay.is_zero() => {
@@ -171,6 +172,10 @@ mod tests {
         );
         assert_eq!(
             policy.decide(ErrorCode::Internal, None),
+            FailureAction::Fail
+        );
+        assert_eq!(
+            policy.decide(ErrorCode::NoEligibleEndpoint, None),
             FailureAction::Fail
         );
         assert_eq!(

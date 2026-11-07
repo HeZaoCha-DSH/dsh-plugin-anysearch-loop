@@ -12,6 +12,7 @@ import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import { POOL_DOCUMENT_VERSION } from '../../src/pool-schema.js'
+import { PoolLockTimeoutError, withPoolLock } from '../../src/pool-lock.js'
 import {
   MAX_POOL_DOCUMENT_BYTES,
   PoolRevisionConflictError,
@@ -327,5 +328,83 @@ describe('PoolStore', () => {
     expect(defaultPoolFile('/home/user/.dsh')).toBe(
       join('/home/user/.dsh', 'storages', 'anysearch-loop', 'pool.json'),
     )
+  })
+
+  it('reports whether a document exists and what the last read saw', () => {
+    const store = tempStore()
+    expect(store.hasDocument()).toBe(false)
+    expect(store.lastReadStatus()).toBe('missing')
+
+    store.write({ ...DOC, strategy: 'least-used' })
+    expect(store.hasDocument()).toBe(true)
+    expect(store.lastReadStatus()).toBe('ok')
+
+    writeFileSync(store.file, '{broken', 'utf8')
+    expect(store.hasDocument()).toBe(true)
+    expect(store.read().endpoints).toEqual([])
+    expect(store.lastReadStatus()).toBe('corrupt')
+  })
+
+  it('treats a strategy-only document (zero endpoints) as an existing document', async () => {
+    const store = tempStore()
+    await store.writeAsync({ ...DOC, strategy: 'latency', endpoints: [] }, 0)
+    expect(store.hasDocument()).toBe(true)
+    expect((await store.inspectAsync()).status).toBe('ok')
+    expect(store.read().endpoints).toEqual([])
+  })
+
+  it('fails with PoolLockTimeoutError when another process holds the lock', async () => {
+    const store = tempStore()
+    const file = store.file
+    let release: (() => void) | undefined
+    const holder = withPoolLock(file, () => new Promise<void>((resolve) => {
+      release = resolve
+    }))
+    await new Promise<void>((resolve) => {
+      setTimeout(resolve, 20)
+    })
+    try {
+      const locked = new PoolStore(file, { lock: { timeoutMs: 80 } })
+      await expect(locked.writeAsync(DOC, 0)).rejects.toBeInstanceOf(PoolLockTimeoutError)
+      expect(existsSync(file)).toBe(false)
+    } finally {
+      release?.()
+      await holder
+    }
+  })
+
+  it('keeps exactly one winner when two stores save the same revision in ten rounds', async () => {
+    const first = tempStore()
+    const second = new PoolStore(first.file, { lock: { timeoutMs: 1_000 } })
+    for (let round = 0; round < 10; round += 1) {
+      const current = (await first.inspectAsync()).document?.revision ?? 0
+      const outcomes = await Promise.allSettled([
+        first.writeAsync({ ...DOC, strategy: 'latency', endpoints: [{ id: 'a' + String(round), apiKeyEnv: 'A' }] }, current),
+        second.writeAsync({ ...DOC, strategy: 'least-used', endpoints: [{ id: 'b' + String(round), apiKeyEnv: 'B' }] }, current),
+      ])
+      const fulfilled = outcomes.filter((outcome) => outcome.status === 'fulfilled')
+      const rejected = outcomes.filter((outcome) => outcome.status === 'rejected')
+      expect(fulfilled).toHaveLength(1)
+      expect(rejected).toHaveLength(1)
+      expect((rejected[0] as PromiseRejectedResult).reason).toBeInstanceOf(PoolRevisionConflictError)
+      const disk = JSON.parse(readFileSync(first.file, 'utf8')) as { revision: number; endpoints: Array<{ id: string }> }
+      expect(disk.revision).toBe(current + 1)
+      expect(disk.endpoints).toHaveLength(1)
+      expect(existsSync(`${first.file}.lock`)).toBe(false)
+    }
+  })
+
+  it('serializes two stores writing without an expected revision', async () => {
+    const first = tempStore()
+    const second = new PoolStore(first.file, { lock: { timeoutMs: 1_000 } })
+    const [a, b] = await Promise.all([
+      first.writeAsync({ ...DOC, endpoints: [{ id: 'a', apiKeyEnv: 'A' }] }),
+      second.writeAsync({ ...DOC, endpoints: [{ id: 'b', apiKeyEnv: 'B' }] }),
+    ])
+    expect([a.revision, b.revision].sort((left, right) => left - right)).toEqual([1, 2])
+    const disk = JSON.parse(readFileSync(first.file, 'utf8')) as { revision: number; endpoints: Array<{ id: string }> }
+    expect(disk.revision).toBe(2)
+    expect(disk.endpoints).toHaveLength(1)
+    expect(existsSync(`${first.file}.lock`)).toBe(false)
   })
 })

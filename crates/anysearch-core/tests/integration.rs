@@ -418,6 +418,41 @@ async fn cancellation_stops_an_in_flight_request() {
     assert_eq!(snapshot["accounts"][0]["used"], 0);
 }
 
+/// An abort that arrives before the operation registered must not reach the
+/// network or charge quota (the adapter registers its abort listener first).
+#[tokio::test]
+async fn cancel_before_registration_prevents_the_request() {
+    let server = MockServer::start().await;
+    Mock::given(method("POST"))
+        .and(path("/v1/search"))
+        .respond_with(
+            ResponseTemplate::new(200)
+                .set_body_raw(search_envelope(single_result()), "application/json"),
+        )
+        .mount(&server)
+        .await;
+    let engine = engine_for(&server.uri(), None);
+    engine.cancel("req-early");
+    let error = engine
+        .search(&json!({"query": "q"}).to_string(), "{}", "req-early")
+        .await
+        .expect_err("pre-cancelled request must abort");
+    assert_eq!(error.code, ErrorCode::Aborted);
+    let requests = server.received_requests().await.expect("requests");
+    assert!(
+        requests.is_empty(),
+        "an abort before registration must not reach the network"
+    );
+    let snapshot: Value = serde_json::from_str(
+        &engine
+            .quota_snapshot("{}", "{}", "req-snap")
+            .await
+            .expect("snapshot"),
+    )
+    .expect("json");
+    assert_eq!(snapshot["accounts"][0]["used"], 0);
+}
+
 #[tokio::test]
 async fn quota_state_survives_a_restart() {
     let server = MockServer::start().await;

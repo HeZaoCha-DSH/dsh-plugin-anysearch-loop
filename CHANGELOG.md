@@ -2,7 +2,37 @@
 
 本文件记录 anysearch-loop 的所有重要变更，格式参考 [Keep a Changelog](https://keepachangelog.com/zh-CN/1.1.0/)，版本号遵循 [Semantic Versioning](https://semver.org/lang/zh-CN/)。
 
-> **配额诚实性提示**：本插件的每日剩余是本地估算，只有 HTTP 402 是权威耗尽，§X-Ratelimit-*§ 是权威 QPS。变更日志中的“配额”能力均按此语义描述，不宣称权威每日用量。
+> **配额诚实性提示**：本插件的每日剩余是本地估算，只有 HTTP 402 是权威耗尽；`X-Ratelimit-*` 仅在采样时刻权威，报告的 QPS 余量由最后一次样本派生、不是权威实时值。变更日志中的“配额”能力均按此语义描述，不宣称权威每日用量。
+
+## [0.3.0] - 2026-11-07
+
+Phase 2 可靠性与可运维性加固：关闭 core 并发/持久化残余、补齐可观测性与设置页运维动作、严格化质量门禁。基线为 0.2.0（`7566de6`）。
+
+### Added
+
+- **`no_eligible_endpoint` 错误码**：全端点禁用/不可用时不再返回 `internal`；TS/WebError 映射与 `error-taxonomy`/`napi-api` 同步。
+- **`QuotaSnapshot.stateMode`**：可选 `'file' | 'memory'`；memory-only 时渲染 `Storage: memory (degraded)` 并说明 used 可能少计、剩余可能被高估。
+- **`NativeCore.warnings()/coreVersion()` + NativeEngine 诊断面**：适配器有界清洗（≤32 条/≤200 字符/去控制符/去重），composition 在 build/flush/quotaSnapshot 三点写 `ctx.logger`。
+- **设置页“探测并恢复”**：`POST /api/anysearch-loop/probe`（准入 fence、endpointId 校验、成本提示）；页面按已保存端点显示按钮。
+- **`pool.json.lock` 跨进程锁**：`withPoolLock` 原子创建、2s 超时→409、30s stale 回收；CLI 与 PoolStore 共用。
+- **日志 helper**：字段白名单、控制字符/URL/敏感值清洗、endpoint+code 60s 有界节流；provider/fetch-provider 去重复用。
+- **配置/契约**：`pool.json` strategy-only 语义（空 endpoints 只覆盖策略）、`PoolView.strategyOnly`、`PoolStore.hasDocument()/lastReadStatus()`。
+- **CI/门禁**：check-package `--root`/负例/新鲜度、严格 perf/soak、CI 增加 native/contract/dsh/e2e/scan/package、quality.yml 增加 llvm-cov/perf/soak 定时与手动。
+
+### Fixed
+
+- **F-06/CORE-P2-05**：`begin_request` 在 registry 锁内原子检查/注册；cancel-before-begin 短 TTL pre-cancel；drain 每轮重 cancel；`acquire_lease` 用 token select；取消不计费/不写状态。
+- **F-07/F-03**：state 写单飞（旧快照不可能覆盖新快照）、Unix 0600 + 文件/目录 fsync、有界读去 TOCTOU。
+- **QPS 乱序样本**：`last_sample_at` 单调守卫，旧样本不覆盖新样本。
+- **计费语义**：上游非空 results 即计费（URL 全过滤仍计费），避免估算偏低。
+- **D6 残余**：`drainTimeoutMs=min(5000, operationBudgetMs)`、resolveTarget 3 次上限、degraded 结构化日志、生产 HMR 20 轮正式测试。
+- **quota/batch 渲染**：quota timeout 60s、mixed 首行、QPS derived 措辞、batch 失败可选 `code`、非法 URL 不抛错。
+
+### 残余/Backlog
+
+- 跨进程锁为咨询锁；非参与者仍 last-writer-wins（契约已写明，严格锁留 Phase 3）。
+- Rust `acquire_lease` 极端饱和取消点、`begin_request` shutdown 后返回 internal、乱序样本外的 P3 清理、native-engine 拆分等列入 Phase 3 backlog。
+- 真实浏览器最终目视验收仍需合并/安装后人工确认；live E2E 默认关闭。
 
 ## [0.2.0] - 2026-11-07
 

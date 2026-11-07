@@ -91,7 +91,18 @@ describe('client.js bundle', () => {
     const source = bundle()
     const calls = source.match(/fetch\('([^']+)'/g) ?? []
     expect(calls.length).toBeGreaterThan(0)
-    for (const call of calls) expect(call).toMatch(/^fetch\('\/api\/anysearch-loop\/(pool|telemetry|key|key\/remove)'/u)
+    for (const call of calls) {
+      expect(call).toMatch(/^fetch\('\/api\/anysearch-loop\/(pool|telemetry|key|key\/remove|probe)'/u)
+    }
+    expect(source).toContain("fetch('/api/anysearch-loop/probe'")
+  })
+
+  it('carries the strategy-only hint and the probe cost notice', () => {
+    const source = bundle()
+    // The page must explain a strategy-only document instead of showing an
+    // empty pool, and must state that a successful non-empty probe costs a call.
+    expect(source).toContain('当前使用组合配置中的端点')
+    expect(source).toContain('探测是真实搜索调用')
   })
 
   it('parses as a script and never injects markup', () => {

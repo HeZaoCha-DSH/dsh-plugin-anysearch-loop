@@ -11,7 +11,8 @@
  */
 
 import type { IncomingMessage, ServerResponse } from 'node:http'
-import { CREDENTIAL_REFERENCE_PATTERN } from './endpoint-rules.js'
+import { CREDENTIAL_REFERENCE_PATTERN, validateEndpointId } from './endpoint-rules.js'
+import { AnySearchError, type QuotaSnapshot } from './engine.js'
 import {
   validatePoolDocument,
   POOL_LIMITS,
@@ -25,6 +26,9 @@ import type { TelemetryStore } from './telemetry.js'
 
 /** Upper bound for one request body; the document is at most a few kilobytes. */
 const MAX_BODY_BYTES = 64 * 1024
+
+/** Longest probe error message echoed to the page (no control characters). */
+const MAX_PROBE_ERROR_CHARS = 200
 
 /** Structural view of the composition's `connection` service (admission). */
 export interface ConnectionLike {
@@ -59,7 +63,24 @@ export interface PoolApiDeps {
   writeSecret?: (reference: string, value: string) => Promise<void>
   /** Remove a stored secret. The endpoint then falls back to anonymous access. */
   removeSecret?: (reference: string) => Promise<void>
+  /**
+   * Run one recovery probe through the live engine.
+   *
+   * A probe is a **real search request**: a successful probe with non-empty
+   * results consumes one chargeable call (the page says so). Omitted on
+   * deployments without a live engine; the route then answers 501.
+   *
+   * @param endpointId - probe only this endpoint; omitted means "let the pool pick".
+   * @returns the authoritative quota snapshot (never key material).
+   */
+  probe?: (endpointId?: string) => Promise<QuotaSnapshot>
   warn?: (message: string) => void
+}
+
+/** Bound and de-control an error message before echoing it to the page. */
+function boundedProbeMessage(message: string): string {
+  const singleLine = message.replace(/[\r\n\t]+/gu, ' ').replace(/[^\x20-\x7e]/gu, '?')
+  return singleLine.length > MAX_PROBE_ERROR_CHARS ? singleLine.slice(0, MAX_PROBE_ERROR_CHARS) : singleLine
 }
 
 function headerValue(request: IncomingMessage, name: string): string | undefined {
@@ -159,6 +180,7 @@ export function createPoolHandler(deps: PoolApiDeps) {
       refs: await deps.describeReferences(names),
       limits: POOL_LIMITS,
       warnings: deps.service.warnings(),
+      strategyOnly: deps.service.strategyOnly(),
     }
   }
 
@@ -288,6 +310,73 @@ export function createPoolHandler(deps: PoolApiDeps) {
       }
       const only = url.searchParams.get('endpoint') ?? undefined
       send(response, 200, telemetry.snapshot(only))
+      return
+    }
+
+    if (method === 'POST' && route === '/probe') {
+      const probe = deps.probe
+      if (probe === undefined) {
+        send(response, 501, { error: 'unsupported', message: 'this deployment cannot run recovery probes' })
+        return
+      }
+      let raw: string
+      try {
+        raw = await readBody(request)
+      } catch (error) {
+        send(response, 413, { error: 'too-large', message: error instanceof Error ? error.message : 'body too large' })
+        return
+      }
+      // The body is optional: `{}` (or an empty body) means "let the pool pick".
+      let parsed: unknown = {}
+      if (raw.trim().length > 0) {
+        try {
+          parsed = JSON.parse(raw)
+        } catch {
+          send(response, 400, { error: 'invalid', fields: [{ path: '', message: 'body must be JSON' }] })
+          return
+        }
+      }
+      if (typeof parsed !== 'object' || parsed === null || Array.isArray(parsed)) {
+        send(response, 400, { error: 'invalid', fields: [{ path: '', message: 'body must be an object' }] })
+        return
+      }
+      const body = parsed as Record<string, unknown>
+      let endpointId: string | undefined
+      if (body.endpointId !== undefined && body.endpointId !== null) {
+        const id = validateEndpointId(body.endpointId)
+        if (!id.ok) {
+          send(response, 400, { error: 'invalid', fields: [{ path: 'endpointId', message: id.message }] })
+          return
+        }
+        endpointId = id.value
+      }
+      // A CLI may have added the endpoint seconds ago; refresh before deciding it
+      // is unknown (the TTL keeps the settings path cheap).
+      await deps.service.refresh()
+      if (endpointId !== undefined) {
+        const known = deps.service.document().endpoints.some((endpoint) => endpoint.id === endpointId)
+        if (!known) {
+          send(response, 400, {
+            error: 'invalid',
+            fields: [{ path: 'endpointId', message: 'is not configured in the pool document' }],
+          })
+          return
+        }
+      }
+      try {
+        const snapshot = await probe(endpointId)
+        send(response, 200, { ok: true, snapshot })
+      } catch (error) {
+        const code = error instanceof AnySearchError ? error.code : 'internal'
+        deps.warn?.(
+          `recovery probe failed (endpointId=${endpointId ?? 'pool'}, code=${code})`,
+        )
+        if (error instanceof AnySearchError) {
+          send(response, 502, { error: 'probe-failed', code, message: boundedProbeMessage(error.message) })
+        } else {
+          send(response, 500, { error: 'probe-failed', code: 'internal' })
+        }
+      }
       return
     }
 

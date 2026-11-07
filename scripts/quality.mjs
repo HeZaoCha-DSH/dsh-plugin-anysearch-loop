@@ -32,6 +32,7 @@ function run(command, commandArgs, options = {}) {
     cwd: root,
     encoding: 'utf8',
     stdio: ['ignore', 'pipe', 'pipe'],
+    env: options.env ?? process.env,
     shell: isWindows && command.endsWith('.cmd'),
     timeout: options.timeoutMs ?? 900_000,
   })
@@ -57,6 +58,14 @@ const steps = [
   { name: 'cargo-audit', command: 'cargo', args: ['audit'], required: false, optional: true },
   { name: 'pnpm-typecheck', command: pnpm, args: ['typecheck'], required: true },
   { name: 'pnpm-lint', command: pnpm, args: ['lint'], required: true },
+  // The script's exit code ignores warning-level findings; a release gate must
+  // fail on them too.
+  {
+    name: 'oxlint-deny-warnings',
+    command: pnpm,
+    args: ['exec', 'oxlint', '--deny-warnings', 'src', 'test', 'scripts'],
+    required: true,
+  },
   { name: 'pnpm-build', command: pnpm, args: ['build'], required: !skipNative },
   { name: 'pnpm-test', command: pnpm, args: ['test'], required: true },
   { name: 'pnpm-test-native', command: pnpm, args: ['test:native'], required: !skipNative },
@@ -66,6 +75,24 @@ const steps = [
   { name: 'pnpm-coverage', command: pnpm, args: ['coverage'], required: true },
   { name: 'pnpm-package-check', command: pnpm, args: ['package:check', '--', '--require-native'], required: !skipNative },
   { name: 'scan-secrets', command: process.execPath, args: ['scripts/scan-secrets.mjs'], required: true },
+  // Deep suites are opt-in: a full perf run is minutes and a 1 h soak is hours.
+  // Set ANYSEARCH_PERF=1 / ANYSEARCH_SOAK=1 (plus ANYSEARCH_PERF_FULL=1 /
+  // ANYSEARCH_SOAK_SECONDS) to make them required steps of this run.
+  ...(process.env.ANYSEARCH_PERF === '1'
+    ? [
+        {
+          name: 'pnpm-test-perf',
+          command: pnpm,
+          args: ['test:perf'],
+          required: true,
+          // Exact heap sample: forced GC before/after instead of counting garbage.
+          env: { ...process.env, NODE_OPTIONS: process.env.NODE_OPTIONS ?? '--expose-gc' },
+        },
+      ]
+    : []),
+  ...(process.env.ANYSEARCH_SOAK === '1'
+    ? [{ name: 'pnpm-test-soak', command: pnpm, args: ['test:soak'], required: true }]
+    : []),
 ]
 
 const results = []
@@ -75,7 +102,7 @@ for (const step of steps) {
     continue
   }
   process.stdout.write('[' + step.name + '] ')
-  const result = run(step.command, step.args, { name: step.name })
+  const result = run(step.command, step.args, { name: step.name, env: step.env })
   if (result.code === 0) {
     results.push({ name: step.name, status: 'PASS', code: 0 })
     console.log('PASS')
@@ -95,6 +122,9 @@ const summary = 'quality summary ' + stamp + '\n' +
 writeFileSync(join(outDir, 'summary.txt'), summary, 'utf8')
 console.log('\n' + summary)
 console.log('logs: ' + outDir)
+if (process.env.ANYSEARCH_PERF !== '1' || process.env.ANYSEARCH_SOAK !== '1') {
+  console.log('deep suites: perf/soak skipped; set ANYSEARCH_PERF=1 (+ANYSEARCH_PERF_FULL=1) and ANYSEARCH_SOAK=1 (+ANYSEARCH_SOAK_SECONDS) to make them required steps')
+}
 
 if (results.some((item) => item.status === 'FAIL')) {
   process.exitCode = 1

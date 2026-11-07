@@ -929,3 +929,197 @@ async fn shutdown_flushes_charges_completed_before_return() {
     assert_eq!(state["accounts"]["primary"]["used"], 1);
     let _ = std::fs::remove_dir_all(&dir);
 }
+
+// ---------------------------------------------------------------------------
+// Cancellation / registration atomicity (Phase 2: F-06 + CORE-P2-05)
+// ---------------------------------------------------------------------------
+
+/// An abort that lands before the native call registered must not run the
+/// request: no network, no quota charge, no state write, no leftover entry.
+#[tokio::test]
+async fn cancel_before_begin_returns_aborted_without_network_or_charge() {
+    let dir = unique_state_dir("pre-cancel");
+    let state_file = dir.join("quota-state.json");
+    let transport = MockTransport::new(vec![Scripted::Respond {
+        status: 200,
+        headers: Vec::new(),
+        body: search_envelope(single_result()),
+    }]);
+    let engine = make_persistent_engine(&state_file, Arc::clone(&transport));
+
+    // The adapter resolves credentials and registers its abort listener before
+    // the N-API call; an abort in that window arrives here as an unknown id.
+    engine.cancel("req-late");
+    let error = engine
+        .search(&json!({"query": "q"}).to_string(), "{}", "req-late")
+        .await
+        .expect_err("pre-cancelled request must abort");
+    assert_eq!(error.code, ErrorCode::Aborted);
+    assert_eq!(
+        transport.calls(),
+        0,
+        "aborted request must not reach the network"
+    );
+    assert_eq!(
+        engine
+            .quota
+            .lock()
+            .account("primary")
+            .map(|entry| entry.used),
+        Some(0)
+    );
+    assert!(engine.registry.lock().is_empty());
+    assert!(!engine.store.as_ref().expect("store").is_dirty());
+    assert!(
+        !state_file.exists(),
+        "an aborted request must not write state"
+    );
+
+    // The pre-cancel is consumed, not a permanent block for the engine.
+    engine
+        .search(&json!({"query": "q"}).to_string(), "{}", "req-ok")
+        .await
+        .expect("later request runs");
+    assert_eq!(transport.calls(), 1);
+}
+
+/// A cancel while the operation waits for a global permit must abort promptly
+/// (not after the operation budget) and release the endpoint lease.
+#[tokio::test]
+async fn cancel_during_permit_wait_returns_aborted_and_releases_capacity() {
+    let dir = unique_state_dir("permit-cancel");
+    let state_file = dir.join("quota-state.json");
+    let transport = MockTransport::new(Vec::new());
+    let engine = make_persistent_engine(&state_file, Arc::clone(&transport));
+
+    let permits = engine.config.pool.max_concurrent;
+    let held = engine
+        .global
+        .clone()
+        .acquire_many_owned(permits)
+        .await
+        .expect("hold all permits");
+
+    let running = Arc::clone(&engine);
+    let handle = tokio::spawn(async move {
+        running
+            .search(&json!({"query": "q"}).to_string(), "{}", "req-permit")
+            .await
+    });
+    for _ in 0..500 {
+        if engine.registry.lock().contains_key("req-permit") {
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(2)).await;
+    }
+    assert!(
+        engine.registry.lock().contains_key("req-permit"),
+        "operation must be registered before it waits for a permit"
+    );
+    tokio::time::sleep(Duration::from_millis(20)).await;
+
+    let started = std::time::Instant::now();
+    engine.cancel("req-permit");
+    let outcome = tokio::time::timeout(Duration::from_millis(500), handle)
+        .await
+        .expect("cancellation must not wait for the operation budget")
+        .expect("join");
+    assert_eq!(outcome.expect_err("aborted").code, ErrorCode::Aborted);
+    assert!(started.elapsed() < Duration::from_millis(500));
+    assert_eq!(transport.calls(), 0);
+    assert_eq!(
+        engine
+            .quota
+            .lock()
+            .account("primary")
+            .map(|entry| entry.used),
+        Some(0)
+    );
+    assert!(engine.registry.lock().is_empty());
+    assert_eq!(
+        engine
+            .pool
+            .lock()
+            .endpoint("primary")
+            .expect("endpoint")
+            .inflight,
+        0,
+        "the endpoint lease must be released on the abort path"
+    );
+    assert!(!engine.store.as_ref().expect("store").is_dirty());
+    assert!(!state_file.exists());
+    drop(held);
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// shutdown cancels already-registered tokens and atomically rejects
+/// registrations that arrive after the flag is set (CORE-P2-05).
+#[tokio::test]
+async fn shutdown_cancels_registered_tokens_and_rejects_late_registrations() {
+    let engine = make_engine(&one_endpoint_config(), MockTransport::new(Vec::new()));
+    let guard = engine.begin_request("req-held").expect("registered");
+    let shutdown = tokio::spawn({
+        let running = Arc::clone(&engine);
+        async move { running.shutdown().await }
+    });
+    tokio::time::sleep(Duration::from_millis(50)).await;
+    assert!(
+        guard.token().is_cancelled(),
+        "shutdown must cancel registered tokens"
+    );
+    let late = match engine.begin_request("req-late") {
+        Ok(_) => panic!("a registration after the shutdown flag must be rejected"),
+        Err(error) => error,
+    };
+    assert_eq!(late.code, ErrorCode::Internal);
+    drop(guard);
+    shutdown.await.expect("join").expect("shutdown");
+    assert!(engine.registry.lock().is_empty());
+}
+
+/// The drain loop re-cancels every registration it observes on each round, so a
+/// token inserted after the initial shutdown snapshot cannot survive.
+#[tokio::test]
+async fn drain_requests_cancels_registrations_on_every_round() {
+    let engine = make_engine(&one_endpoint_config(), MockTransport::new(Vec::new()));
+    let token = Arc::new(CancellationToken::new());
+    engine
+        .registry
+        .lock()
+        .insert("ghost".to_owned(), Arc::clone(&token));
+    let drain = tokio::spawn({
+        let running = Arc::clone(&engine);
+        async move { running.drain_requests(Duration::from_millis(500)).await }
+    });
+    tokio::time::sleep(Duration::from_millis(40)).await;
+    assert!(
+        token.is_cancelled(),
+        "drain must re-cancel registered tokens"
+    );
+    engine.registry.lock().remove("ghost");
+    assert!(drain.await.expect("join"));
+}
+
+/// The pre-cancel memory is bounded and expired entries cannot abort a later
+/// registration.
+#[tokio::test]
+async fn pre_cancel_entries_are_bounded_and_expire() {
+    let engine = make_engine(&one_endpoint_config(), MockTransport::new(Vec::new()));
+    for index in 0..(MAX_PRE_CANCELLED + 10) {
+        engine.cancel(&format!("ghost-{index}"));
+    }
+    assert!(engine.pre_cancelled.lock().entries.len() <= MAX_PRE_CANCELLED);
+
+    let expired_at = std::time::Instant::now()
+        .checked_sub(PRE_CANCEL_TTL + Duration::from_secs(1))
+        .expect("instant");
+    engine
+        .pre_cancelled
+        .lock()
+        .entries
+        .push(("req-old".to_owned(), expired_at));
+    let guard = engine
+        .begin_request("req-old")
+        .expect("an expired pre-cancel must not abort the registration");
+    drop(guard);
+}

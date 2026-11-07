@@ -25,10 +25,14 @@ jobs:
       - uses: Swatinem/rust-cache@v2
       - name: Format
         run: cargo fmt --all -- --check
+      - name: Check
+        run: cargo check --workspace --all-targets --locked
       - name: Clippy
         run: cargo clippy --workspace --all-targets --locked -- -D warnings
       - name: Test
         run: cargo test --workspace --locked
+      - name: Docs
+        run: cargo doc --workspace --no-deps --locked
 
   node:
     name: node (${{ matrix.os }})
@@ -58,9 +62,19 @@ jobs:
         run: pnpm typecheck
       - name: Lint
         run: pnpm lint
-      - name: Build
+      - name: Build (TS + client + native)
         run: pnpm build
-      - name: Test
+      - name: Unit / integration / fault suites
         run: pnpm test
-      - name: Package check
-        run: pnpm package:check
+      - name: Contract suites (incl. 20x HMR teardown)
+        run: pnpm test:contract
+      - name: Native integration suites
+        run: pnpm test:native
+      - name: DSH package contract
+        run: pnpm test:dsh
+      - name: Isolated-profile E2E
+        run: pnpm test:e2e
+      - name: Package check (client half required)
+        run: pnpm package:check -- --require-native
+      - name: Secret scan
+        run: node scripts/scan-secrets.mjs

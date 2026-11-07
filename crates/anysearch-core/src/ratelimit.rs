@@ -120,6 +120,11 @@ pub struct TokenBucket {
     last_refill: OffsetDateTime,
     /// Last response-header sample; the only QPS observation upstream provides.
     last_sample: Option<RateLimitSample>,
+    /// Local instant the last accepted sample was applied.
+    ///
+    /// Used together with [`RateLimitSample::reset_at`] to reject stale samples
+    /// that overtake a newer one when responses arrive out of order.
+    last_sample_at: Option<OffsetDateTime>,
     /// Calls issued after `last_sample`, used to derive the displayed remaining.
     sent_since_sample: u64,
 }
@@ -134,6 +139,7 @@ impl TokenBucket {
             refill_per_second: rate,
             last_refill: now,
             last_sample: None,
+            last_sample_at: None,
             sent_since_sample: 0,
         }
     }
@@ -192,10 +198,20 @@ impl TokenBucket {
     }
 
     /// Retain the last response sample and tighten the pacing bucket with it.
+    ///
+    /// Out-of-order responses are ignored when they can be proven older than the
+    /// retained sample: a smaller `X-Ratelimit-Reset` means an earlier window, and
+    /// for the same window a higher `remaining` cannot come from a newer
+    /// observation. A local clock that steps backwards also never replaces the
+    /// retained sample. This keeps the derived value monotonic instead of
+    /// over-reporting capacity from a late, stale response.
     pub fn sync(&mut self, sample: Option<RateLimitSample>, now: OffsetDateTime) {
         let Some(sample) = sample else {
             return;
         };
+        if self.is_stale_sample(&sample, now) {
+            return;
+        }
         self.refill(now);
         self.capacity = f64::from(sample.limit.max(1));
         self.refill_per_second = self.capacity;
@@ -206,12 +222,38 @@ impl TokenBucket {
             .min(self.capacity)
             .min(f64::from(sample.remaining));
         self.last_sample = Some(sample);
+        self.last_sample_at = Some(now);
         // The sample already accounts for the request that produced it (and any
         // earlier request the upstream has processed), so the local counter
         // restarts here. Concurrent in-flight calls can make this derivation
         // briefly optimistic; the next sample corrects it.
         self.sent_since_sample = 0;
         self.last_refill = now;
+    }
+
+    /// Whether `sample` is provably older than the retained one.
+    fn is_stale_sample(&self, sample: &RateLimitSample, now: OffsetDateTime) -> bool {
+        if let Some(last_at) = self.last_sample_at
+            && now < last_at
+        {
+            // Local clock regression: never let a sample that "arrived earlier"
+            // replace the retained observation.
+            return true;
+        }
+        let Some(previous) = self.last_sample else {
+            return false;
+        };
+        match (previous.reset_at, sample.reset_at) {
+            // A smaller reset instant is an earlier window: stale.
+            (Some(previous_reset), Some(reset)) if reset < previous_reset => true,
+            // Same window: remaining only decreases, so a higher value is stale.
+            (Some(previous_reset), Some(reset)) => {
+                reset == previous_reset && sample.remaining > previous.remaining
+            }
+            // Without a comparable reset instant the arrival order is all we
+            // have; accept the newer arrival.
+            _ => false,
+        }
     }
 
     /// QPS window view derived from the last response-header sample.
@@ -513,5 +555,111 @@ mod tests {
         let state = bucket.snapshot(later);
         assert!(state.reset_at > later, "{:?}", state.reset_at);
         assert_eq!(state.remaining, 8);
+    }
+
+    #[test]
+    fn stale_sample_from_an_earlier_window_is_ignored() {
+        let now = datetime!(2026-11-07 00:00:00 UTC);
+        let mut bucket = TokenBucket::new(10, now);
+        bucket.sync(
+            Some(RateLimitSample {
+                limit: 10,
+                remaining: 4,
+                reset_at: Some(now + Duration::seconds(10)),
+            }),
+            now,
+        );
+        // A late response from the previous window (reset five seconds earlier)
+        // must not overwrite the newer observation.
+        bucket.sync(
+            Some(RateLimitSample {
+                limit: 10,
+                remaining: 10,
+                reset_at: Some(now + Duration::seconds(5)),
+            }),
+            now + Duration::seconds(1),
+        );
+        let state = bucket.snapshot(now + Duration::seconds(1));
+        assert_eq!(state.remaining, 4);
+        assert_eq!(state.reset_at, now + Duration::seconds(10));
+    }
+
+    #[test]
+    fn stale_sample_from_the_same_window_with_a_higher_remaining_is_ignored() {
+        let now = datetime!(2026-11-07 00:00:00 UTC);
+        let mut bucket = TokenBucket::new(10, now);
+        let reset = now + Duration::seconds(10);
+        bucket.sync(
+            Some(RateLimitSample {
+                limit: 10,
+                remaining: 4,
+                reset_at: Some(reset),
+            }),
+            now,
+        );
+        // Within one window remaining only decreases: a higher value is an older
+        // observation that arrived late.
+        bucket.sync(
+            Some(RateLimitSample {
+                limit: 10,
+                remaining: 9,
+                reset_at: Some(reset),
+            }),
+            now + Duration::seconds(1),
+        );
+        assert!(bucket.try_acquire(now + Duration::seconds(1)));
+        assert!(bucket.try_acquire(now + Duration::seconds(1)));
+        // The accepted sample (4) minus the two calls issued after it.
+        assert_eq!(bucket.snapshot(now + Duration::seconds(1)).remaining, 2);
+    }
+
+    #[test]
+    fn a_newer_window_replaces_the_retained_sample() {
+        let now = datetime!(2026-11-07 00:00:00 UTC);
+        let mut bucket = TokenBucket::new(10, now);
+        bucket.sync(
+            Some(RateLimitSample {
+                limit: 10,
+                remaining: 1,
+                reset_at: Some(now + Duration::seconds(10)),
+            }),
+            now,
+        );
+        // The next window starts later and reports a full allowance again.
+        bucket.sync(
+            Some(RateLimitSample {
+                limit: 10,
+                remaining: 10,
+                reset_at: Some(now + Duration::seconds(20)),
+            }),
+            now + Duration::seconds(11),
+        );
+        let state = bucket.snapshot(now + Duration::seconds(11));
+        assert_eq!(state.remaining, 10);
+        assert_eq!(state.reset_at, now + Duration::seconds(20));
+    }
+
+    #[test]
+    fn backwards_clock_never_replaces_the_retained_sample() {
+        let now = datetime!(2026-11-07 00:00:00 UTC);
+        let mut bucket = TokenBucket::new(10, now);
+        bucket.sync(
+            Some(RateLimitSample {
+                limit: 10,
+                remaining: 4,
+                reset_at: Some(now + Duration::seconds(10)),
+            }),
+            now,
+        );
+        // A clock that steps backwards must not let an "old" sample win.
+        bucket.sync(
+            Some(RateLimitSample {
+                limit: 10,
+                remaining: 9,
+                reset_at: Some(now + Duration::seconds(11)),
+            }),
+            now - Duration::seconds(5),
+        );
+        assert_eq!(bucket.snapshot(now).remaining, 4);
     }
 }

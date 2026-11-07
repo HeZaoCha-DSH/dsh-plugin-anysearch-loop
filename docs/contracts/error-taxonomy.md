@@ -10,6 +10,7 @@
 | `upstream_error` | 5xx, 502, invalid envelope, `code != 0`, oversized response body, invalid JSON | bounded retry | yes | `WEB_PROVIDER_ERROR` |
 | `network_error` | DNS, connect, TLS, reset | bounded retry | yes | `WEB_PROVIDER_ERROR` |
 | `timeout` | connect/request/total timeout, operation budget exhausted | bounded retry | yes | `WEB_FETCH_TIMEOUT` for fetch; otherwise `WEB_PROVIDER_ERROR` |
+| `no_eligible_endpoint` | local pool state: no enabled/eligible endpoint (for example every configured endpoint is disabled) | no | no | `WEB_PROVIDER_ERROR`; actionable message names the configuration state |
 | `internal` | only genuine programming/state corruption | no | no | `WEB_PROVIDER_ERROR` |
 
 Rules:
@@ -22,5 +23,6 @@ Rules:
 - 5xx/network/timeout retries use exponential backoff with full jitter, bounded by `retryMaxDelayMs` and `operationBudgetMs`.
 - A response exceeding `http.maxResponseBytes` or an unparsable/invalid envelope is `upstream_error` (not `invalid_request`: the client request was valid).
 - Pool saturation (per-endpoint concurrency or QPS token exhaustion) must wait within the budget, then surface `rate_limited` with `retryAfterMs`. It must never surface `internal`.
+- A local pool state that leaves no selectable endpoint (for example every configured endpoint is disabled) is `no_eligible_endpoint`: it is config/state, not a programming error, so it must never surface `internal`.
 - Every error carries `attempts` (number of actual HTTP attempts).
 - Error messages must never include API keys, query text, full URLs, response bodies or 402 content.

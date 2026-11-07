@@ -14,6 +14,7 @@
 
 import { WebError } from '@deepseek-ai/dsh-web'
 import {
+  ANYSEARCH_ERROR_CODES,
   AnySearchError,
   type AnySearchErrorCode,
 } from './engine.js'
@@ -21,17 +22,8 @@ import { MAX_NATIVE_ERROR_MESSAGE_CHARS } from './limits.js'
 
 const ERROR_PREFIX = 'AnySearchError:'
 
-const KNOWN_CODES: ReadonlySet<string> = new Set<AnySearchErrorCode>([
-  'aborted',
-  'invalid_request',
-  'auth_failed',
-  'quota_exhausted',
-  'rate_limited',
-  'upstream_error',
-  'network_error',
-  'timeout',
-  'internal',
-])
+/** Single source of truth for accepted codes (see `ANYSEARCH_ERROR_CODES`). */
+const KNOWN_CODES: ReadonlySet<string> = new Set<string>(ANYSEARCH_ERROR_CODES)
 
 /**
  * Normalize any thrown value into an `AnySearchError`.
@@ -61,6 +53,30 @@ export function toAnySearchError(error: unknown): AnySearchError {
 /** Alias kept for the frozen module surface: native bridge errors map through here. */
 export function mapNativeError(error: unknown): AnySearchError {
   return toAnySearchError(error)
+}
+
+/**
+ * Normalize an error at a provider boundary without ever throwing.
+ *
+ * The providers must always raise a `WebError`; if the normalizer itself fails
+ * (a programming error, not an upstream failure) the operation still needs a
+ * typed error. Kept here so the search and fetch providers share one wrapper
+ * instead of carrying identical private copies.
+ *
+ * @param error - thrown value from the engine call.
+ * @param fallbackMessage - bounded message used when normalization throws.
+ * @returns normalized `AnySearchError`.
+ */
+export function normalizeEngineError(error: unknown, fallbackMessage: string): AnySearchError {
+  try {
+    return toAnySearchError(error)
+  } catch (mappingError) {
+    // Defensive: a mapping failure must still surface as a typed error below.
+    return new AnySearchError(fallbackMessage, {
+      code: 'internal',
+      cause: mappingError instanceof Error ? mappingError : error,
+    })
+  }
 }
 
 /**

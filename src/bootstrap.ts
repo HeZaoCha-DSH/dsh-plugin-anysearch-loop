@@ -33,12 +33,14 @@ import { WebError } from '@deepseek-ai/dsh-web'
 import type { ResolvedConfig, ResolvedEndpoint } from './config.js'
 import { resolveConfig } from './config.js'
 import { createCredentialResolver } from './credentials.js'
-import { AnySearchError, type Engine } from './engine.js'
+import { AnySearchError, type Engine, type QuotaSnapshot } from './engine.js'
 import { SwappableEngine } from './engine-holder.js'
 import { createFetchProvider } from './fetch-provider.js'
 import { ANYSEARCH_DEFAULT_BASE_URL } from './limits.js'
-import { createNativeEngine } from './native.js'
+import { createNativeEngine, type NativeEngine } from './native.js'
+import { createObservabilityLog } from './observability/log.js'
 import { ObservableEngine, type ObservableEngineFailure } from './observable-engine.js'
+import type { PoolApiDeps } from './pool-api.js'
 import { createPoolHandler, type ConnectionLike } from './pool-api.js'
 import type { PoolDocument, PoolEndpoint, PoolReferenceState } from './pool-schema.js'
 import { PoolService } from './pool-service.js'
@@ -70,6 +72,17 @@ const OWNED_TOOL_NAMES = [
 /** Persist the "today" counters every N calls, not only at shutdown. */
 const TELEMETRY_PERSIST_EVERY = 10
 
+/** Upper bound for distinct core warnings logged in one plugin lifetime. */
+const MAX_CORE_WARNING_LOGS = 32
+
+/** Upper bound for the D6 drain wait, derived from the operation budget. */
+const MAX_DRAIN_TIMEOUT_MS = 5_000
+
+/** Pool-API deps plus the (task-18) recovery-probe seam, late-bound to the engine. */
+type PoolApiDepsWithProbe = PoolApiDeps & {
+  probe?: (endpointId?: string) => Promise<QuotaSnapshot>
+}
+
 /** Additive options for the test/integration registration seam. */
 export interface ApplyWithEngineOptions {
   /** Register the interval recovery timer when `recovery.mode = interval` (default true). */
@@ -89,6 +102,22 @@ export interface ApplyWithEngineOptions {
 export function apply(ctx: Context, config: unknown): void {
   const logger = ctx.logger(name)
   const resolved = resolveConfig(config, { warn: (message) => logger.warn(message) })
+  // Structured, field-whitelisted, throttled host logging (task-17 helper).
+  const hostLog = createObservabilityLog({
+    info: (message) => logger.info(message),
+    warn: (message) => logger.warn(message),
+    debug: (message) => logger.debug(message),
+  })
+  // D6 residual: the drain budget must fit inside the operation budget.
+  const drainTimeoutMs = Math.min(MAX_DRAIN_TIMEOUT_MS, resolved.pool.operationBudgetMs)
+
+  // Bounded native diagnostics (`warnings()` / `coreVersion()`), logged once per
+  // distinct message so a degraded core cannot flood the host log.
+  const reportCoreDiagnostics = createCoreDiagnosticsReporter({
+    info: (message) => logger.info(message),
+    warn: (message) => logger.warn(message),
+  })
+  let latestNative: NativeEngine | undefined
 
   // Key-pool document written by the settings page and possibly by the CLI. It
   // has priority over the settings service and over the composition entry.
@@ -123,8 +152,13 @@ export function apply(ctx: Context, config: unknown): void {
     const built = createNativeEngine({
       config: effective,
       credentials: createCredentialResolver(ctx.credentials, effective.endpoints),
+      drainTimeoutMs,
     })
     lastGoodView = view
+    latestNative = built
+    // Construction is one of the three diagnostic points (build/flush/snapshot):
+    // a degraded state file warns before the first request is served.
+    reportCoreDiagnostics(built)
     return built
   }
   const buildEngine = (): Engine => buildFrom(poolService.view())
@@ -178,9 +212,14 @@ export function apply(ctx: Context, config: unknown): void {
     warn: (message) => logger.warn(message),
   })
 
+  // Late-bound engine for the settings-page recovery probe (task-18): the HTTP
+  // route can be registered before the engine exists, so the callback resolves
+  // the engine per call instead of capturing an undefined value.
+  let exposedEngine: Engine | undefined
+
   ctx.inject(['webServer'], (scoped) => {
     const server = (scoped as unknown as { webServer: WebServerLike }).webServer
-    const handler = createPoolHandler({
+    const deps: PoolApiDepsWithProbe = {
       service: poolService,
       describeReferences: (names) => describeReferences(ctx, names),
       validateWithCore,
@@ -188,8 +227,24 @@ export function apply(ctx: Context, config: unknown): void {
       telemetry,
       writeSecret: (reference, value) => writeCredential(ctx.credentials, reference, value),
       removeSecret: (reference) => removeCredential(ctx.credentials, reference),
+      // One recovery probe = one real search call; the engine owns the network
+      // budget/cancellation. Structured errors are not swallowed: pool-api maps
+      // them to its `probe-failed` response.
+      probe: (endpointId) => {
+        const current = exposedEngine
+        if (current === undefined) {
+          return Promise.reject(
+            new AnySearchError('AnySearch engine is not ready for a recovery probe', { code: 'internal' }),
+          )
+        }
+        return current.quotaSnapshot(
+          { probe: true, ...endpointId === undefined ? {} : { endpointId } },
+          { requestId: randomUUID() },
+        )
+      },
       warn: (message) => logger.warn(message),
-    })
+    }
+    const handler = createPoolHandler(deps)
     scoped.effect(
       () => {
         const dispose = server.register({ kind: 'prefix', path: '/api/anysearch-loop', handler })
@@ -205,13 +260,22 @@ export function apply(ctx: Context, config: unknown): void {
     // The initial engine was built from exactly this pool state; recording the
     // baseline keeps the first request honest without a constructor-time probe.
     initialSignature: poolService.signature(),
+    // D6 residual: bound the drain by the operation budget (both ≤5 s here).
+    drainTimeoutMs,
+    // Structured, throttled engine events (swap timeout/failure, degraded, …).
+    log: hostLog,
     rebuildPrevious: async () => buildFrom(lastGoodView),
     // A failed pool refresh is a warning, never a failed search. The resolved
     // boolean (changed/unchanged) is intentionally ignored by the holder.
     refresh: () => poolService.refresh(),
-    onRefreshError: (error) => logger.warn(`pool refresh failed: ${errorCodeOf(error)}`),
+    // Structured, throttled events: the holder already emits the same event
+    // names through `hostLog`; the duplicate emission is collapsed by the
+    // `code`-keyed throttle, so one failure produces one log line.
+    onRefreshError: (error) => {
+      hostLog.emit({ event: 'engine_refresh_failed', code: errorCodeOf(error) })
+    },
     onSwapError: (error) => {
-      logger.warn(`engine rebuild failed, keeping the previous configuration: ${boundedErrorMessage(error)}`)
+      hostLog.emit({ event: 'engine_swap_failed', code: errorCodeOf(error) })
     },
     signature: () => poolService.signature(),
     build: async () => buildEngine(),
@@ -219,14 +283,30 @@ export function apply(ctx: Context, config: unknown): void {
   const engine = new ObservableEngine({
     inner: swappable,
     telemetry,
-    onFlush: () => persister.flush(),
+    onFlush: async () => {
+      try {
+        await persister.flush()
+      } finally {
+        // Flush is the second diagnostic point: state-lock/degradation warnings
+        // are logged even if the counter persistence itself failed.
+        reportCoreDiagnostics(latestNative)
+      }
+    },
     onRecord: () => {
       if (telemetry.dailyCounters().calls % TELEMETRY_PERSIST_EVERY === 0) persister.schedule()
     },
+    // Quota snapshots (tool + settings probe) are the third diagnostic point.
+    onQuotaSnapshot: () => reportCoreDiagnostics(latestNative),
     onFailure: (failure: ObservableEngineFailure) => {
-      logger.warn(`telemetry ${failure.event} failed: ${failure.code} ${failure.message}`)
+      // Structured fields only; the helper throttles by endpoint/code and never
+      // logs query text, URLs or key material.
+      hostLog.emit({
+        event: failure.event === 'flush' ? 'telemetry_flush_failed' : 'telemetry_record_failed',
+        code: failure.code,
+      })
     },
   })
+  exposedEngine = engine
 
   // `applyWithEngine` owns failure cleanup: its lifecycle disposer flushes and
   // shuts the engine down exactly once, so this layer must not shut it down again.
@@ -278,6 +358,64 @@ function compositionEndpoints(resolved: ResolvedConfig): PoolEndpoint[] {
     priority: endpoint.priority,
     enabled: endpoint.enabled,
   }))
+}
+
+/** Minimal native diagnostic surface read by {@link createCoreDiagnosticsReporter}. */
+export interface NativeDiagnosticsSource {
+  warnings?(): string[]
+  coreVersion?(): string | undefined
+}
+
+/** Minimal logger sink for core diagnostics (the Cordis logger fits). */
+export interface CoreDiagnosticsSink {
+  info(message: string): void
+  warn(message: string): void
+}
+
+/**
+ * Build the bounded reporter for native diagnostics.
+ *
+ * - `coreVersion()` is logged once per reporter (plugin lifetime).
+ * - Each distinct `warnings()` entry is logged once, at most
+ *   {@link MAX_CORE_WARNING_LOGS} distinct entries in total.
+ * - A throwing or absent diagnostic method is ignored: diagnostics must never
+ *   fail a request or startup.
+ *
+ * @param sink - destination logger (`ctx.logger(name)`).
+ * @returns a function that reads one native source; safe to call repeatedly.
+ */
+export function createCoreDiagnosticsReporter(
+  sink: CoreDiagnosticsSink,
+): (target: NativeDiagnosticsSource | undefined) => void {
+  const reported = new Set<string>()
+  let versionLogged = false
+  return (target: NativeDiagnosticsSource | undefined): void => {
+    if (target === undefined) return
+    if (!versionLogged) {
+      try {
+        const version = target.coreVersion?.()
+        if (version !== undefined && version.length > 0) {
+          versionLogged = true
+          sink.info(`anysearch core version: ${version}`)
+        }
+      } catch {
+        // Diagnostics are best effort.
+      }
+    }
+    if (reported.size >= MAX_CORE_WARNING_LOGS) return
+    let warnings: string[]
+    try {
+      warnings = target.warnings?.() ?? []
+    } catch {
+      return
+    }
+    for (const warning of warnings) {
+      if (reported.has(warning)) continue
+      if (reported.size >= MAX_CORE_WARNING_LOGS) break
+      reported.add(warning)
+      sink.warn(`anysearch core warning: ${warning}`)
+    }
+  }
 }
 
 /** Structural view of the credential seam's write half. */

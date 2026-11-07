@@ -11,8 +11,8 @@ Therefore daily remaining is a local estimate. It becomes authoritative only whe
 - Key: `(account, UTC day)`. Default `account = endpoint id`.
 - `limit`: configured `dailyQuota`; same-account endpoints should agree. On mismatch use the minimum and emit a warning (do not fail startup).
 - `used` increments only for chargeable successes:
-  - search: response `results.len() > 0`;
-  - extract: success with non-empty content;
+  - search: upstream response `data.results` is non-empty (results later dropped because their URL is not a citeable HTTP(S) URL still count as a returned result);
+  - extract: success with non-empty content (after the configured content cap);
   - batch: each successful non-empty item;
   - capabilities/domains/sub-domains: never.
 - `estimatedRemaining = limit.saturating_sub(used)`.
@@ -25,21 +25,33 @@ Therefore daily remaining is a local estimate. It becomes authoritative only whe
 
 | Operation | Counts when | Notes |
 |---|---|---|
-| `/v1/search` | HTTP 200, `code = 0`, non-empty `results` | Empty results are free per pricing docs |
+| `/v1/search` | HTTP 200, `code = 0`, non-empty upstream `data.results` | Empty results are free per pricing docs; results dropped for a non-citeable URL still count because upstream returned them |
 | `/v1/extract` | HTTP 200, `code = 0`, non-empty `content` | Failed/invalid extraction is free |
 | `/v1/domains` | never | Free discovery |
 | `/v1/sub-domains` | never | Free discovery |
 | batch | per successful non-empty item | Independent quota evaluation per item |
 | 402/429/4xx/5xx/timeout | never | Failed requests use no quota |
 
+Chargeability is decided from the upstream payload before any local filtering or truncation: a response that returned results is billed by AnySearch even if the plugin later drops those results (for example a URL that is not absolute HTTP(S)).
+
 ## Persistence
 
 `state.json` v1 stores `version`, `day`, `updatedAt`, `accounts` and endpoint health hints. It contains no keys, queries, response bodies or full URLs. Writes are atomic (temp + rename) and debounced by `state.flushIntervalMs`; 402 triggers an immediate flush. A per-state lock file prevents two processes from clobbering each other; if the lock is unavailable, the core surfaces a warning through `warnings()` (the host logs it) and runs in memory-only mode.
+
+### `stateMode` (degraded persistence visibility)
+
+`QuotaSnapshot.stateMode` is always present (Phase 2 additive field):
+
+- `file`: `quota.persist = true` and the core opened the state file and acquired its lock; this is the normal durable ledger.
+- `memory`: persistence is disabled, the state-file lock is unavailable, or the state path cannot be used. The local daily `used` count is **not persisted and can reset** (for example on the next process start), so `estimatedRemaining` may be **overstated** relative to reality. The snapshot must therefore be presented as degraded, never silently hidden; `anysearch_quota` renders an explicit `Storage: memory (degraded)` line and `warnings()` carries the reason.
+
+This field changes visibility only; it does not make the daily number authoritative. Only HTTP 402 is authoritative exhaustion.
 
 ## Confidence and UI
 
 - `estimated`: normal local metering.
 - `authoritative`: after a 402 for the account; remaining is 0 until reset or successful recovery.
-- QPS remaining is separate. It is **derived from the last `X-Ratelimit-*` sample**: the sample's `remaining` minus the calls the plugin issued after that sample, saturating at zero (reset follows the sampled reset instant while it is in the future, otherwise a local estimate). It is a derived observation and **must never be described as authoritative live QPS**; before any sample the snapshot omits `rateLimit` rather than presenting a configured-bucket value. `X-Ratelimit-*` values themselves are authoritative only at sampling time.
+- `mixed`: some accounts are 402-authoritative while others are local estimates. The `anysearch_quota` first line must say `mixed` explicitly and must not summarize the snapshot as fully authoritative or fully estimated.
+- QPS remaining is separate. It is **derived from the last `X-Ratelimit-*` sample**: the sample's `remaining` minus the calls the plugin issued after that sample, saturating at zero (reset follows the sampled reset instant while it is in the future, otherwise a local estimate). A sample that provably predates the retained one is ignored, so the derived value never jumps backwards to a stale observation: an earlier reset window, or a higher `remaining` within the same window, is stale because remaining only decreases inside a window. It is a derived observation and **must never be described as authoritative live QPS**; before any sample the snapshot omits `rateLimit` rather than presenting a configured-bucket value. `X-Ratelimit-*` values themselves are authoritative only at sampling time.
 - `warnings`: optional strings for normalized configuration (for example, same-account daily quota mismatch reduced to the minimum). Never contains secrets or query text.
 - The `anysearch_quota` renderer must explain this distinction; never claim exact account usage.

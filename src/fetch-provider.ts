@@ -14,12 +14,8 @@ import {
   type WebFetchRequest,
   type WebFetchResult,
 } from '@deepseek-ai/dsh-web'
-import {
-  AnySearchError,
-  type Engine,
-  type ExtractResult,
-} from './engine.js'
-import { toAnySearchError, toWebError } from './errors.js'
+import type { Engine, ExtractResult } from './engine.js'
+import { normalizeEngineError, toWebError } from './errors.js'
 
 /** Stable fetch-provider id selected through `ctx.web`. */
 export const ANYSEARCH_FETCH_PROVIDER_ID = 'anysearch'
@@ -48,7 +44,7 @@ export class AnySearchFetchProvider implements WebFetchProvider {
       )
       return mapAnySearchExtractResponse(result)
     } catch (error) {
-      throw toWebError(normalize(error), 'fetch')
+      throw toWebError(normalizeEngineError(error, 'AnySearch fetch failed'), 'fetch')
     }
   }
 }
@@ -71,17 +67,6 @@ export function mapAnySearchExtractResponse(response: ExtractResult): WebFetchRe
     statusCode: 200,
     body: { kind: 'text', content: response.content },
     truncated: false,
-  }
-}
-
-function normalize(error: unknown): AnySearchError {
-  try {
-    return toAnySearchError(error)
-  } catch (mappingError) {
-    return new AnySearchError('AnySearch fetch failed', {
-      code: 'internal',
-      cause: mappingError instanceof Error ? mappingError : error,
-    })
   }
 }
 

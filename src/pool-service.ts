@@ -26,7 +26,13 @@ import {
   type PoolEndpoint,
   type PoolStrategy,
 } from './pool-schema.js'
-import { PoolStore, PoolRevisionConflictError, PoolWriteBusyError, type PoolInspection } from './pool-store.js'
+import {
+  PoolStore,
+  PoolRevisionConflictError,
+  PoolWriteBusyError,
+  type PoolInspection,
+} from './pool-store.js'
+import { PoolLockTimeoutError } from './pool-lock.js'
 import type { PoolSettingsView } from './settings.js'
 
 /** Default staleness bound for the async external-write check. */
@@ -103,6 +109,15 @@ export class PoolService {
   /** Last settings snapshot key, so a volatile settings edit invalidates the cache. */
   private settingsSignature: string | undefined
   private readonly listeners = new Set<(resolution: PoolResolution) => void>()
+  /**
+   * Whether a valid pool document exists on disk (possibly with zero endpoints).
+   *
+   * `false` means "no document": fall through to the settings service and the
+   * composition. `true` with zero endpoints is the strategy-only document.
+   */
+  private documentPresent: boolean
+  /** Which branch produced the cached resolution (structural cache key). */
+  private resolutionKind: 'pool' | 'pool-strategy' | 'settings' | 'composition' | undefined
 
   constructor(options: PoolServiceOptions) {
     this.store = options.store
@@ -113,8 +128,21 @@ export class PoolService {
     this.warnSink = options.warn
     // One bounded synchronous read at startup: no request ever pays for it.
     this.poolDocument = this.store.read()
+    // A corrupt/absent file never overrides the composition; a valid document
+    // with zero endpoints is the strategy-only override.
+    this.documentPresent = this.store.lastReadStatus() === 'ok'
     this.lastFingerprint = this.store.fingerprint()
     this.lastRefreshAt = this.now()
+  }
+
+  /** Whether a valid pool document exists (zero endpoints included). */
+  hasDocument(): boolean {
+    return this.documentPresent
+  }
+
+  /** Whether the document exists but only overrides the selection strategy. */
+  strategyOnly(): boolean {
+    return this.documentPresent && this.poolDocument.endpoints.length === 0
   }
 
   /** Last known good pool document (a detached copy; the page renders it). */
@@ -150,22 +178,34 @@ export class PoolService {
   /** Cached resolution used internally (the request path must not allocate copies). */
   private currentResolution(): PoolResolution {
     if (this.poolDocument.endpoints.length > 0) {
-      if (this.resolution?.source === 'pool') return this.resolution
+      if (this.resolutionKind === 'pool') return this.resolution as PoolResolution
       this.resolution = this.poolResolution()
+      this.resolutionKind = 'pool'
+      return this.resolution
+    }
+    // A valid document with zero endpoints is a strategy-only override: the
+    // composition keeps owning the endpoint rows, the document only picks the
+    // strategy. It must still win over the legacy settings service.
+    if (this.documentPresent) {
+      if (this.resolutionKind === 'pool-strategy') return this.resolution as PoolResolution
+      this.resolution = this.strategyOnlyResolution()
+      this.resolutionKind = 'pool-strategy'
       return this.resolution
     }
     const settings = this.readSettingsSafely()
     if (settings === undefined) {
-      if (this.resolution?.source === 'composition') return this.resolution
+      if (this.resolutionKind === 'composition') return this.resolution as PoolResolution
       this.resolution = this.compositionResolution()
+      this.resolutionKind = 'composition'
       return this.resolution
     }
     const signature = JSON.stringify(settings)
-    if (this.resolution?.source === 'settings' && this.settingsSignature === signature) {
-      return this.resolution
+    if (this.resolutionKind === 'settings' && this.settingsSignature === signature) {
+      return this.resolution as PoolResolution
     }
     this.settingsSignature = signature
     this.resolution = this.settingsResolutionOf(settings)
+    this.resolutionKind = 'settings'
     return this.resolution
   }
 
@@ -243,10 +283,13 @@ export class PoolService {
         this.commit(saved, '', true)
         return { ok: true, document: saved }
       } catch (error) {
-        if (error instanceof PoolWriteBusyError) {
-          // Bounded rename retries lost against another process: report the
-          // document that is actually on disk so the page reloads and retries
-          // instead of surfacing a raw Windows rename failure as a 500.
+        if (error instanceof PoolWriteBusyError || error instanceof PoolLockTimeoutError) {
+          // Another process holds the pool: report the document that is actually
+          // on disk so the page reloads and retries instead of surfacing a raw
+          // Windows rename / lock-timeout failure as a 500.
+          this.warn(
+            `pool save blocked: ${error instanceof PoolLockTimeoutError ? 'lock timeout' : 'rename contention'}; reload and retry`,
+          )
           const latest = await this.store.inspectAsync().catch(() => undefined)
           if (latest?.status === 'ok' && latest.document !== undefined) {
             this.commit(latest.document, latest.fingerprint)
@@ -295,7 +338,11 @@ export class PoolService {
       )
       return false
     }
-    return this.commit(inspection.document ?? emptyPoolDocument(), inspection.fingerprint)
+    if (inspection.status === 'missing') {
+      // The document was deleted: fall back to the settings service/composition.
+      return this.commit(emptyPoolDocument(), inspection.fingerprint, false, false)
+    }
+    return this.commit(inspection.document ?? emptyPoolDocument(), inspection.fingerprint, false, true)
   }
 
   /**
@@ -306,12 +353,19 @@ export class PoolService {
    *   the next request stats the file, even if an external write landed right
    *   after our own rename.
    */
-  private commit(document: PoolDocument, fingerprint: string, forceNextRefresh = false): boolean {
+  private commit(
+    document: PoolDocument,
+    fingerprint: string,
+    forceNextRefresh = false,
+    present = true,
+  ): boolean {
     const before = signatureOf(this.currentResolution())
     this.poolDocument = document
+    this.documentPresent = present
     this.lastFingerprint = fingerprint
     this.lastRefreshAt = forceNextRefresh ? 0 : this.now()
     this.resolution = undefined
+    this.resolutionKind = undefined
     this.settingsSignature = undefined
     // A valid document supersedes earlier corruption warnings: the page must stop
     // claiming the pool is broken once the file recovered.
@@ -330,6 +384,20 @@ export class PoolService {
       strategy: this.poolDocument.strategy,
       endpoints: this.poolDocument.endpoints,
       view: { strategy: this.poolDocument.strategy, endpoints: this.poolDocument.endpoints },
+    }
+  }
+
+  /**
+   * Strategy-only document: the effective endpoint rows stay composition-owned,
+   * while the document's `strategy` (and row shape for the editor) wins.
+   */
+  private strategyOnlyResolution(): PoolResolution {
+    return {
+      source: 'pool',
+      revision: this.poolDocument.revision,
+      strategy: this.poolDocument.strategy,
+      endpoints: this.composition.endpoints,
+      view: { strategy: this.poolDocument.strategy, endpoints: [] },
     }
   }
 
@@ -403,8 +471,12 @@ function detachedResolution(resolution: PoolResolution): PoolResolution {
   return {
     ...resolution,
     endpoints,
-    view: resolution.view === undefined
-      ? undefined
-      : { ...resolution.view, endpoints: endpoints.map((endpoint) => ({ ...endpoint })) },
+    view:
+      resolution.view === undefined
+        ? undefined
+        : // The view may deliberately carry a different row set (strategy-only:
+          // empty editor rows while the composition endpoints serve), so detach
+          // its own array instead of reusing `resolution.endpoints`.
+          { ...resolution.view, endpoints: resolution.view.endpoints.map((endpoint) => ({ ...endpoint })) },
   }
 }

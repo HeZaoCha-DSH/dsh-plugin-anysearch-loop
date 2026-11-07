@@ -14,6 +14,7 @@ import { afterEach, describe, expect, it, vi } from 'vitest'
 import { POOL_DOCUMENT_VERSION, type PoolDocument } from '../../src/pool-schema.js'
 import { PoolService, type PoolResolution, type PoolServiceOptions } from '../../src/pool-service.js'
 import { PoolStore, PoolWriteBusyError } from '../../src/pool-store.js'
+import { withPoolLock } from '../../src/pool-lock.js'
 import type { PoolSettingsView } from '../../src/settings.js'
 
 let workspace: string | undefined
@@ -249,15 +250,37 @@ describe('PoolService', () => {
     expect(pool.document()).toMatchObject({ revision: 6, strategy: 'least-used' })
   })
 
-  it('drops an empty external pool back to the composition configuration', async () => {
+  it('treats an empty external document as a strategy-only override', async () => {
     const store = tempStore()
     const pool = service(store)
     await pool.save(document({ revision: 0 }))
-    expect(pool.resolve().source).toBe('pool')
+    expect(pool.strategyOnly()).toBe(false)
 
-    writeFileSync(store.file, JSON.stringify({ version: 2, revision: 2, strategy: 'round-robin', endpoints: [] }), 'utf8')
+    writeFileSync(
+      store.file,
+      JSON.stringify({ version: 2, revision: 2, strategy: 'latency', endpoints: [] }),
+      'utf8',
+    )
+    await expect(pool.refresh(0)).resolves.toBe(true)
+    const resolution = pool.resolve()
+    expect(resolution.source).toBe('pool')
+    expect(resolution.strategy).toBe('latency')
+    expect(resolution.endpoints).toEqual(COMPOSITION.endpoints)
+    expect(pool.view()).toEqual({ strategy: 'latency', endpoints: [] })
+    expect(pool.strategyOnly()).toBe(true)
+  })
+
+  it('falls back to the composition configuration when the document file is deleted', async () => {
+    const store = tempStore()
+    const pool = service(store)
+    await pool.save(document({ revision: 0 }))
+    expect(pool.hasDocument()).toBe(true)
+
+    rmSync(store.file, { force: true })
     await expect(pool.refresh(0)).resolves.toBe(true)
     expect(pool.resolve().source).toBe('composition')
+    expect(pool.hasDocument()).toBe(false)
+    expect(pool.strategyOnly()).toBe(false)
     expect(pool.view()).toBeUndefined()
   })
 
@@ -450,5 +473,59 @@ describe('PoolService', () => {
       throw error
     }
     await expect(pool.save(document({ revision: 1 }))).rejects.toMatchObject({ code: 'ENOSPC' })
+  })
+
+  it('starts with a strategy-only document (zero endpoints) as source pool', () => {
+    const store = tempStore()
+    writeFileSync(
+      store.file,
+      JSON.stringify({ version: 2, revision: 3, strategy: 'least-used', endpoints: [] }),
+      'utf8',
+    )
+    const pool = service(store)
+    const resolution = pool.resolve()
+    expect(resolution.source).toBe('pool')
+    expect(resolution.revision).toBe(3)
+    expect(resolution.strategy).toBe('least-used')
+    // Endpoint rows stay composition-owned; only the strategy is overridden.
+    expect(resolution.endpoints).toEqual(COMPOSITION.endpoints)
+    expect(resolution.view).toEqual({ strategy: 'least-used', endpoints: [] })
+    expect(pool.view()).toEqual({ strategy: 'least-used', endpoints: [] })
+    expect(pool.hasDocument()).toBe(true)
+    expect(pool.strategyOnly()).toBe(true)
+    expect(pool.signature()).toContain('pool')
+  })
+
+  it('persists a strategy-only change and applies it without touching composition rows', async () => {
+    const store = tempStore()
+    const pool = service(store)
+    const result = await pool.save(document({ revision: 0, strategy: 'latency', endpoints: [] }))
+    expect(result).toMatchObject({ ok: true })
+    expect(pool.document()).toMatchObject({ revision: 1, strategy: 'latency', endpoints: [] })
+    expect(pool.strategyOnly()).toBe(true)
+    expect(pool.resolve()).toMatchObject({ source: 'pool', strategy: 'latency' })
+    expect(pool.resolve().endpoints).toEqual(COMPOSITION.endpoints)
+    expect(pool.view()).toEqual({ strategy: 'latency', endpoints: [] })
+  })
+
+  it('reports a conflict (not a throw) when the cross-process lock stays busy', async () => {
+    workspace = mkdtempSync(join(tmpdir(), 'anysearch-service-lock-'))
+    const store = new PoolStore(join(workspace, 'pool.json'), { lock: { timeoutMs: 80 } })
+    const pool = service(store)
+    let release: (() => void) | undefined
+    const holder = withPoolLock(store.file, () => new Promise<void>((resolve) => {
+      release = resolve
+    }))
+    await new Promise<void>((resolve) => {
+      setTimeout(resolve, 20)
+    })
+    try {
+      const result = await pool.save(document({ revision: 0 }))
+      expect(result).toEqual({ ok: false, conflictRevision: 0 })
+      expect(pool.warnings().some((warning) => warning.includes('lock timeout'))).toBe(true)
+    } finally {
+      release?.()
+      await holder
+    }
   })
 })

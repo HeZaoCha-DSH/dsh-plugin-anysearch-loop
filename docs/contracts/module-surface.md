@@ -125,10 +125,16 @@ export function loadNativeCore(configJson: string): NativeCore
 export interface NativeEngineOptions {
   config: ResolvedConfig
   credentials: Record<string, string> | (() => Promise<Record<string, string | undefined>>)
+  /** Bounded drain for in-flight native calls during shutdown; defaults to 2 s. */
+  drainTimeoutMs?: number
 }
 export interface NativeEngine extends Engine {
   /** Number of enabled endpoints; renderer-only hint, not part of Engine. */
   readonly endpointCount: number
+  /** Normalized core warnings (bounded/sanitized by the adapter); optional on old artifacts. */
+  warnings?(): string[]
+  /** Core build version for diagnostics; optional on old artifacts. */
+  coreVersion?(): string | undefined
 }
 export function createNativeEngine(options: NativeEngineOptions): NativeEngine
 export function loadNativeEngine(
@@ -138,6 +144,21 @@ export function loadNativeEngine(
 ~~~
 
 Tests may use §loadNativeEngine(config, staticCredentials)§; production uses §createNativeEngine§ with a credential resolver. If the native artifact is absent, §loadNativeEngine§ throws §NativeUnavailableError§ with the expected path; integration tests skip on that error.
+
+Native diagnostics (Phase 2, additive): `warnings()` and `coreVersion()` are
+**synchronous** and optional so older addons keep loading. `NativeEngineImpl`
+sanitizes the list defensively — control characters replaced, one warning bounded
+to 200 characters, duplicates removed, at most 32 entries, a throwing/absent
+method treated as empty — and bounds `coreVersion()` to 64 characters. The
+composition reads them after every engine build, on flush and after a quota
+snapshot, logs each distinct warning once through `ctx.logger` and the core
+version once.
+
+`QuotaSnapshot.stateMode?: 'file' | 'memory'` is parsed defensively (unknown
+values are ignored). `file` is the durable ledger; `memory` means persistence is
+disabled, the state-file lock is unavailable or the path is unusable, so the
+local daily count is not persisted and can reset — the remaining estimate may be
+**overstated** and the quota renderer marks it as degraded.
 
 ## §src/errors.ts§
 
@@ -267,7 +288,7 @@ Tests inspect registered definitions through §ctx.tools.get(name)§ after §app
 
 ~~~ts
 export const ANYSEARCH_TOOL_TIMEOUT_MS = 60_000
-export const ANYSEARCH_QUOTA_TOOL_TIMEOUT_MS = 20_000
+export const ANYSEARCH_QUOTA_TOOL_TIMEOUT_MS = 60_000
 export const DEFAULT_MAX_RENDERED_CONTENT_CHARS = 12_000
 export const MAX_BATCH_SEARCH_ITEMS = 5
 export const MAX_CAPABILITY_DOMAINS = 5
@@ -288,41 +309,76 @@ export const POOL_STRATEGIES / POOL_LIMITS // POOL_LIMITS derives from ENDPOINT_
 export const POOL_DOCUMENT_VERSION = 2
 export interface PoolEndpoint { id; apiKeyEnv; account?; baseURL?; dailyQuota?; priority?; label?; note?; enabled? }
 export interface PoolDocument { version: number; revision: number; strategy: PoolStrategy; endpoints: PoolEndpoint[] }
-export interface PoolView { version; revision; strategy; endpoints; refs; limits; warnings }
+export interface PoolView { version; revision; strategy; endpoints; refs; limits; warnings; strategyOnly: boolean }
 export function validatePoolDocument(input: unknown): { ok: true; document } | { ok: false; fields }
 export function emptyPoolDocument(): PoolDocument
 
 // src/pool-store.ts — durable document [已实现]; sync reads only at startup/inspection
+export interface PoolStoreOptions { lock?: PoolLockOptions }   // optional test seams
 export class PoolStore {
   readonly file: string
+  constructor(file: string, options?: PoolStoreOptions)
   read(): PoolDocument; readAsync(): Promise<PoolDocument>
   inspectAsync(): Promise<PoolInspection> // ok | missing | corrupt + fingerprint
   hasEndpoints(): boolean; hasEndpointsAsync(): Promise<boolean>
-  write(document: PoolDocument): PoolDocument        // sync, startup/test only
-  writeAsync(document: PoolDocument): Promise<PoolDocument> // settings save path
+  hasDocument(): boolean   // a document file exists (corrupt included); validity = lastReadStatus() === 'ok'
+  lastReadStatus(): 'ok' | 'missing' | 'corrupt'
+  write(document: PoolDocument): PoolDocument        // sync, test-only (startup uses read())
+  writeAsync(document: PoolDocument, expectedRevision?: number): Promise<PoolDocument>
+  // CAS/atomic path: holds the cross-process `<pool.json>.lock`; mismatch throws
+  // PoolRevisionConflictError, rename contention throws PoolWriteBusyError, and a
+  // busy lock throws PoolLockTimeoutError.
   fingerprint(): string; fingerprintAsync(): Promise<string>
-  currentWarnings(): string[]
+  currentWarnings(): string[]; clearWarnings(): void
 }
+export class PoolRevisionConflictError extends Error { readonly revision: number | undefined }
+export class PoolWriteBusyError extends Error
 export const MAX_POOL_DOCUMENT_BYTES = 256 * 1024
 export function defaultPoolFile(dshHome: string): string
 
-// src/pool-service.ts — effective pool [已实现：ARCH-2]
+// src/pool-lock.ts — cross-process advisory lock [已实现]
+export const POOL_LOCK_TIMEOUT_MS = 2_000
+export const POOL_LOCK_STALE_MS = 30_000
+export class PoolLockTimeoutError extends Error { readonly lockFile: string }
+export interface PoolLockOptions { timeoutMs?; staleMs?; now?; sleep? } // test seams
+export function poolLockFile(file: string): string // `${file}.lock`
+export function withPoolLock<T>(file: string, task: () => Promise<T>, options?: PoolLockOptions): Promise<T>
+// `open(<file>.lock, 'wx')` ownership + `{pid, startedAt}` record; released in
+// `finally`; a lock older than POOL_LOCK_STALE_MS is stolen by the next waiter;
+// a waiter past POOL_LOCK_TIMEOUT_MS throws PoolLockTimeoutError. Used by
+// PoolStore.writeAsync and scripts/anysearch-keys.mjs.
+
+// src/pool-service.ts — effective pool [已实现：ARCH-2/Phase 2 strategy-only]
 export class PoolService {
   constructor(options: { store: PoolStore; composition: PoolComposition; readSettings?; now?; refreshIntervalMs?; warn? })
   readonly refreshIntervalMs: number       // default DEFAULT_POOL_REFRESH_MS = 1000
+  hasDocument(): boolean                   // a valid pool document exists (zero endpoints included)
+  strategyOnly(): boolean                  // document exists but only overrides the strategy
   document(): PoolDocument                 // last good snapshot (detached copy)
   resolve(): PoolResolution                // { source: 'pool'|'settings'|'composition', revision, strategy, endpoints, view }
   view(): PoolSettingsView | undefined     // overlay for withPoolSettings; undefined = keep composition
   signature(): string                      // pure memory read; changes on save/external write
   warnings(): string[]
   refresh(maxAgeMs?: number): Promise<boolean> // async TTL inspection; never throws
-  save(document: PoolDocument): Promise<PoolSaveResult> // CAS on document.revision, serialized
+  save(document: PoolDocument): Promise<PoolSaveResult> // CAS on document.revision, serialized, lock-held
   onDidChange(listener: (resolution: PoolResolution) => void): () => void
   dispose(): void
 }
 
 // src/pool-api.ts
-export function createPoolHandler(deps): (req, res) => Promise<void>
+export interface PoolApiDeps {
+  service: PoolService
+  describeReferences(names: string[]): Promise<PoolReferenceState[]>
+  validateWithCore(document: PoolDocument): string | undefined | Promise<string | undefined>
+  connection(): ConnectionLike | undefined
+  telemetry?: TelemetryStore
+  writeSecret?: (reference: string, value: string) => Promise<void>
+  removeSecret?: (reference: string) => Promise<void>
+  /** One recovery probe through the live engine; a real (chargeable on success) search. */
+  probe?: (endpointId?: string) => Promise<QuotaSnapshot>
+  warn?: (message: string) => void
+}
+export function createPoolHandler(deps: PoolApiDeps): (req, res) => Promise<void>
 export function rejectionFor(request, connection): number | undefined
 
 // src/index.ts
@@ -330,15 +386,30 @@ export { describeReferences, withPoolSettings, poolSettingsSignature }
 ~~~
 
 Source priority (computed only by `PoolService`, see pool-document.md §4):
-`pool.json` with ≥1 endpoint → `ctx.anysearchPool` → composition `endpoints` →
-top-level default endpoint. An empty/missing pool file falls back; it never
-means "no endpoints".
+`pool.json` with ≥1 endpoint wins both the endpoint rows and the strategy; a
+*valid* document with zero endpoints wins only the strategy (the composition
+rows are kept); a missing/unreadable file falls back to `ctx.anysearchPool` →
+composition `endpoints` → top-level default endpoint (unless a previous valid
+snapshot is already serving — a corrupt file then keeps the last good snapshot;
+see the corruption bullet below). "Empty" therefore never means "no endpoints".
+
+**Strategy-only override (Phase 2):** a *valid* pool document with zero endpoint
+rows is not "empty": it keeps the composition endpoints and only overrides the
+selection strategy, and it still wins over the legacy settings service. The
+resolution reports `source: 'pool'`, the document revision/strategy and
+`endpoints: []`; `PoolService.strategyOnly()` and `PoolView.strategyOnly` expose
+the state (the page says "using the composition endpoints; saving only switches
+the strategy"), while `PoolStore.hasDocument()` only distinguishes file
+presence. A missing/corrupt file never becomes strategy-only.
 
 Concurrency and persistence:
 
-- `POST /pool` carries the current `revision`; mismatch → `409 conflict` with
-  the current revision. In-process saves are serialized; every write is atomic
-  (unique temp file + rename) and bumps `revision`.
+- `POST /pool` carries the current `revision`; a stale revision, a busy
+  cross-process lock or rename contention → `409 conflict` with the current
+  revision (the page reloads and asks the user to reapply). In-process saves are
+  serialized; every write is atomic (unique temp file + rename, lock held) and
+  bumps `revision`. Lock/busy failures are mapped to this conflict result, not
+  to a `500`.
 - The request path never calls synchronous FS. `SwappableEngine.ready()` awaits
   `PoolService.refresh()` (TTL ≈1s) before comparing the signature, so a save
   applies on the next operation and an external CLI write is observed after the
@@ -354,10 +425,22 @@ same admission fence the kernel applies to `/api`):
 | Route | Purpose |
 |---|---|
 | `GET /api/anysearch-loop/pool` | current document, reference states, limits |
-| `POST /api/anysearch-loop/pool` | validate + persist; 400 field errors, 409 stale revision |
+| `POST /api/anysearch-loop/pool` | validate + persist; 400 field errors, 409 stale revision / busy lock |
 | `POST /api/anysearch-loop/key` | write one API key through `ctx.credentials.set`; never echoed back |
 | `POST /api/anysearch-loop/key/remove` | `ctx.credentials.unset`; the endpoint falls back to anonymous |
 | `GET /api/anysearch-loop/telemetry` | per-endpoint counters, percentiles and the recent call ring |
+| `POST /api/anysearch-loop/probe` | run one recovery probe through the live engine (body optional `{ endpointId? }`) |
+
+`POST /probe` semantics (Phase 2): the same admission fence runs first; an
+omitted/empty body means "let the pool pick". `endpointId` must pass the shared
+endpoint id rules and exist in the saved pool document (the handler refreshes
+first, so a CLI-added endpoint is probeable immediately). Responses: `200
+{ ok: true, snapshot }`; `501` when the deployment wired no engine probe;
+`400 { error: 'invalid', fields }` for a bad body/id; `502 { error:
+'probe-failed', code, message }` for a normalized `AnySearchError` (code plus a
+bounded message — never key material); other failures answer `500`. A probe is a
+**real search call**: a successful non-empty probe consumes one chargeable call,
+which the settings page discloses.
 
 Credential rules: the page may **write** a key but never read one back. Presence
 is answered with `credentials.describe(ref).configured`, which has no value slot,
@@ -368,8 +451,13 @@ The browser half (`src/client/index.ts`, `page.ts`, `fields.ts`, `styles.ts`,
 `client.js`) registers a `settings.section` with id `anysearch-loop`; it carries
 no key material, no polling timers and must stay ≤64,000 bytes. The page renders
 the attribution fields `account`, `baseURL`, `label`, `dailyQuota`, `priority`,
-`enabled` plus the key write/remove actions; `baseURL`/`priority` are
-**[待实现核对]** until the ARCH-5 field work lands.
+`enabled` plus the key write/remove actions (the explicit client module list and
+build budget are enforced by `scripts/build-client.mjs`). Phase 2 user-visible
+behaviours: a per-saved-endpoint recovery-probe button that states inline that a
+successful non-empty probe consumes one call (`POST /probe`); a strategy-only
+hint when the saved document carries no endpoint rows ("using the composition
+endpoints; saving only switches the strategy"); and a 409 banner that shows the
+winning revision and reloads the document instead of silently retrying.
 
 `FORBIDDEN_JSON_KEYS` is the single source of truth for reserved parameter
 names (`__proto__`, `prototype`, `constructor`): `src/tools/search.ts` and

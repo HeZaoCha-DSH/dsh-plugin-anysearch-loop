@@ -28,6 +28,13 @@ import {
   type Row,
 } from './fields.js'
 
+/** Structural subset of one `ProbeResult` inside a quota snapshot. */
+interface ProbeOutcome {
+  endpointId?: unknown
+  recovered?: unknown
+  consumedQuota?: unknown
+}
+
 /** Minimal structural view of the shell-provided React. */
 export interface ReactLike {
   createElement(type: unknown, props?: Record<string, unknown> | null, ...children: unknown[]): unknown
@@ -73,6 +80,8 @@ export function createSettingsPage(React: ReactLike): (props: Record<string, unk
     const [expanded, setExpanded] = React.useState<string>('')
     const [drafts, setDrafts] = React.useState<Record<string, KeyDraft>>({})
     const [pendingDelete, setPendingDelete] = React.useState<string>('')
+    /** Row id whose recovery probe is in flight (at most one at a time). */
+    const [probingId, setProbingId] = React.useState('')
 
     const adopt = (next: PoolView): void => {
       setView(next)
@@ -153,6 +162,21 @@ export function createSettingsPage(React: ReactLike): (props: Record<string, unk
       return map
     }, [view])
 
+    /**
+     * Persisted rows by id: a recovery probe targets a saved endpoint, so rows
+     * that exist only in the editor cannot be probed yet.
+     */
+    const persistedById = React.useMemo(() => {
+      const map = new Map<string, { enabled: boolean }>()
+      if (view !== undefined) {
+        for (const endpoint of view.endpoints) map.set(endpoint.id, { enabled: endpoint.enabled !== false })
+      }
+      return map
+    }, [view])
+
+    /** A document that exists but carries no rows: only the strategy is overridden. */
+    const strategyOnly = view !== undefined && view.strategyOnly === true
+
     const telemetryByEndpoint = React.useMemo(() => {
       const map = new Map<string, EndpointTelemetry>()
       const endpoints = telemetry === undefined ? [] : telemetry.endpoints
@@ -209,7 +233,14 @@ export function createSettingsPage(React: ReactLike): (props: Record<string, unk
           body: JSON.stringify(document),
         })
         if (response.status === 409) {
-          setBanner(t('conflict'))
+          // Report the revision that won so the user knows the reloaded document
+          // is newer, not merely "someone changed something".
+          const payload = (await response.json().catch(() => ({}))) as { revision?: unknown }
+          const revision =
+            typeof payload.revision === 'number' && Number.isSafeInteger(payload.revision)
+              ? payload.revision
+              : undefined
+          setBanner(t('conflictRevision').replace('{revision}', revision === undefined ? '?' : String(revision)))
           return undefined
         }
         if (!response.ok) {
@@ -296,6 +327,62 @@ export function createSettingsPage(React: ReactLike): (props: Record<string, unk
         } finally {
           setSaving(false)
         }
+      })()
+    }
+
+    /**
+     * Run one recovery probe for a persisted endpoint.
+     *
+     * A probe is a real search request: a successful probe with non-empty results
+     * consumes one chargeable call. The page states that cost next to the button
+     * (the API returns the authoritative snapshot; it never returns key material).
+     */
+    const probeEndpoint = (row: Row): void => {
+      if (probingId !== '' || !persistedById.has(row.id)) return
+      setBanner('')
+      setProbingId(row.id)
+      void (async () => {
+        let message: string
+        try {
+          const response = await fetch('/api/anysearch-loop/probe', {
+            method: 'POST',
+            headers: { 'content-type': 'application/json', accept: 'application/json' },
+            body: JSON.stringify({ endpointId: row.id }),
+          })
+          const payload = (await response.json().catch(() => ({}))) as {
+            snapshot?: { probe?: ProbeOutcome[] }
+            fields?: PoolFieldError[]
+            message?: unknown
+            code?: unknown
+          }
+          if (!response.ok) {
+            const fields = payload.fields === undefined ? [] : payload.fields
+            const code = typeof payload.code === 'string' ? payload.code : ''
+            const detail =
+              fields.map((field) => field.message).join('; ') ||
+              (typeof payload.message === 'string' ? payload.message : '')
+            throw new Error(
+              [t('probeFailed'), code, detail]
+                .filter((part) => part.length > 0)
+                .join(' · ') || t('probeFailed'),
+            )
+          }
+          const results = payload.snapshot === undefined || payload.snapshot.probe === undefined ? [] : payload.snapshot.probe
+          const result = results.find((entry) => entry.endpointId === row.id) ?? results[0]
+          const recovered = result !== undefined && result.recovered === true
+          const consumed = result !== undefined && result.consumedQuota === true
+          message =
+            t(recovered ? 'probeRecovered' : 'probeStillExhausted') +
+            ' · ' +
+            t(consumed ? 'probeConsumed' : 'probeFree')
+        } catch (error) {
+          message = error instanceof Error ? error.message : String(error)
+        } finally {
+          setProbingId('')
+        }
+        // A probe changes counters and may recover an account; refresh both views.
+        load()
+        setBanner(message)
       })()
     }
 
@@ -667,6 +754,26 @@ export function createSettingsPage(React: ReactLike): (props: Record<string, unk
         ),
       )
 
+      // Recovery probe: only for a persisted endpoint, and the cost is stated
+      // inline because a successful non-empty probe consumes one call.
+      const persisted = persistedById.get(row.id)
+      const probeRow = h(
+        'div',
+        { className: 'axl-actions' },
+        h(
+          'button',
+          {
+            type: 'button',
+            className: 'axl-btn',
+            disabled: probingId !== '' || persisted === undefined || !persisted.enabled,
+            title: t('probeCost'),
+            onClick: () => probeEndpoint(row),
+          },
+          probingId === row.id ? t('probing') : t('probe'),
+        ),
+        h('span', { className: 'axl-note' }, t('probeCost')),
+      )
+
       const recentRows: unknown[] = []
       const recent = entry === undefined || !isOpen ? [] : entry.recent
       for (let position = 0; position < recent.length; position += 1) {
@@ -801,6 +908,7 @@ export function createSettingsPage(React: ReactLike): (props: Record<string, unk
                 sparkline(entry),
               ),
           keyRow,
+          probeRow,
           fields,
           noteField,
           details,
@@ -812,7 +920,7 @@ export function createSettingsPage(React: ReactLike): (props: Record<string, unk
     const body = loading
       ? h('div', { className: 'axl-empty', 'aria-busy': 'true' }, t('loading'))
       : rows.length === 0
-        ? h('div', { className: 'axl-empty' }, t('empty'))
+        ? h('div', { className: 'axl-empty' }, t(strategyOnly ? 'strategyOnly' : 'empty'))
         : h('div', { style: { display: 'grid', gap: '12px' } }, ...cards)
 
     const globalBanner =
@@ -839,6 +947,7 @@ export function createSettingsPage(React: ReactLike): (props: Record<string, unk
       stats,
       globalBanner,
       bar,
+      strategyOnly ? h('p', { className: 'axl-note', role: 'status' }, t('strategyOnlyHint')) : null,
       body,
       h('p', { className: 'axl-note' }, t('quotaNote')),
     )

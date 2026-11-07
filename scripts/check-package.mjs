@@ -6,249 +6,386 @@
  * - package.json metadata/exports/peer deps are coherent;
  * - every TypeScript source under src/ has matching lib/ JavaScript and declaration output;
  * - no stale compiled files remain in lib/;
+ * - the browser half (`client.js`) exists, is parseable, carries its loader
+ *   markers, stays inside the 64 KB budget, is shrunk-safe (no key material) and
+ *   is **fresh** (not older than any of its inputs);
  * - the bundle patch, migration overlay, and locale files exist and are valid;
  * - the native addon exists for this host (warning by default; `--require-native`
  *   turns it into an error for release verification).
+ *
+ * Usage:
+ *   node scripts/check-package.mjs [--root <dir>] [--require-native] [--json]
+ *
+ * The pure validators below are exported so `test/unit/package-check.test.ts`
+ * can pin the rules and drive negative fixtures without depending on a build.
  */
 import { existsSync, readFileSync, readdirSync, statSync } from 'node:fs'
-import { join, relative } from 'node:path'
-import { fileURLToPath } from 'node:url'
+import { join, resolve } from 'node:path'
+import { fileURLToPath, pathToFileURL } from 'node:url'
 
-const root = fileURLToPath(new URL('..', import.meta.url))
-const requireNative = process.argv.includes('--require-native')
-const problems = []
-const warnings = []
-const notes = []
+/** Browser-half size budget; mirrored by scripts/build-client.mjs. */
+export const CLIENT_BUNDLE_BUDGET = 64_000
 
-function fail(message) {
-  problems.push(message)
-}
-function warn(message) {
-  warnings.push(message)
-}
-function readText(relativePath) {
-  return readFileSync(join(root, relativePath), 'utf8')
-}
-function fileExists(relativePath) {
-  try {
-    return statSync(join(root, relativePath)).isFile()
-  } catch {
-    return false
-  }
-}
-function listFiles(relativeDir, predicate = () => true) {
-  const absoluteDir = join(root, relativeDir)
-  if (!existsSync(absoluteDir)) return []
-  const found = []
-  for (const entry of readdirSync(absoluteDir, { withFileTypes: true })) {
-    const entryRelative = join(relativeDir, entry.name)
-    if (entry.isDirectory()) found.push(...listFiles(entryRelative, predicate))
-    else if (entry.isFile() && predicate(entryRelative)) found.push(entryRelative)
-  }
-  return found
-}
-
-// ---------------------------------------------------------------------------
-// package.json
-// ---------------------------------------------------------------------------
-let pkg
-try {
-  pkg = JSON.parse(readText('package.json'))
-} catch (error) {
-  console.error(`package:check failed: package.json is missing or invalid: ${error.message}`)
-  process.exit(1)
-}
-
-if (pkg.name !== '@harnessagent/anysearch-loop') fail(`package.json name must be "@harnessagent/anysearch-loop" (got "${pkg.name}")`)
-if (pkg.type !== 'module') fail('package.json must declare "type": "module"')
-if (typeof pkg.version !== 'string' || pkg.version.length === 0) fail('package.json must declare a version')
-
-const expectedExports = {
-  types: './lib/index.d.ts',
-  import: './lib/index.js',
-  default: './lib/index.js',
-}
-for (const [key, expected] of Object.entries(expectedExports)) {
-  const actual = pkg.exports?.['.']?.[key]
-  if (actual !== expected) fail(`package.json exports["."].${key} must be "${expected}" (got "${String(actual)}")`)
-}
-if (pkg.main !== 'lib/index.js') fail(`package.json main must be "lib/index.js" (got "${String(pkg.main)}")`)
-if (pkg.types !== 'lib/index.d.ts') fail(`package.json types must be "lib/index.d.ts" (got "${String(pkg.types)}")`)
-
-// Browser half: the settings page disappears silently when this export or the
-// dsh.client declaration is missing, so both are release-blocking.
-if (pkg.exports?.['./client'] !== './client.js') {
-  fail(`package.json exports["./client"] must be "./client.js" (got "${String(pkg.exports?.['./client'])}")`)
-}
-if (pkg.dsh?.client?.platform !== 'web') {
-  fail(`package.json dsh.client.platform must be "web" (got "${String(pkg.dsh?.client?.platform)}")`)
-}
-
-const requiredFilesEntries = ['lib/**/*.js', 'lib/**/*.d.ts', 'native/**/*.node', 'cordis.patch.yml', 'migration/**', 'locale/*.json', 'client.js']
-const filesEntries = Array.isArray(pkg.files) ? pkg.files : []
-if (filesEntries.length === 0) fail('package.json files must be a non-empty array')
-for (const required of requiredFilesEntries) {
-  if (!filesEntries.includes(required)) fail(`package.json files must include "${required}"`)
-}
-
-const expectedPeers = [
-  '@deepseek-ai/cordis',
-  '@deepseek-ai/dsh-credentials',
-  '@deepseek-ai/dsh-system-prompt',
-  '@deepseek-ai/dsh-tool-web',
-  '@deepseek-ai/dsh-tools',
-  '@deepseek-ai/dsh-web',
+/** Markers the DSH shell needs to load the settings section. */
+export const CLIENT_BUNDLE_MARKERS = [
+  '__ModuleLoader__.load(',
+  'settings.section',
+  "'anysearch-loop'",
+  "require('react')",
 ]
-for (const peer of expectedPeers) {
-  if (typeof pkg.peerDependencies?.[peer] !== 'string') fail(`package.json peerDependencies must declare "${peer}"`)
-}
-if (typeof pkg.dependencies?.['@deepseek-ai/schemastery'] !== 'string') {
-  fail('package.json dependencies must declare "@deepseek-ai/schemastery"')
-}
-if (typeof pkg.engines?.dsh !== 'string') fail('package.json engines.dsh must be declared')
-if (pkg.dsh?.bundle?.patch !== './cordis.patch.yml') fail('package.json dsh.bundle.patch must be "./cordis.patch.yml"')
 
-for (const script of ['build', 'build:ts', 'build:native', 'typecheck', 'package:check']) {
-  if (typeof pkg.scripts?.[script] !== 'string') fail(`package.json scripts must declare "${script}"`)
+/** Maximum bytes for one on-disk package document; unrelated to client.js. */
+
+/** Byte size of one client bundle text in UTF-8. */
+export function clientBundleBytes(text) {
+  return Buffer.byteLength(text, 'utf8')
 }
 
-// ---------------------------------------------------------------------------
-// Required shipped files
-// ---------------------------------------------------------------------------
-const requiredArtifacts = [
-  'lib/index.js',
-  'lib/index.d.ts',
-  'client.js',
-  'cordis.patch.yml',
-  'migration/disable-anysearch.patch.yml',
-  'locale/en.json',
-  'locale/zh.json',
-  'README.md',
-  'LICENSE',
-  'NOTICE',
-]
-for (const artifact of requiredArtifacts) {
-  if (!fileExists(artifact)) fail(`missing required artifact: ${artifact} (run pnpm build)`)
-}
+/**
+ * Validate package.json for the DSH package contract.
+ *
+ * @param {Record<string, any>} pkg - parsed package.json.
+ * @returns {string[]} problems (empty means valid).
+ */
+export function validatePackageManifest(pkg) {
+  const problems = []
+  const fail = (message) => problems.push(message)
 
-// ---------------------------------------------------------------------------
-// Browser half (client.js)
-// ---------------------------------------------------------------------------
-const CLIENT_BUNDLE_BUDGET = 64_000
-if (fileExists('client.js')) {
-  const clientBundle = readText('client.js')
-  const clientBytes = statSync(join(root, 'client.js')).size
-  if (clientBytes > CLIENT_BUNDLE_BUDGET) {
-    fail(`client.js is ${clientBytes} bytes; budget is ${CLIENT_BUNDLE_BUDGET}`)
+  if (pkg?.name !== '@harnessagent/anysearch-loop') fail(`package.json name must be "@harnessagent/anysearch-loop" (got "${pkg?.name}")`)
+  if (pkg?.type !== 'module') fail('package.json must declare "type": "module"')
+  if (typeof pkg?.version !== 'string' || pkg.version.length === 0) fail('package.json must declare a version')
+
+  const expectedExports = {
+    types: './lib/index.d.ts',
+    import: './lib/index.js',
+    default: './lib/index.js',
   }
-  for (const needle of ['__ModuleLoader__.load(', 'settings.section', "'anysearch-loop'", "require('react')"]) {
-    if (!clientBundle.includes(needle)) fail(`client.js is missing required marker: ${needle}`)
+  for (const [key, expected] of Object.entries(expectedExports)) {
+    const actual = pkg?.exports?.['.']?.[key]
+    if (actual !== expected) fail(`package.json exports["."].${key} must be "${expected}" (got "${String(actual)}")`)
+  }
+  if (pkg?.main !== 'lib/index.js') fail(`package.json main must be "lib/index.js" (got "${String(pkg?.main)}")`)
+  if (pkg?.types !== 'lib/index.d.ts') fail(`package.json types must be "lib/index.d.ts" (got "${String(pkg?.types)}")`)
+
+  // Browser half: the settings page disappears silently when this export or the
+  // dsh.client declaration is missing, so both are release-blocking.
+  if (pkg?.exports?.['./client'] !== './client.js') {
+    fail(`package.json exports["./client"] must be "./client.js" (got "${String(pkg?.exports?.['./client'])}")`)
+  }
+  if (pkg?.dsh?.client?.platform !== 'web') {
+    fail(`package.json dsh.client.platform must be "web" (got "${String(pkg?.dsh?.client?.platform)}")`)
+  }
+
+  const requiredFilesEntries = [
+    'lib/**/*.js',
+    'lib/**/*.d.ts',
+    'native/**/*.node',
+    'cordis.patch.yml',
+    'migration/**',
+    'locale/*.json',
+    'client.js',
+  ]
+  const filesEntries = Array.isArray(pkg?.files) ? pkg.files : []
+  if (filesEntries.length === 0) fail('package.json files must be a non-empty array')
+  for (const required of requiredFilesEntries) {
+    if (!filesEntries.includes(required)) fail(`package.json files must include "${required}"`)
+  }
+
+  const expectedPeers = [
+    '@deepseek-ai/cordis',
+    '@deepseek-ai/dsh-credentials',
+    '@deepseek-ai/dsh-system-prompt',
+    '@deepseek-ai/dsh-tool-web',
+    '@deepseek-ai/dsh-tools',
+    '@deepseek-ai/dsh-web',
+  ]
+  for (const peer of expectedPeers) {
+    if (typeof pkg?.peerDependencies?.[peer] !== 'string') fail(`package.json peerDependencies must declare "${peer}"`)
+  }
+  if (typeof pkg?.dependencies?.['@deepseek-ai/schemastery'] !== 'string') {
+    fail('package.json dependencies must declare "@deepseek-ai/schemastery"')
+  }
+  if (typeof pkg?.engines?.dsh !== 'string') fail('package.json engines.dsh must be declared')
+  if (pkg?.dsh?.bundle?.patch !== './cordis.patch.yml') fail('package.json dsh.bundle.patch must be "./cordis.patch.yml"')
+
+  for (const script of ['build', 'build:ts', 'build:native', 'typecheck', 'package:check']) {
+    if (typeof pkg?.scripts?.[script] !== 'string') fail(`package.json scripts must declare "${script}"`)
+  }
+  return problems
+}
+
+/**
+ * Validate the emitted browser bundle: budget, loader markers, parseability and
+ * the absence of API-key shaped strings.
+ *
+ * @param {{ text: string, bytes?: number, maxBytes?: number }} input
+ * @returns {string[]} problems (empty means valid).
+ */
+export function validateClientBundle(input) {
+  const problems = []
+  const maxBytes = input.maxBytes ?? CLIENT_BUNDLE_BUDGET
+  const bytes = input.bytes ?? clientBundleBytes(input.text)
+  if (bytes > maxBytes) problems.push(`client.js is ${bytes} bytes; budget is ${maxBytes}`)
+  for (const needle of CLIENT_BUNDLE_MARKERS) {
+    if (!input.text.includes(needle)) problems.push(`client.js is missing required marker: ${needle}`)
   }
   try {
     // The shell evaluates this file as one classic script, not a module.
-    new Function(clientBundle) // eslint-disable-line no-new-func
+    new Function(input.text) // eslint-disable-line no-new-func
   } catch (error) {
-    fail(`client.js does not parse as a classic script: ${error instanceof Error ? error.message : String(error)}`)
+    problems.push(`client.js does not parse as a classic script: ${error instanceof Error ? error.message : String(error)}`)
   }
-  if (/as_sk_[A-Za-z0-9]{8,}/u.test(clientBundle)) fail('client.js must not carry API key material')
-  notes.push(`client bundle: client.js (${clientBytes} bytes)`)
+  if (/as_sk_[A-Za-z0-9]{8,}/u.test(input.text)) problems.push('client.js must not carry API key material')
+  return problems
+}
+
+/**
+ * Freshness rule: client.js must be at least as new as every input that is
+ * concatenated into it. A stale bundle ships an old settings page while the
+ * package check stays green otherwise, so this is a failure, not a warning.
+ *
+ * @param {{ clientMtimeMs: number, inputs: Array<{ path: string, mtimeMs: number }> }} input
+ * @returns {string[]} problems (empty means fresh).
+ */
+export function validateClientFreshness(input) {
+  const stale = input.inputs
+    .filter((entry) => entry.mtimeMs > input.clientMtimeMs)
+    .sort((left, right) => right.mtimeMs - left.mtimeMs)
+  if (stale.length === 0) return []
+  const newest = stale[0]
+  const extra = stale.length > 1 ? ` (+${stale.length - 1} more)` : ''
+  return [
+    `client.js is stale: ${newest.path} is newer than client.js${extra}; run pnpm build:client`,
+  ]
+}
+
+/**
+ * Collect the files concatenated into the browser half: the shared rule/schema
+ * modules plus every client source, with their compiled counterparts.
+ *
+ * @param {(path: string) => number | undefined} mtime - mtime lookup (undefined = missing).
+ * @returns {Array<{ path: string, mtimeMs: number }>}
+ */
+export function collectClientInputs(mtime) {
+  const candidates = ['src/endpoint-rules.ts', 'src/pool-schema.ts']
+  for (const directory of ['src/client']) {
+    const walk = (current) => {
+      let entries
+      try {
+        entries = readdirSync(join(ROOT, current), { withFileTypes: true })
+      } catch {
+        return
+      }
+      for (const entry of entries) {
+        const next = join(current, entry.name).split('\\').join('/')
+        if (entry.isDirectory()) walk(next)
+        else if (entry.isFile() && entry.name.endsWith('.ts')) candidates.push(next)
+      }
+    }
+    walk(directory)
+  }
+  const inputs = []
+  for (const candidate of candidates) {
+    const mtimeMs = mtime(candidate)
+    if (mtimeMs !== undefined) inputs.push({ path: candidate, mtimeMs })
+    // The compiled sibling is what build-client actually concatenates.
+    const compiled = candidate.startsWith('src/client/')
+      ? candidate.replace(/^src\/client\//u, 'lib/client/').replace(/\.ts$/u, '.js')
+      : candidate.replace(/^src\//u, 'lib/').replace(/\.ts$/u, '.js')
+    const compiledMtime = mtime(compiled)
+    if (compiledMtime !== undefined) inputs.push({ path: compiled, mtimeMs: compiledMtime })
+  }
+  return inputs
 }
 
 // ---------------------------------------------------------------------------
-// Build completeness / stale output
+// CLI
 // ---------------------------------------------------------------------------
-const sourceFiles = listFiles('src', (file) => file.endsWith('.ts'))
-if (sourceFiles.length === 0) fail('src/ contains no TypeScript sources')
-for (const source of sourceFiles) {
-  const relativeSource = relative('src', source)
-  const compiledJs = join('lib', relativeSource.replace(/\.ts$/u, '.js'))
-  const compiledDts = join('lib', relativeSource.replace(/\.ts$/u, '.d.ts'))
-  if (!fileExists(compiledJs)) fail(`missing compiled output ${compiledJs} for ${source}`)
-  if (!fileExists(compiledDts)) fail(`missing declaration output ${compiledDts} for ${source}`)
-}
-const compiledFiles = listFiles('lib')
-const expectedCompiled = new Set()
-for (const source of sourceFiles) {
-  const relativeSource = relative('src', source)
-  expectedCompiled.add(join('lib', relativeSource.replace(/\.ts$/u, '.js')))
-  expectedCompiled.add(join('lib', relativeSource.replace(/\.ts$/u, '.d.ts')))
-}
-for (const compiled of compiledFiles) {
-  if (!expectedCompiled.has(compiled)) fail(`stale compiled artifact with no source counterpart: ${compiled}`)
-  if ((compiled.endsWith('.ts') && !compiled.endsWith('.d.ts')) || compiled.endsWith('.map')) {
-    fail(`unexpected build artifact: ${compiled}`)
-  }
-}
-notes.push(`${sourceFiles.length} source file(s), ${compiledFiles.length} compiled artifact(s)`)
+const ROOT = resolveRoot()
 
-// ---------------------------------------------------------------------------
-// Bundle patch, migration overlay
-// ---------------------------------------------------------------------------
-if (fileExists('cordis.patch.yml')) {
-  const patch = readText('cordis.patch.yml')
-  for (const expected of [
-    'id: web',
-    'searchProvider: anysearch',
-    'fetchProvider: anysearch',
-    'web-search-anysearch-loop',
-    pkg.name,
-  ]) {
-    if (!patch.includes(expected)) fail(`cordis.patch.yml must reference "${expected}"`)
-  }
-}
-if (fileExists('migration/disable-anysearch.patch.yml')) {
-  const migration = readText('migration/disable-anysearch.patch.yml')
-  for (const expected of ['web-search-anysearch', 'disabled: true']) {
-    if (!migration.includes(expected)) fail(`migration/disable-anysearch.patch.yml must reference "${expected}"`)
-  }
+/** Resolve `--root`, defaulting to the repository root containing this script. */
+function resolveRoot() {
+  const index = process.argv.indexOf('--root')
+  const value = index >= 0 ? process.argv[index + 1] : undefined
+  return value === undefined ? fileURLToPath(new URL('..', import.meta.url)) : resolve(value)
 }
 
-// ---------------------------------------------------------------------------
-// Locale files
-// ---------------------------------------------------------------------------
-for (const localeFile of ['locale/en.json', 'locale/zh.json']) {
-  if (!fileExists(localeFile)) continue
+/** Run the full package check. Exported for tests; stops on fatal I/O errors. */
+export function main() {
+  const requireNative = process.argv.includes('--require-native')
+  const json = process.argv.includes('--json')
+  if (process.argv.includes('--help') || process.argv.includes('-h')) {
+    process.stdout.write('usage: check-package.mjs [--root <dir>] [--require-native] [--json]\n')
+    return 0
+  }
+  const problems = []
+  const warnings = []
+  const notes = []
+
+  const fail = (message) => problems.push(message)
+  const warn = (message) => warnings.push(message)
+  const readText = (relativePath) => readFileSync(join(ROOT, relativePath), 'utf8')
+  const fileExists = (relativePath) => {
+    try {
+      return statSync(join(ROOT, relativePath)).isFile()
+    } catch {
+      return false
+    }
+  }
+  const mtimeOf = (relativePath) => {
+    try {
+      return statSync(join(ROOT, relativePath)).mtimeMs
+    } catch {
+      return undefined
+    }
+  }
+  const listFiles = (relativeDir, predicate = () => true) => {
+    const absoluteDir = join(ROOT, relativeDir)
+    if (!existsSync(absoluteDir)) return []
+    // ROOT is module-level so `collectClientInputs` can read it; both share one
+    // resolved root for the duration of one CLI run.
+    const found = []
+    const walk = (current) => {
+      for (const entry of readdirSync(join(ROOT, current), { withFileTypes: true })) {
+        const entryRelative = join(current, entry.name).split('\\').join('/')
+        if (entry.isDirectory()) walk(entryRelative)
+        else if (entry.isFile() && predicate(entryRelative)) found.push(entryRelative)
+      }
+    }
+    walk(relativeDir)
+    return found
+  }
+
+  // package.json
+  let pkg
   try {
-    const locale = JSON.parse(readText(localeFile))
-    if (typeof locale?.meta?.title !== 'string' || locale.meta.title.length === 0) {
-      fail(`${localeFile} must contain a non-empty meta.title`)
-    }
-    if (typeof locale?.meta?.description !== 'string' || locale.meta.description.length === 0) {
-      fail(`${localeFile} must contain a non-empty meta.description`)
-    }
+    pkg = JSON.parse(readText('package.json'))
   } catch (error) {
-    fail(`${localeFile} is not valid JSON: ${error.message}`)
+    const message = `package:check failed: package.json is missing or invalid: ${error.message}`
+    if (json) process.stdout.write(JSON.stringify({ ok: false, problems: [message], warnings, notes }, null, 2) + '\n')
+    else process.stderr.write(message + '\n')
+    return 1
   }
+  for (const problem of validatePackageManifest(pkg)) fail(problem)
+
+  // Required shipped files
+  const requiredArtifacts = [
+    'lib/index.js',
+    'lib/index.d.ts',
+    'client.js',
+    'cordis.patch.yml',
+    'migration/disable-anysearch.patch.yml',
+    'locale/en.json',
+    'locale/zh.json',
+    'README.md',
+    'LICENSE',
+    'NOTICE',
+  ]
+  for (const artifact of requiredArtifacts) {
+    if (!fileExists(artifact)) fail(`missing required artifact: ${artifact} (run pnpm build)`)
+  }
+
+  // Browser half
+  if (fileExists('client.js')) {
+    const clientBundle = readText('client.js')
+    const clientBytes = statSync(join(ROOT, 'client.js')).size
+    for (const problem of validateClientBundle({ text: clientBundle, bytes: clientBytes })) fail(problem)
+    const clientMtime = mtimeOf('client.js')
+    if (clientMtime !== undefined) {
+      const inputs = collectClientInputs(mtimeOf)
+      if (inputs.length === 0) notes.push('client bundle freshness: no client inputs found to compare')
+      else for (const problem of validateClientFreshness({ clientMtimeMs: clientMtime, inputs })) fail(problem)
+    }
+    notes.push(`client bundle: client.js (${clientBytes} bytes)`)
+  }
+
+  // Build completeness / stale output
+  const sourceFiles = listFiles('src', (file) => file.endsWith('.ts'))
+  if (sourceFiles.length === 0) fail('src/ contains no TypeScript sources')
+  for (const source of sourceFiles) {
+    const relativeSource = source.replace(/^src\//u, '')
+    const compiledJs = `lib/${relativeSource.replace(/\.ts$/u, '.js')}`
+    const compiledDts = `lib/${relativeSource.replace(/\.ts$/u, '.d.ts')}`
+    if (!fileExists(compiledJs)) fail(`missing compiled output ${compiledJs} for ${source}`)
+    if (!fileExists(compiledDts)) fail(`missing declaration output ${compiledDts} for ${source}`)
+  }
+  const compiledFiles = listFiles('lib')
+  const expectedCompiled = new Set()
+  for (const source of sourceFiles) {
+    const relativeSource = source.replace(/^src\//u, '')
+    expectedCompiled.add(`lib/${relativeSource.replace(/\.ts$/u, '.js')}`)
+    expectedCompiled.add(`lib/${relativeSource.replace(/\.ts$/u, '.d.ts')}`)
+  }
+  for (const compiled of compiledFiles) {
+    if (!expectedCompiled.has(compiled)) fail(`stale compiled artifact with no source counterpart: ${compiled}`)
+    if ((compiled.endsWith('.ts') && !compiled.endsWith('.d.ts')) || compiled.endsWith('.map')) {
+      fail(`unexpected build artifact: ${compiled}`)
+    }
+  }
+  notes.push(`${sourceFiles.length} source file(s), ${compiledFiles.length} compiled artifact(s)`)
+
+  // Bundle patch / migration overlay
+  if (fileExists('cordis.patch.yml')) {
+    const patch = readText('cordis.patch.yml')
+    for (const expected of ['id: web', 'searchProvider: anysearch', 'fetchProvider: anysearch', 'web-search-anysearch-loop', pkg.name]) {
+      if (!patch.includes(expected)) fail(`cordis.patch.yml must reference "${expected}"`)
+    }
+  }
+  if (fileExists('migration/disable-anysearch.patch.yml')) {
+    const migration = readText('migration/disable-anysearch.patch.yml')
+    for (const expected of ['web-search-anysearch', 'disabled: true']) {
+      if (!migration.includes(expected)) fail(`migration/disable-anysearch.patch.yml must reference "${expected}"`)
+    }
+  }
+
+  // Locale files
+  for (const localeFile of ['locale/en.json', 'locale/zh.json']) {
+    if (!fileExists(localeFile)) continue
+    try {
+      const locale = JSON.parse(readText(localeFile))
+      if (typeof locale?.meta?.title !== 'string' || locale.meta.title.length === 0) {
+        fail(`${localeFile} must contain a non-empty meta.title`)
+      }
+      if (typeof locale?.meta?.description !== 'string' || locale.meta.description.length === 0) {
+        fail(`${localeFile} must contain a non-empty meta.description`)
+      }
+    } catch (error) {
+      fail(`${localeFile} is not valid JSON: ${error.message}`)
+    }
+  }
+
+  // Native addon
+  const platformArch = `${process.platform}-${process.arch}`
+  const addonRelative = join('native', platformArch, 'anysearch_core.node')
+  const addonPath = join(ROOT, addonRelative)
+  if (!existsSync(addonPath)) {
+    const message = `native addon for ${platformArch} is not built: expected ${addonRelative} (run pnpm build:native)`
+    if (requireNative) fail(message)
+    else warn(message)
+  } else {
+    const size = statSync(addonPath).size
+    if (size === 0) fail(`native addon ${addonRelative} is empty`)
+    notes.push(`native addon: ${addonRelative} (${size} bytes)`)
+    for (const file of listFiles('native')) {
+      if (!file.endsWith('.node')) fail(`unexpected file under native/: ${file}`)
+    }
+  }
+
+  // Report
+  if (json) {
+    process.stdout.write(JSON.stringify({ ok: problems.length === 0, problems, warnings, notes }, null, 2) + '\n')
+  } else {
+    for (const note of notes) console.log(`package:check note: ${note}`)
+    for (const warning of warnings) console.warn(`package:check warning: ${warning}`)
+    for (const problem of problems) console.error(`package:check error: ${problem}`)
+    if (problems.length > 0) console.error(`package:check failed with ${problems.length} problem(s).`)
+    else console.log(`package:check ok (${warnings.length} warning(s))`)
+  }
+  return problems.length > 0 ? 1 : 0
 }
 
-// ---------------------------------------------------------------------------
-// Native addon
-// ---------------------------------------------------------------------------
-const platformArch = `${process.platform}-${process.arch}`
-const addonRelative = join('native', platformArch, 'anysearch_core.node')
-const addonPath = join(root, addonRelative)
-if (!existsSync(addonPath)) {
-  const message = `native addon for ${platformArch} is not built: expected ${addonRelative} (run pnpm build:native)`
-  if (requireNative) fail(message)
-  else warn(message)
-} else {
-  const size = statSync(addonPath).size
-  if (size === 0) fail(`native addon ${addonRelative} is empty`)
-  notes.push(`native addon: ${addonRelative} (${size} bytes)`)
-  const nativeFiles = listFiles('native')
-  for (const file of nativeFiles) {
-    if (!file.endsWith('.node')) fail(`unexpected file under native/: ${file}`)
-  }
+/** Execute the CLI only when this module is the process entry point. */
+const invokedDirectly = process.argv[1] !== undefined && import.meta.url === pathToFileURL(process.argv[1]).href
+if (invokedDirectly) {
+  process.exitCode = main()
 }
-
-// ---------------------------------------------------------------------------
-// Report
-// ---------------------------------------------------------------------------
-for (const note of notes) console.log(`package:check note: ${note}`)
-for (const warning of warnings) console.warn(`package:check warning: ${warning}`)
-if (problems.length > 0) {
-  for (const problem of problems) console.error(`package:check error: ${problem}`)
-  console.error(`package:check failed with ${problems.length} problem(s).`)
-  process.exit(1)
-}
-console.log(`package:check ok (${warnings.length} warning(s))`)

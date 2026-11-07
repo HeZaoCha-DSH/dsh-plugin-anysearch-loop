@@ -201,7 +201,7 @@ describe('architecture guard: request path has no synchronous filesystem I/O', (
     expect(bootstrap.match(new RegExp(SYNC_FS_WRITE_CALL.source, 'gu')) ?? []).toEqual([])
     expect(bootstrap).toContain('new TelemetryPersister(')
     expect(bootstrap).toContain('persister.schedule()')
-    expect(bootstrap).toContain('onFlush: () => persister.flush()')
+    expect(bootstrap).toContain('await persister.flush()')
   })
 })
 
@@ -336,40 +336,51 @@ describe('architecture guard: documented budgets match test assertions', () => {
 
   it('documents the same performance budgets in both documents', () => {
     // Both documents use Markdown tables, so check the numeric budget tokens
-    // rather than a contiguous sentence.
+    // rather than a contiguous sentence. TEST-PLAN spells the strict ratio as
+    // "ratio < 1.10" while AI-DEVELOPMENT keeps the "< 10%" phrasing.
     for (const budget of ['10µs', '1ms', '< 10%', '< 10MB', 'HMR 20 次']) {
       expect(development, `AI-DEVELOPMENT.md must document ${budget}`).toContain(budget)
     }
-    for (const budget of ['10µs', '1ms', '< 10%', '< 10MB', 'HMR 20 次']) {
+    for (const budget of ['10µs', '< 1ms', '1.10', '< 10MB', 'HMR 20 次', '105 B/op']) {
       expect(testPlan, `TEST-PLAN.md must document ${budget}`).toContain(budget)
     }
   })
 
-  it('keeps every deviation from the documented budget declared here', () => {
-    // Documented: quotaSnapshot p95 < 1 ms, search overhead < 10%, 0 soak failures.
-    // Current assertions are intentionally wider while the baseline is re-measured
-    // (Phase 2 tightens them). Any change to these numbers MUST update this list
-    // together with docs/TEST-PLAN.md §8 and docs/AI-DEVELOPMENT.md §8.2.
-    const quotas = Number(/quotaSnapshotP95Ms:\s*(\d+(?:\.\d+)?)/u.exec(perf)?.[1] ?? Number.NaN)
-    const quotaMultiplier = Number(
-      /toBeLessThan\(BUDGETS\.quotaSnapshotP95Ms \* (\d+(?:\.\d+)?)\)/u.exec(perf)?.[1] ?? Number.NaN,
-    )
-    const overhead = Number(/searchOverheadRatio:\s*(\d+(?:\.\d+)?)/u.exec(perf)?.[1] ?? Number.NaN)
-    const overheadMultiplier = Number(
-      /toBeLessThan\(BUDGETS\.searchOverheadRatio \* (\d+(?:\.\d+)?)\)/u.exec(perf)?.[1] ?? Number.NaN,
-    )
-    const retryRatio = Number(
-      /expect\(retries\)\.toBeLessThan\(BUDGETS\.rssOperations \* (\d+(?:\.\d+)?)\)/u.exec(perf)?.[1] ??
-        Number.NaN,
-    )
-    const soakFailureRate = Number(/const maxFailureRate = (\d+(?:\.\d+)?)/u.exec(soak)?.[1] ?? Number.NaN)
+  it('asserts the documented budgets strictly (no tolerance multipliers)', () => {
+    // Documented (docs/TEST-PLAN.md §8 / docs/AI-DEVELOPMENT.md §8.2):
+    //   quotaSnapshot p95 < 1 ms; search ratio < 1.10; 100k heap < 10 MB;
+    //   soak 0 failures, <= 105 B/op on long runs, 10 MB absolute on short runs.
+    // Phase 2 removed the ×5/×4/perf-retry/5%-soak tolerances; they must not creep
+    // back in. Any number change must also update the two documents above.
+    expect(perf).toMatch(/quotaSnapshotP95Ms:\s*1[,}]/u)
+    expect(perf).toMatch(/searchOverheadRatio:\s*1\.1[,}]/u)
+    expect(perf).toContain('expect(p95).toBeLessThan(BUDGETS.quotaSnapshotP95Ms)')
+    expect(perf).not.toMatch(/quotaSnapshotP95Ms \*/u)
+    expect(perf).toContain('expect(ratio).toBeLessThan(BUDGETS.searchOverheadRatio)')
+    expect(perf).not.toMatch(/searchOverheadRatio \*/u)
+    expect(perf).toMatch(/heapGrowthBytes:\s*10 \* 1024 \* 1024/u)
+    expect(perf).toContain('expect(heapGrowth).toBeLessThan(BUDGETS.heapGrowthBytes)')
+    // No transient-retry tolerance machinery may come back into the harness.
+    expect(perf).not.toMatch(/expect\(retries\)/u)
+    expect(perf).not.toMatch(/attempt >= 3/u)
+    expect(perf).not.toMatch(/code !== 'internal'/u)
+    expect(perf).not.toMatch(/setTimeout\(resolve, 25\)/u)
+    expect(perf).toContain("server.setScenario('success-open')")
+    expect(perf).not.toMatch(/setScenario\(\s*'error/u)
 
-    expect(quotas).toBe(1)
-    expect(quotaMultiplier).toBe(5) // PERF-01 deviation: documented 1 ms, asserted 5 ms
-    expect(overhead).toBe(1.1)
-    expect(overheadMultiplier).toBe(4) // PERF-02 deviation: documented 1.1, asserted 4.4
-    expect(retryRatio).toBe(0.2) // PERF-03 deviation: transient internal retries tolerated
-    expect(soakFailureRate).toBe(0.05) // SOAK-01 deviation: documented 0 failures, asserted <=5%
+    expect(soak).toContain('expect(failures).toBe(BUDGETS.failures)')
+    expect(soak).not.toMatch(/maxFailureRate/u)
+    expect(soak).toMatch(/bytesPerOp:\s*105/u)
+    expect(soak).toMatch(/absoluteRssBytes:\s*10 \* 1024 \* 1024/u)
+    expect(soak).toContain('expect(rssGrowth).toBeLessThan(BUDGETS.absoluteRssBytes)')
+    expect(soak).toContain("server.setScenario('success-open')")
+
+    for (const doc of [development, testPlan]) {
+      expect(doc).toContain('< 1ms')
+      expect(doc).toContain('< 10MB')
+    }
+    expect(testPlan).toMatch(/105 B\/op/u)
+    expect(testPlan).toMatch(/0 失败|0 failures|0 panic/iu)
   })
 })
 

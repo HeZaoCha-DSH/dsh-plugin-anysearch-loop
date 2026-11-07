@@ -25,6 +25,7 @@ import {
   validatePoolDocument,
   type PoolDocument,
 } from './pool-schema.js'
+import { withPoolLock, type PoolLockOptions } from './pool-lock.js'
 
 /**
  * Upper bound for one on-disk pool document.
@@ -111,6 +112,7 @@ async function renameWithRetry(temp: string, file: string): Promise<void> {
 interface CachedRead {
   key: string
   document: PoolDocument
+  status: PoolInspection['status']
 }
 
 /** Outcome of one asynchronous inspection of the pool file. */
@@ -125,6 +127,12 @@ export interface PoolInspection {
   warning?: string
 }
 
+/** Test seams for {@link PoolStore}. */
+export interface PoolStoreOptions {
+  /** Cross-process lock budgets/clock; production uses the module defaults. */
+  lock?: PoolLockOptions
+}
+
 /** One pool document on disk, with a cheap change fingerprint. */
 export class PoolStore {
   private cached: CachedRead | undefined
@@ -132,9 +140,13 @@ export class PoolStore {
   private readonly warnings: string[] = []
   /** Serializes async writes so revisions stay unique and Windows rename is safe. */
   private writeQueue: Promise<unknown> = Promise.resolve()
+  /** Outcome of the last read/inspection; `missing` until a file is seen. */
+  private lastStatus: PoolInspection['status'] = 'missing'
+  private readonly lockOptions: PoolLockOptions
 
-  constructor(file: string) {
+  constructor(file: string, options: PoolStoreOptions = {}) {
     this.file = file
+    this.lockOptions = options.lock ?? {}
   }
 
   /** Non-fatal problems seen while loading (corrupt file recovery). */
@@ -158,10 +170,15 @@ export class PoolStore {
    */
   read(): PoolDocument {
     const key = this.fingerprint()
-    if (this.cached !== undefined && this.cached.key === key) return this.cached.document
+    if (this.cached !== undefined && this.cached.key === key) {
+      this.lastStatus = this.cached.status
+      return this.cached.document
+    }
     let document = emptyPoolDocument()
+    let status: PoolInspection['status'] = 'missing'
     if (key !== 'missing') {
       if (this.sizeOf(key) > MAX_POOL_DOCUMENT_BYTES) {
+        status = 'corrupt'
         this.warn(
           `pool document at ${this.file} exceeds ${MAX_POOL_DOCUMENT_BYTES} bytes; using an empty pool`,
         )
@@ -170,16 +187,20 @@ export class PoolStore {
           const parsed: unknown = JSON.parse(readFileSync(this.file, 'utf8'))
           const result = validatePoolDocument(parsed)
           if (result.ok) {
+            status = 'ok'
             document = result.document
           } else {
+            status = 'corrupt'
             this.warn(`pool document at ${this.file} is invalid; using an empty pool`)
           }
         } catch {
+          status = 'corrupt'
           this.warn(`pool document at ${this.file} could not be read; using an empty pool`)
         }
       }
     }
-    this.cached = { key, document }
+    this.lastStatus = status
+    this.cached = { key, document, status }
     return document
   }
 
@@ -201,8 +222,12 @@ export class PoolStore {
    */
   async inspectAsync(): Promise<PoolInspection> {
     const fingerprint = await this.fingerprintAsync()
-    if (fingerprint === 'missing') return { status: 'missing', fingerprint }
+    if (fingerprint === 'missing') {
+      this.lastStatus = 'missing'
+      return { status: 'missing', fingerprint }
+    }
     if (this.sizeOf(fingerprint) > MAX_POOL_DOCUMENT_BYTES) {
+      this.lastStatus = 'corrupt'
       return {
         status: 'corrupt',
         fingerprint,
@@ -213,19 +238,38 @@ export class PoolStore {
       const parsed: unknown = JSON.parse(await readFile(this.file, 'utf8'))
       const result = validatePoolDocument(parsed)
       if (!result.ok) {
+        this.lastStatus = 'corrupt'
         const paths = [...new Set(result.fields.map((field) => field.path).filter((path) => path.length > 0))]
         const detail = paths.length === 0 ? '' : ` (${paths.slice(0, 5).join(', ')})`
         return { status: 'corrupt', fingerprint, warning: `is invalid${detail}` }
       }
-      this.cached = { key: fingerprint, document: result.document }
+      this.lastStatus = 'ok'
+      this.cached = { key: fingerprint, document: result.document, status: 'ok' }
       return { status: 'ok', document: result.document, fingerprint }
     } catch (error) {
+      this.lastStatus = 'corrupt'
       return {
         status: 'corrupt',
         fingerprint,
         warning: `could not be read: ${error instanceof Error ? error.message : String(error)}`,
       }
     }
+  }
+
+  /**
+   * Outcome of the most recent read/inspection.
+   *
+   * `ok` means a valid document is on disk (possibly with zero endpoints:
+   * strategy-only); `missing` means there is no file; `corrupt` means the file
+   * exists but cannot be used and the last good snapshot must keep serving.
+   */
+  lastReadStatus(): PoolInspection['status'] {
+    return this.lastStatus
+  }
+
+  /** Whether any document file exists (valid or not); cheap startup probe. */
+  hasDocument(): boolean {
+    return this.fingerprint() !== 'missing'
   }
 
   /** Whether the stored document has any endpoint at all. */
@@ -260,6 +304,7 @@ export class PoolStore {
       throw error
     }
     this.cached = undefined
+    this.lastStatus = 'ok'
     return next
   }
 
@@ -284,14 +329,29 @@ export class PoolStore {
    */
   async writeAsync(document: PoolDocument, expectedRevision?: number): Promise<PoolDocument> {
     const run = this.writeQueue.then(
-      () => this.writeOnceAsync(document, expectedRevision),
-      () => this.writeOnceAsync(document, expectedRevision),
+      () => this.writeLockedAsync(document, expectedRevision),
+      () => this.writeLockedAsync(document, expectedRevision),
     )
     this.writeQueue = run.then(
       () => undefined,
       () => undefined,
     )
     return run
+  }
+
+  /**
+   * Critical section: hold the cross-process lock for the whole
+   * inspect → temp-write → rename sequence.
+   *
+   * The lock is what makes the CAS strict across processes (page save vs CLI):
+   * the second writer either observes the new revision and conflicts, or fails
+   * with {@link PoolLockTimeoutError} after the bounded wait.
+   */
+  private async writeLockedAsync(
+    document: PoolDocument,
+    expectedRevision: number | undefined,
+  ): Promise<PoolDocument> {
+    return withPoolLock(this.file, () => this.writeOnceAsync(document, expectedRevision), this.lockOptions)
   }
 
   private async writeOnceAsync(document: PoolDocument, expectedRevision: number | undefined): Promise<PoolDocument> {
@@ -320,6 +380,7 @@ export class PoolStore {
     // the rename and a stat would pin the cache to the external document while the
     // cache value is ours, hiding every later external change. The next read stats.
     this.cached = undefined
+    this.lastStatus = 'ok'
     return next
   }
 

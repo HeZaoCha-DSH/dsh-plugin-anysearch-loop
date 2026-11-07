@@ -269,7 +269,8 @@ describe('anysearch_quota', () => {
 
     const text = renderToolContent(definition, {}, value)
     const lines = text.split('\n')
-    expect(lines[0]).toContain('estimated')
+    // The fixture has one estimated and one 402-authoritative account.
+    expect(lines[0]).toContain('mixed')
     expect(lines[0]).toContain(value.resetAt)
     expect(text).toContain('used 120/1000')
     expect(text).toContain('estimated remaining 880')

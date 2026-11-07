@@ -10,7 +10,7 @@
 export const ANYSEARCH_TOOL_TIMEOUT_MS = 60_000
 
 /** Cooperative deadline for `anysearch_quota` (probe may issue one search per endpoint). */
-export const ANYSEARCH_QUOTA_TOOL_TIMEOUT_MS = 20_000
+export const ANYSEARCH_QUOTA_TOOL_TIMEOUT_MS = 60_000
 
 /** Initial model-visible content budget; deployment config may replace it. */
 export const DEFAULT_MAX_RENDERED_CONTENT_CHARS = 12_000

@@ -30,6 +30,10 @@ pub enum ErrorCode {
     NetworkError,
     /// Connect, request or total operation timeout.
     Timeout,
+    /// No endpoint is eligible for configuration reasons (for example every
+    /// configured endpoint is disabled). This is a local pool state, not a
+    /// programming error: it must never surface as [`Self::Internal`].
+    NoEligibleEndpoint,
     /// Serialization, state or binding failure.
     Internal,
 }
@@ -46,6 +50,7 @@ impl ErrorCode {
             Self::UpstreamError => "upstream_error",
             Self::NetworkError => "network_error",
             Self::Timeout => "timeout",
+            Self::NoEligibleEndpoint => "no_eligible_endpoint",
             Self::Internal => "internal",
         }
     }
@@ -301,5 +306,13 @@ mod tests {
         assert!(!ErrorCode::QuotaExhausted.may_backoff());
         assert!(ErrorCode::Timeout.may_backoff());
         assert!(!ErrorCode::InvalidRequest.may_rotate());
+        // A local "no eligible endpoint" pool state is a configuration error,
+        // never an internal programming error, and is not retried/rotated.
+        assert_eq!(
+            ErrorCode::NoEligibleEndpoint.as_str(),
+            "no_eligible_endpoint"
+        );
+        assert!(!ErrorCode::NoEligibleEndpoint.may_rotate());
+        assert!(!ErrorCode::NoEligibleEndpoint.may_backoff());
     }
 }

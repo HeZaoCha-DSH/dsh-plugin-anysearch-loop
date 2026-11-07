@@ -40,12 +40,27 @@ import {
   type SearchResult,
   type SubDomainsResult,
 } from './engine.js'
+import type { LogEventInput } from './observability/log.js'
 
 /** Default bounded wait for in-flight operations before a swap/dispose. */
 export const DEFAULT_DRAIN_TIMEOUT_MS = 5_000
 
 /** Retry window for a degraded engine before a later call may rebuild again. */
 export const DEGRADED_RETRY_MS = 1_000
+
+/**
+ * How often a single call re-resolves its target when a swap keeps starting
+ * between `ready()` and the in-flight registration.
+ *
+ * A settings change is human-paced, so this bound is only hit by a pathological
+ * external writer; after it the holder refuses the call instead of spinning.
+ */
+export const MAX_TARGET_RESOLVE_ATTEMPTS = 3
+
+/** Structural sink for structured holder events (`src/observability/log.ts`). */
+export interface EngineLogSink {
+  emit(event: LogEventInput): boolean
+}
 
 /** Options for {@link SwappableEngine}. */
 export interface SwappableEngineOptions {
@@ -84,6 +99,8 @@ export interface SwappableEngineOptions {
   rebuildPrevious?: () => Promise<Engine>
   /** Bounded wait for in-flight operations on swap/dispose; defaults to 5 s. */
   drainTimeoutMs?: number
+  /** Structured event sink for swap/degrade observability (optional). */
+  log?: EngineLogSink
   /** Observability hook for a failed swap; never fails a request. */
   onSwapError?: (error: unknown) => void
   /** Observability hook for a failed refresh/signature probe; never fails a request. */
@@ -198,14 +215,7 @@ export class SwappableEngine implements Engine {
     operation: (engine: Engine) => Promise<T>,
     context: EngineCallContext,
   ): Promise<T> {
-    this.assertAccepting()
-    const target = await this.resolveTarget()
-    // `resolveTarget()` may have awaited a swap or the dispose gate; re-check so a
-    // call never starts on an engine that is already being released.
-    this.assertAccepting()
-    this.active += 1
-    const requestId = context.requestId
-    if (requestId.length > 0) this.routed.set(requestId, target)
+    const { target, requestId } = await this.beginOperation(context)
     try {
       return await operation(target)
     } finally {
@@ -216,6 +226,24 @@ export class SwappableEngine implements Engine {
   }
 
   /**
+   * Resolve the target engine and register the call as in flight.
+   *
+   * The registration must be atomic with the final target check: there is no
+   * await between `active += 1` and this function returning, so a swap can never
+   * drain an empty in-flight set while this call is already committed to the
+   * engine it is about to use.
+   */
+  private async beginOperation(context: EngineCallContext): Promise<{ target: Engine; requestId: string }> {
+    this.assertAccepting()
+    const target = await this.resolveTarget()
+    this.assertAccepting()
+    this.active += 1
+    const requestId = context.requestId
+    if (requestId.length > 0) this.routed.set(requestId, target)
+    return { target, requestId }
+  }
+
+  /**
    * Return the engine this call may use, closing the microtask window between
    * `ready()` resolving and the in-flight registration.
    *
@@ -223,12 +251,25 @@ export class SwappableEngine implements Engine {
    * continuation runs — `swap()` would drain with `active === 0`, release that
    * engine and rebuild. Using the stale target would route the call into a
    * closing core. Re-resolve until the returned engine is current and no swap is
-   * in flight; there is no await between the final check and `active += 1` in
-   * {@link run}, so the registration is atomic with respect to swaps.
+   * in flight; the bound keeps a pathological external writer from spinning the
+   * request forever.
    */
   private async resolveTarget(): Promise<Engine> {
     let target = await this.ready()
+    let attempts = 0
     while (this.swapping !== undefined || target !== this.current) {
+      if (attempts >= MAX_TARGET_RESOLVE_ATTEMPTS) {
+        if (this.swapping !== undefined) await this.swapping.catch(() => undefined)
+        if (this.swapping !== undefined) {
+          this.emitLog({ event: 'engine_target_unstable', attempts })
+          throw new AnySearchError('AnySearch engine is rebuilding too frequently; retry the request', {
+            code: 'internal',
+          })
+        }
+        target = this.current
+        break
+      }
+      attempts += 1
       if (this.swapping !== undefined) await this.swapping.catch(() => undefined)
       target = await this.ready()
     }
@@ -257,6 +298,7 @@ export class SwappableEngine implements Engine {
     try {
       await this.options.refresh?.()
     } catch (error) {
+      this.emitLog({ event: 'engine_refresh_failed', code: errorCodeOf(error) })
       this.options.onRefreshError?.(error)
     }
     const next = this.probeSignature()
@@ -291,6 +333,7 @@ export class SwappableEngine implements Engine {
     this.degraded = undefined
     // Same signature retry: clearing the failed baseline forces one rebuild.
     if (!signatureChanged) this.lastSignature = undefined
+    this.emitLog({ event: 'engine_degraded_retry' })
   }
 
   /** Actionable error for a holder that has no usable engine left. */
@@ -312,8 +355,18 @@ export class SwappableEngine implements Engine {
     } catch (error) {
       // A malformed settings snapshot must surface as an observability event, not
       // as the provider's error: keep serving the current engine.
+      this.emitLog({ event: 'engine_refresh_failed', code: errorCodeOf(error) })
       this.options.onRefreshError?.(error)
       return this.lastSignature
+    }
+  }
+
+  /** Emit one structured holder event; observability never fails a request. */
+  private emitLog(event: LogEventInput): void {
+    try {
+      this.options.log?.emit(event)
+    } catch {
+      // A broken log sink must not change the operation's outcome.
     }
   }
 
@@ -325,6 +378,7 @@ export class SwappableEngine implements Engine {
     // correctness requirement.
     const drained = await this.drain(this.drainTimeoutMs)
     if (!drained) {
+      this.emitLog({ event: 'engine_swap_timeout', durationMs: this.drainTimeoutMs })
       this.options.onSwapError?.(
         new AnySearchError(
           `AnySearch engine swap timed out waiting for ${this.active} in-flight operation(s); cancelling them`,
@@ -349,10 +403,12 @@ export class SwappableEngine implements Engine {
       if (fallback !== undefined) {
         this.current = fallback
         this.degraded = undefined
+        this.emitLog({ event: 'engine_swap_failed', code: errorCodeOf(error) })
         this.options.onSwapError?.(error)
         return
       }
       this.degraded = { signature, error, at: Date.now() }
+      this.emitLog({ event: 'engine_degraded', code: errorCodeOf(error) })
       this.options.onSwapError?.(error)
     }
   }
@@ -400,4 +456,9 @@ export class SwappableEngine implements Engine {
     // Deleting the current entry during iteration is safe for Set iteration.
     for (const waiter of this.drainWaiters) waiter()
   }
+}
+
+/** Stable error code for log fields: normalized errors keep their code. */
+function errorCodeOf(error: unknown): string {
+  return error instanceof AnySearchError ? error.code : 'internal'
 }

@@ -112,6 +112,7 @@ fn bench_quota_snapshot(criterion: &mut Criterion) {
                 endpoint_filter: None,
                 warnings: &warnings,
                 probe: None,
+                state_mode: snapshot::StateMode::File,
             });
             std::hint::black_box(snapshot);
         });

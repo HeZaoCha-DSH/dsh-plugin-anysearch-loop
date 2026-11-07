@@ -8,12 +8,13 @@
 
 import type { Context } from '@deepseek-ai/cordis'
 import { defineTool } from '@deepseek-ai/dsh-tools'
-import type {
-  AccountQuota,
-  EndpointQuota,
-  Engine,
-  ProbeResult,
-  QuotaSnapshot,
+import {
+  ANYSEARCH_ERROR_CODES,
+  type AccountQuota,
+  type EndpointQuota,
+  type Engine,
+  type ProbeResult,
+  type QuotaSnapshot,
 } from '../engine.js'
 import { ANYSEARCH_QUOTA_TOOL_TIMEOUT_MS } from '../limits.js'
 import { toolEngineContext } from './shared.js'
@@ -25,17 +26,22 @@ export const ANYSEARCH_QUOTA_TOOL_NAME = 'anysearch_quota'
 export const QUOTA_ESTIMATE_NOTE =
   'AnySearch does not expose account usage; this is local metering. HTTP 402 is authoritative exhaustion.'
 
-const ERROR_CODES = [
-  'aborted',
-  'invalid_request',
-  'auth_failed',
-  'quota_exhausted',
-  'rate_limited',
-  'upstream_error',
-  'network_error',
-  'timeout',
-  'internal',
-] as const
+/** Renderer-only primary confidence of one snapshot. */
+export type QuotaConfidence = 'estimated' | 'authoritative' | 'mixed'
+
+/**
+ * Primary confidence for the first render line.
+ *
+ * `authoritative` requires *every* reported account to be 402-authoritative;
+ * a mix of authoritative exhaustion and local estimates is rendered as `mixed`
+ * so the first line can never overstate the daily number.
+ */
+export function quotaConfidence(snapshot: QuotaSnapshot): QuotaConfidence {
+  if (snapshot.accounts.length === 0) return 'estimated'
+  const authoritative = snapshot.accounts.filter((account) => account.confidence === 'authoritative').length
+  if (authoritative === 0) return 'estimated'
+  return authoritative === snapshot.accounts.length ? 'authoritative' : 'mixed'
+}
 
 const accountSchema = {
   type: 'object',
@@ -81,7 +87,7 @@ const endpointSchema = {
     cooldownUntil: { type: 'string' },
     consecutiveFailures: { type: 'integer', required: true },
     lastSuccessAt: { type: 'string' },
-    lastErrorKind: { type: 'string', enum: ERROR_CODES },
+    lastErrorKind: { type: 'string', enum: ANYSEARCH_ERROR_CODES },
     lastErrorAt: { type: 'string' },
     latencyEwmaMs: { type: 'number' },
     rateLimit: rateLimitSchema,
@@ -94,7 +100,7 @@ const probeSchema = {
   properties: {
     endpointId: { type: 'string', required: true },
     recovered: { type: 'boolean', required: true },
-    errorCode: { type: 'string', enum: ERROR_CODES },
+    errorCode: { type: 'string', enum: ANYSEARCH_ERROR_CODES },
     message: { type: 'string', required: true },
     consumedQuota: { type: 'boolean', required: true },
   },
@@ -125,6 +131,7 @@ const quotaOutputSchema = {
     },
     probe: { type: 'array', items: probeSchema },
     warnings: { type: 'array', items: { type: 'string' } },
+    stateMode: { type: 'string', enum: ['file', 'memory'] },
   },
 } as const
 
@@ -144,14 +151,20 @@ const quotaOutputSchema = {
  */
 export function formatQuotaSnapshot(snapshot: QuotaSnapshot): string {
   const lines: string[] = []
-  const authoritative =
-    snapshot.accounts.length > 0 && snapshot.accounts.every((account) => account.confidence === 'authoritative')
-  lines.push(
-    authoritative
+  const confidence = quotaConfidence(snapshot)
+  const firstLine =
+    confidence === 'authoritative'
       ? `AnySearch quota: authoritative exhaustion (HTTP 402, not account usage); UTC reset at ${snapshot.resetAt}.`
-      : `AnySearch quota: estimated (local metering); UTC reset at ${snapshot.resetAt}.`,
-  )
+      : confidence === 'mixed'
+        ? `AnySearch quota: mixed confidence (some accounts are authoritative via HTTP 402 exhaustion, the rest are local estimates); UTC reset at ${snapshot.resetAt}.`
+        : `AnySearch quota: estimated (local metering); UTC reset at ${snapshot.resetAt}.`
+  lines.push(firstLine)
   lines.push(`Generated at ${snapshot.generatedAt} for UTC day ${snapshot.day}.`)
+  if (snapshot.stateMode === 'memory') {
+    lines.push(
+      'Storage: memory (degraded) - the state-file lock was unavailable or persistence is disabled, so the local daily count is not persisted and can reset; the estimate may overstate the remaining quota.',
+    )
+  }
 
   if (snapshot.accounts.length === 0) {
     lines.push('No account quota state is available.')
@@ -180,6 +193,7 @@ export function formatQuotaSnapshot(snapshot: QuotaSnapshot): string {
   if (snapshot.probe !== undefined && snapshot.probe.length > 0) {
     lines.push('Probe results:')
     for (const probe of snapshot.probe) lines.push(formatProbe(probe))
+    lines.push('A probe is a real search call; its network time is bounded by the operation budget.')
   }
 
   lines.push(QUOTA_ESTIMATE_NOTE)
@@ -201,8 +215,10 @@ function formatEndpoint(endpoint: EndpointQuota): string {
   const details = [`health=${endpoint.health}`, `auth=${endpoint.auth}`]
   if (!endpoint.enabled) details.push('disabled')
   if (endpoint.rateLimit !== undefined) {
+    // `rateLimit` exists only after an `X-Ratelimit-*` sample; even then it is a
+    // derived observation, never authoritative live QPS.
     details.push(
-      `QPS remaining ${endpoint.rateLimit.remaining}/${endpoint.rateLimit.limit} (reset ${endpoint.rateLimit.resetAt})`,
+      `QPS remaining ${endpoint.rateLimit.remaining}/${endpoint.rateLimit.limit} (derived from the last X-Ratelimit-* response header, reset ${endpoint.rateLimit.resetAt})`,
     )
   }
   if (endpoint.cooldownUntil !== undefined) details.push(`cooldown until ${endpoint.cooldownUntil}`)

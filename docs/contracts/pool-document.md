@@ -91,7 +91,10 @@ A document must never be partially persisted.
 this order, and every consumer (bootstrap, engine rebuild, settings GET) uses
 that one result:
 
-1. `pool.json` — only when it contains at least one endpoint;
+1. `pool.json` — when it exists and is valid:
+   - with at least one endpoint it wins outright (rows + strategy);
+   - with zero endpoints it is a **strategy-only** document: it wins for the
+     strategy, while the endpoint rows stay provided by the next layers;
 2. `ctx.anysearchPool` — the compatibility settings service (`src/settings.ts`,
    mounted by `@harnessagent/anysearch-loop/settings`);
 3. composition `endpoints` — the plugin configuration resolved by `resolveConfig`;
@@ -100,8 +103,15 @@ that one result:
 
 Consequences:
 
-- An empty or missing `pool.json` is **not** an empty pool: it falls back to the
-  next source.
+- A **missing or unreadable** `pool.json` is **not** an empty pool: with no
+  previous valid snapshot it falls back to the next source (an unreadable file
+  while a valid snapshot is already serving keeps that snapshot; see §6.3). A
+  missing file therefore never means "no endpoints".
+- A **strategy-only** document (`endpoints: []`, valid `version`/`revision`) is
+  distinct from "no document": saving only the strategy from the settings page
+  is persisted and applied, and the editor says "composition endpoints are
+  serving; saving here only changes the strategy". `PoolService.hasDocument()`
+  distinguishes the two cases and `PoolView.strategyOnly` exposes it to the page.
 - A pool document with endpoints wins even when the settings service or the
   composition also define endpoints; the page is the user's intent.
 - `strategy` follows the winning source. Other pool fields (`maxAttempts`,
@@ -127,6 +137,11 @@ configuration:
 | `enabled` | `ResolvedEndpoint.enabled` |
 | `strategy` | `pool.strategy` |
 | — | `weight`, `requestsPerSecond`, budgets, timeouts, state paths stay composition-owned |
+
+A strategy-only document projects to `{ pool.strategy = document.strategy,
+endpoints = composition rows }`: `withPoolSettings` is called with
+`view = { strategy, endpoints: [] }`, so the existing "empty overlay keeps the
+composition endpoints" branch is the whole implementation. **[已实现]**
 
 The projection must not change provider ids, tool schemas, the N-API error
 prefix or quota-honesty wording.
@@ -155,17 +170,34 @@ Saves are serialized in-process: concurrent `POST /pool` requests cannot
 interleave a read/validate/write sequence. The CAS token remains the cross-window
 protection; serialization is only the in-process backstop.
 
-Concurrency is **only strict within one process**. A second process (the CLI,
-another plugin instance) can read/validate/write concurrently: both writers may
-pass the CAS and rename, so the outcome is last-writer-wins — the JSON document
-is never corrupted, but one side's edit may be lost. Windows rename contention
-(`EPERM`/`EBUSY`/`EACCES`) is retried for a bounded budget (10/25/40 ms plus
-jitter, well under 500 ms); if it still loses, the save answers `409`
-(`reload and retry`) instead of a raw `500`. Non-contention failures (`ENOSPC`,
-permission errors on the directory, …) remain `500` with an actionable message.
-A strict cross-process CAS would need a dedicated `pool.json.lock` covering
-`inspect → rename`; that is a Phase 2 backlog item (only the quota state file has
-a lock today).
+**Cross-process exclusivity (S1).** Every saving process takes the sibling lock
+file `<pool.json>.lock` before its `inspect → temp write → rename` sequence and
+releases it in `finally` (including on error):
+
+- creation is atomic (`open(..., 'wx')`) and the winner writes
+  `{ pid, startedAt }`; losers retry with jitter;
+- a waiter gives up after **2 s** with `PoolLockTimeoutError`, which the host
+  maps to `409` (`reload and retry`) and the CLI maps to an actionable
+  `anysearch-keys: the key pool is locked by another process…` error;
+- a lock older than **30 s** is treated as abandoned (crashed writer) and
+  stolen; a `startedAt` in the future is never stolen (clock-skew safety);
+- the host (`PoolStore.writeAsync`) and `scripts/anysearch-keys.mjs` share both
+  the lock and the validator, and the CLI now writes v2 documents
+  (`version: 2`).
+
+Because the lock covers the whole read-modify-write, the second writer observes
+the bumped revision and answers `409` instead of silently overwriting
+(`last-writer-wins` is no longer the cross-process behaviour for participating
+writers). Windows rename contention (`EPERM`/`EBUSY`/`EACCES`) still gets the
+bounded 10/25/40 ms retry as a belt-and-braces measure; a lost retry also becomes
+`409`. Non-contention failures (`ENOSPC`, permission errors on the directory, …)
+remain `500` with an actionable message.
+
+A writer that does **not** participate in the lock (a person hand-editing the
+file, or an unrelated tool) can still interleave: the JSON document is never
+corrupted (atomic rename) and the periodic refresh adopts or keeps the last good
+snapshot, but that one edit may be lost. The lock is advisory by design; strict
+exclusivity against non-participants is not promised.
 
 ### 6.2 Refresh (request path and settings GET)
 
@@ -196,16 +228,12 @@ a lock today).
 - `revision` never moves backwards; a legacy v1 document reads as `revision` as
   stored (missing revision is invalid at the document level).
 - **Residual race (accepted):** the save path re-checks the fingerprint right
-  before `rename`, but a writer that lands in the tiny window between that stat
-  and the rename is still last-writer-wins (the pool document has no dedicated
-  lock file; only the quota state file has one). Two processes saving at the
-  same time are last-writer-wins as well: in-process CAS does not serialize
-  another process, and both sides may answer `ok`. Bounded rename retries turn
-  Windows (`EPERM`/`EBUSY`/`EACCES`) contention into a `409` instead of a raw
-  `500`; a strict fix needs the Phase 2 `pool.json.lock`. The next refresh
-  detects the content change and adopts/keeps accordingly, so the serving pool
-  converges; a page save in that exact window may show a stale revision once and
-  then `409` on retry.
+  before `rename` while holding `<pool.json>.lock`. A participating writer
+  (host or CLI) cannot interleave its read-modify-write with ours; only a
+  non-participating editor can land in the tiny window between that stat and the
+  rename, and then the outcome is last-writer-wins (the JSON stays valid and the
+  next refresh converges on the file that won). The page may show a stale
+  revision once and then `409` on retry. See §6.1 for the lock contract.
 
 ### 6.4 Restart
 
@@ -221,13 +249,19 @@ bypassing it.
 
 | Route | Purpose | Key semantics |
 |---|---|---|
-| `GET /pool` | `PoolView` | document + `refs[]` (configured booleans only) + `limits` + `warnings[]` |
-| `POST /pool` | validate + persist | 400 field errors, 409 stale revision, 500 write failure |
+| `GET /pool` | `PoolView` | document + `refs[]` (configured booleans only) + `limits` + `warnings[]` + `strategyOnly` |
+| `POST /pool` | validate + persist | 400 field errors, 409 stale revision / busy lock, 500 write failure |
 | `POST /key` | write one key via `ctx.credentials.set` | ref must already exist in the pool (key-before-save); value ≥8 chars; never echoed |
 | `POST /key/remove` | `ctx.credentials.unset` | endpoint falls back to anonymous access; no value returned |
+| `POST /probe` | run one recovery probe | admission fence first; optional body `{ "endpointId"?: string }`; id must be a saved endpoint; `501` when no live engine, `400` bad id/body, `502 { error:'probe-failed', code }` for a structured engine failure, `500` for an unexpected one; `200 { ok: true, snapshot }` |
 | `GET /telemetry` | per-endpoint counters + daily totals | no query/URL/key fields |
 
-`PoolView` **[待实现核对：v2 增加 `version`]**:
+A probe is a **real search request**: a successful probe with non-empty results
+consumes one chargeable call, failures/402 consume none. The page states that
+cost next to the button; the API response is the authoritative
+`QuotaSnapshot` and never contains key material or query text.
+
+`PoolView`:
 
 ```ts
 interface PoolView {
@@ -238,6 +272,7 @@ interface PoolView {
   refs: { name: string; configured: boolean }[]
   limits: typeof ENDPOINT_LIMITS
   warnings: string[]
+  strategyOnly: boolean // valid document with zero endpoint rows
 }
 ```
 
@@ -255,39 +290,50 @@ The browser half (`src/client/**` → `client.js`, built by
 - reads the pool with one `GET /pool` and telemetry with one `GET /telemetry` on
   mount — no polling timers, no `EventSource`;
 - saves with one `POST /pool`, writes keys with `POST /key`, removes them with
-  `POST /key/remove`;
+  `POST /key/remove`, probes recovery with `POST /probe` (one real call; the
+  cost is stated inline) — all one-shot, no polling;
 - renders the six attribution fields: `id`, `account`, `baseURL`, `label`,
   `dailyQuota`, `priority`, plus `enabled` and the key entry.
-  **[已实现]** (`src/client/fields.ts`; `client.js` rebuilt at 57,374 B);
+  **[已实现]** (`src/client/fields.ts`);
+- shows a strategy-only document as "composition endpoints are serving; saving
+  here only changes the strategy" instead of an empty-pool message;
+- shows a `409` banner naming the winning revision plus a reload action;
 - never renders key material, full query text or inline imagery; language comes
   from `locale/*.json` through the shell locale service;
 - must keep `client.js` ≤64,000 bytes and parse as classic script (enforced by
   `scripts/build-client.mjs`, `test/unit/client-lint.test.ts` and
-  `scripts/check-package.mjs`).
+  `scripts/check-package.mjs`). Current bundle: 62,876 B (probe button,
+  strategy-only hint and the 409-revision banner included).
 
 ## 9. Logging and privacy
 
 Allowed fields for pool events: `event` (`pool.load`/`pool.save`/`pool.refresh`/
-`pool.reject`), `revision`, `endpointId`, `code`, `durationMs`. Forbidden: key
+`pool.reject`/`probe.fail`), `revision`, `endpointId`, `code`, `durationMs`.
+Forbidden: key
 values, `apiKeyEnv` values in aggregate logs (references are not secrets but are
 still personal identifiers), query text, full URLs (host only), request bodies,
 `402` bodies. A rejected document is logged with field paths and codes, never
-with the rejected values. `telemetry.json` contains counters only.
+with the rejected values. A probe failure logs `endpointId` (or `pool`) and the
+error code only. `telemetry.json` contains counters only.
 
-## 10. Implementation status (Phase 1)
+## 10. Implementation status (Phase 2)
 
 | Concern | Where | Status |
 |---|---|---|
-| Endpoint rules single source | `src/endpoint-rules.ts` | **[已实现]**; `config.ts`/`pool-schema.ts`/`settings.ts`/`pool-api.ts` import it; no duplicate rule literal remains (architecture guard green). |
+| Endpoint rules single source | `src/endpoint-rules.ts` | **[已实现]**; `config.ts`/`pool-schema.ts`/`settings.ts`/`pool-api.ts`/CLI import it; no duplicate rule literal remains (architecture guard green). |
 | v2 document fields | `src/pool-schema.ts` | **[已实现]** `version`/`revision`/`strategy`/`endpoints`, `POOL_DOCUMENT_VERSION = 2`, v1 normalization |
-| Async service + priority + CAS + TTL | `src/pool-service.ts`, `src/pool-store.ts` | **[已实现]** source priority, `refresh(TTL)`, serialized CAS `save()`, `inspectAsync`, last-good snapshot, bounded rename retry (busy → 409), cross-process last-writer-wins documented (§6.1/§6.3) |
-| Bootstrap wiring | `src/bootstrap.ts` | **[已实现]** PoolService + SwappableEngine.refresh/signature + ObservableEngine/TelemetryPersister + pool route + lifecycle |
-| Save route CAS/409 | `src/pool-api.ts` | **[已实现]** `PoolService.save` CAS → 409 with the winning revision; busy rename also 409 |
+| Async service + priority + CAS + TTL | `src/pool-service.ts`, `src/pool-store.ts` | **[已实现]** source priority, `refresh(TTL)`, serialized CAS `save()`, `inspectAsync`, last-good snapshot, bounded rename retry (busy → 409) |
+| Cross-process pool lock (S1) | `src/pool-lock.ts`, `src/pool-store.ts`, `scripts/anysearch-keys.mjs` | **[已实现]** `<pool.json>.lock` atomic create + `{pid,startedAt}`, 2 s wait → 409, 30 s stale recovery, future-clock safe; host and CLI share the lock; CLI writes v2 documents |
+| Strategy-only documents (S2) | `src/pool-service.ts`, `src/pool-api.ts`, `src/client/**` | **[已实现]** `PoolStore.hasDocument`/`lastReadStatus`, `PoolService.strategyOnly`, composition rows kept with the document's strategy, `PoolView.strategyOnly`, page hint |
+| Conflict UX (S3) | `src/client/page.ts` | **[已实现]** 409 banner names the winning revision and offers reload |
+| Recovery probe route (S4) | `src/pool-api.ts`, `src/client/**`, `src/bootstrap.ts` | **[已实现]** `PoolApiDeps.probe?`, `POST /probe` (fence, id validation, 400/501/502/500 mapping), per-row button + inline cost notice; bootstrap supplies the late-bound engine callback |
+| Bootstrap wiring | `src/bootstrap.ts` | **[已实现]** PoolService + SwappableEngine.refresh/signature + ObservableEngine/TelemetryPersister + pool route + probe callback + lifecycle |
+| Save route CAS/409 | `src/pool-api.ts` | **[已实现]** `PoolService.save` CAS → 409 with the winning revision; busy lock/rename also 409 |
 | Key-before-save rule | `src/pool-api.ts` | **[已实现]** unknown ref → 400 (refreshes first so a CLI-added endpoint works) |
 | Async telemetry persistence | `src/telemetry-persister.ts`, `src/telemetry-file.ts`, `src/observable-engine.ts` | **[已实现]** persister + async `onFlush`/`onFailure`; load-time counter read moved to `telemetry-file.ts` |
-| client module split + fields | `src/client/**`, `scripts/build-client.mjs` | **[已实现]** explicit module list, 64KB budget, six attribution fields, key-before-save; `client.js` 57,374 B |
+| client module split + fields | `src/client/**`, `scripts/build-client.mjs` | **[已实现]** explicit module list, 64KB budget, six attribution fields, key-before-save, probe button, strategy-only hint; `client.js` ≤64,000 B |
 | package/client validation | `scripts/check-package.mjs`, `scripts/test-dsh-contract.mjs` | **[已实现]** (ARCH-6, Lead) |
-| Contract tests | `test/unit/pool-store.test.ts`, `pool-service.test.ts`, `pool-api.test.ts`, `test/integration/settings-acceptance.test.ts`, `test/unit/architecture.test.ts` | **[已实现]** 19 + 24 + 18 + 14 + 28 tests (final gate 2026-11-07 19:39–19:41) |
+| Contract tests | `test/unit/pool-lock.test.ts`, `pool-store.test.ts`, `pool-service.test.ts`, `pool-api.test.ts`, `client-page.test.ts`, `client-lint.test.ts`, `test/integration/settings-acceptance.test.ts`, `test/integration/cli-pool-lock.test.ts`, `test/unit/architecture.test.ts` | **[已实现]** 156 related tests green (pool-lock 8, pool-store 24, pool-service 28, pool-api 27, client-page 7, client-lint 12, settings-acceptance 19, CLI lock 3, architecture 28); S1–S4 each covered end to end |
 
 ## 11. Non-goals
 

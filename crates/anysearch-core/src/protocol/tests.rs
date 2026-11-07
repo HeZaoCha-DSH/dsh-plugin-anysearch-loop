@@ -59,6 +59,25 @@ fn empty_results_are_not_chargeable() {
 }
 
 #[test]
+fn non_empty_upstream_results_are_chargeable_even_when_every_url_is_dropped() {
+    let body = envelope(search_data(
+        json!([
+            { "title": "A", "url": "javascript:alert(1)" },
+            { "title": "B", "url": "ftp://example.com/x" }
+        ]),
+        2,
+        3,
+    ));
+    let parsed = parse_search(&body).expect("parse");
+    assert!(parsed.value.results.is_empty());
+    assert_eq!(parsed.value.metadata.dropped_invalid_url_results, Some(2));
+    assert!(
+        parsed.chargeable,
+        "upstream returned results: the call stays billable even when every URL is dropped"
+    );
+}
+
+#[test]
 fn search_content_is_capped_in_aggregate() {
     let content = "x".repeat(MAX_CANONICAL_CONTENT_CHARS + 500);
     let body = envelope(search_data(

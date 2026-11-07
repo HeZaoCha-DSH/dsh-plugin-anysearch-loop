@@ -283,6 +283,7 @@ describe('batch helpers', () => {
     if (failure?.ok === false) {
       expect(failure.error).toEqual({
         message: 'slow down',
+        code: 'rate_limited',
         endpointId: 'endpoint-2',
         httpStatus: 429,
         requestId: 'r2',

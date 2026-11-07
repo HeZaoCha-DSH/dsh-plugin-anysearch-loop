@@ -8,11 +8,9 @@ publish.workspace = true
 
 [dependencies]
 async-trait = { workspace = true }
-bytes = { workspace = true }
 fastrand = { workspace = true }
 fs2 = { workspace = true }
 futures = { workspace = true }
-http = { workspace = true }
 httpdate = { workspace = true }
 parking_lot = { workspace = true }
 reqwest = { workspace = true }
@@ -29,7 +27,6 @@ zeroize = { workspace = true }
 [dev-dependencies]
 criterion = { workspace = true }
 proptest = { workspace = true }
-tempfile = { workspace = true }
 wiremock = { workspace = true }
 [[bench]]
 name = "core_bench"

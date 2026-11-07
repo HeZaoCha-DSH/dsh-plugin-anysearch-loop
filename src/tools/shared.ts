@@ -50,6 +50,21 @@ export function hasSourceURL(result: SearchResultItem): result is SearchResultIt
   return result.url !== undefined && result.url.length > 0
 }
 
+/**
+ * Host of one source URL, or `undefined` when it is not a parseable absolute URL.
+ *
+ * Renderers must not throw on an upstream-supplied URL: a malformed value is
+ * rendered as a URL-less structured result instead (the native payload validator
+ * already drops invalid URLs; this is the final display guard).
+ */
+export function sourceHost(value: string): string | undefined {
+  try {
+    return new URL(value).hostname
+  } catch {
+    return undefined
+  }
+}
+
 /** Detect content that may be rendered for the model under the current includeContent policy. */
 export function hasRenderableContent(results: readonly SearchResultItem[], includeContent: boolean): boolean {
   return results.some(

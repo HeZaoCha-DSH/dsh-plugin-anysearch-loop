@@ -20,7 +20,7 @@ import { rmSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { afterEach, describe, expect, it } from 'vitest'
-import type { Engine, SearchResult } from '../../src/engine.js'
+import type { Engine, QuotaSnapshot, SearchResult } from '../../src/engine.js'
 import { SwappableEngine } from '../../src/engine-holder.js'
 import { withPoolSettings } from '../../src/index.js'
 import { createPoolHandler, type PoolApiDeps } from '../../src/pool-api.js'
@@ -486,5 +486,130 @@ describe('settings acceptance: effective configuration', () => {
     expect((await op()).endpointId).toBe('pool')
     expect(builds).toBe(1)
     await holder.shutdown()
+  })
+})
+
+describe('settings acceptance: strategy-only documents (S2)', () => {
+  it('keeps the composition endpoints and overrides only the strategy', async () => {
+    const h = makeHarness()
+    const before = (await call(h.deps, getPool())).body as { strategyOnly: boolean }
+    expect(before.strategyOnly).toBe(false)
+
+    const saved = await call(h.deps, postPool(documentBody(0, [], 'latency')))
+    expect(saved.status).toBe(200)
+    const view = saved.body as { strategyOnly: boolean; strategy: string; endpoints: unknown[]; revision: number }
+    expect(view.strategyOnly).toBe(true)
+    expect(view.strategy).toBe('latency')
+    expect(view.endpoints).toEqual([])
+    expect(view.revision).toBe(1)
+
+    // The effective configuration keeps the composition rows but takes the strategy.
+    const resolved = resolvedConfigFixture()
+    const effective = withPoolSettings(h.service.view(), resolved)
+    expect(effective.pool.strategy).toBe('latency')
+    // Strategy-only: the composition rows are untouched, only the strategy moves.
+    expect(effective.endpoints.map((endpoint) => endpoint.id)).toEqual(
+      resolved.endpoints.map((endpoint) => endpoint.id),
+    )
+
+    // Restart: the strategy-only document is still the winning source.
+    const restarted = new PoolService({ store: new PoolStore(h.file), composition: COMPOSITION })
+    const resolution = restarted.resolve()
+    expect(resolution.source).toBe('pool')
+    expect(resolution.strategy).toBe('latency')
+    expect(resolution.endpoints).toEqual(COMPOSITION.endpoints)
+    expect(restarted.view()).toEqual({ strategy: 'latency', endpoints: [] })
+    expect(restarted.strategyOnly()).toBe(true)
+  })
+
+  it('returns to the composition fallback when the document file disappears', async () => {
+    const h = makeHarness()
+    await call(h.deps, postPool(documentBody(0, [], 'least-used')))
+    expect(h.service.strategyOnly()).toBe(true)
+
+    rmSync(h.file)
+    await h.service.refresh(0)
+    expect(h.service.resolve().source).toBe('composition')
+    expect(h.service.strategyOnly()).toBe(false)
+  })
+})
+
+describe('settings acceptance: cross-process lock (S1)', () => {
+  it('lets exactly one of two concurrent same-revision saves win', async () => {
+    const h = makeHarness()
+    // A second service/store pair over the same file: the equivalent of a CLI
+    // writer racing the page (both read revision 0 before saving).
+    const secondStore = new PoolStore(h.file)
+    const secondService = new PoolService({ store: secondStore, composition: COMPOSITION })
+    const secondDeps: PoolApiDeps = {
+      ...h.deps,
+      service: secondService,
+      describeReferences: async (names) => names.map((name) => ({ name, configured: false })),
+    }
+
+    const [first, second] = await Promise.all([
+      call(h.deps, postPool(documentBody(0, [FULL_ROW]))),
+      call(secondDeps, postPool(documentBody(0, [SECOND_ROW]))),
+    ])
+    const statuses = [first.status, second.status].sort((left, right) => left - right)
+    expect(statuses).toEqual([200, 409])
+    const conflict = first.status === 409 ? first.body : second.body
+    expect((conflict as { revision: number }).revision).toBe(1)
+    // The document on disk is one coherent winner, not a mix.
+    const disk = onDisk(h.file)
+    expect(disk.revision).toBe(1)
+    expect(disk.endpoints).toHaveLength(1)
+    expect(['key-a', 'key-b']).toContain(disk.endpoints[0]?.id)
+    expect(existsSync(`${h.file}.lock`)).toBe(false)
+  })
+})
+
+describe('settings acceptance: recovery probe route (S4)', () => {
+  it('probes the requested endpoint through the injected callback', async () => {
+    const h = makeHarness()
+    await call(h.deps, postPool(documentBody(0, [FULL_ROW])))
+    const probed: Array<string | undefined> = []
+    h.deps.probe = async (endpointId) => {
+      probed.push(endpointId)
+      const snapshot: QuotaSnapshot = {
+        generatedAt: '2026-11-07T00:00:00Z',
+        day: '2026-11-07',
+        resetAt: '2026-11-08T00:00:00Z',
+        accounts: [],
+        endpoints: [],
+        summary: {
+          accounts: 0,
+          endpoints: 0,
+          totalLimit: 0,
+          totalUsed: 0,
+          totalEstimatedRemaining: 0,
+          exhaustedAccounts: 0,
+          healthyEndpoints: 0,
+        },
+        probe: [{ endpointId: endpointId ?? 'key-a', recovered: true, consumedQuota: true, message: 'recovered' }],
+      }
+      return snapshot
+    }
+    const result = await call(
+      h.deps,
+      fakeRequest({
+        url: '/api/anysearch-loop/probe',
+        method: 'POST',
+        headers: LOCAL,
+        body: JSON.stringify({ endpointId: 'key-a' }),
+      }),
+    )
+    expect(result.status).toBe(200)
+    expect(probed).toEqual(['key-a'])
+    expect((result.body as { ok: boolean }).ok).toBe(true)
+  })
+
+  it('answers 501 when no live engine probe is wired', async () => {
+    const h = makeHarness()
+    const result = await call(
+      h.deps,
+      fakeRequest({ url: '/api/anysearch-loop/probe', method: 'POST', headers: LOCAL, body: '{}' }),
+    )
+    expect(result.status).toBe(501)
   })
 })
