@@ -1,15 +1,20 @@
 /**
  * Browser half: the AnySearch key-pool settings page.
  *
- * Built by scripts/build-client.mjs into one client.js ModuleLoader bundle: the
- * shell provides react, nothing else is needed, and there is no client build
- * toolchain beyond tsc.
+ * Built by scripts/build-client.mjs into one client.js ModuleLoader bundle; the
+ * shell provides react, nothing else, and there is no client build toolchain
+ * beyond tsc.
  *
  * Performance contract (enforced by test/unit/client-lint.test.ts):
- *   - no polling: exactly one GET on mount and one POST per save, no recurring
- *     timers or event streams (the budget test greps the built bundle);
+ *   - no polling: one GET of the pool and one GET of telemetry on mount, one POST
+ *     per save, one POST per key write (the budget test greps the bundle);
  *   - derived data goes through useMemo;
- *   - no inline images, no secrets, no full URLs.
+ *   - no inline images, no secrets in the DOM, no full URLs.
+ *
+ * Design: developer-tool dark palette with a blue focus colour, mapped onto the
+ * shell's theme variables so a light theme keeps working. Cards rather than a
+ * wide table: a key carries an id, a source label, a quota, a health line and a
+ * call history, which a row cannot show without horizontal scrolling.
  */
 
 import {
@@ -21,14 +26,12 @@ import {
   type PoolStrategy,
   type PoolView,
 } from '../pool-schema.js'
+import type { EndpointTelemetry, TelemetrySnapshot } from '../telemetry.js'
 
-/**
- * Minimal DOM surface used by the style injection.
- *
- * The host tsconfig has no DOM lib (this package is a Node plugin), so the few
- * browser globals the page touches are declared structurally here instead of
- * widening the whole project to `lib: ["dom"]`.
- */
+/** Locale namespace of this page. */
+export const NS = 'settings.anysearchLoop'
+
+/** Minimal DOM surface used by the style injection. */
 declare const document: {
   createElement(tag: string): {
     setAttribute(name: string, value: string): void
@@ -37,9 +40,6 @@ declare const document: {
   }
   head: { appendChild(node: unknown): unknown }
 }
-
-/** Locale namespace of this page. */
-export const NS = 'settings.anysearchLoop'
 
 /** Minimal structural view of the shell-provided React. */
 export interface ReactLike {
@@ -69,80 +69,185 @@ const DICT: Record<string, Record<string, string>> = {
   zh: {
     nav: 'AnySearch 密钥池',
     title: 'AnySearch 密钥池',
-    subtitle: '按顺序轮询多个 API key。这里只填凭据引用名，密钥值保存在 DSH 凭据库。',
+    subtitle: '在这里直接粘贴 AnySearch API Key，并为每个 key 标注来源。密钥只写入 DSH 凭据库，保存后无法再读出明文。',
+    overview: '概览',
+    statKeys: '密钥',
+    statEnabled: '启用中',
+    statCalls: '调用次数',
+    statSuccess: '成功率',
+    statIssues: '异常',
     strategy: '轮询策略',
     roundRo: '轮流',
     leastUsed: '用得少的优先',
     latency: '延迟低的优先',
-    id: 'id',
-    reference: '凭据引用名',
-    account: '账号',
-    quota: '每日额度',
-    remove: '删除',
-    add: '新增端点',
-    save: '保存',
+    add: '新增密钥',
+    save: '保存变更',
     saving: '保存中',
     saved: '已保存',
     revert: '还原',
-    empty: '还没有配置端点，当前使用匿名配额。',
-    configured: '凭据已配置',
-    anonymous: '凭据库中没有该引用，将按匿名配额运行',
-    quotaNote: '每日剩余是本地估算；只有 HTTP 402 是权威耗尽。',
+    remove: '删除',
+    confirmRemove: '再次点击确认删除',
+    id: 'id',
+    reference: '凭据引用名',
+    label: '来源标注',
+    labelHint: '例如：主邮箱、公司账号、渠道 A',
+    note: '备注',
+    noteHint: '自由说明，不要填密钥',
+    account: '账户分组',
+    quota: '每日额度',
+    enabled: '启用',
+    disabled: '已停用',
+    apiKey: 'API Key',
+    apiKeyHint: 'as_sk_ 开头，保存后不可回显',
+    saveKey: '保存密钥',
+    removeKey: '移除密钥',
+    keySaved: '密钥已保存',
+    configured: '已配置密钥',
+    notConfigured: '未配置密钥，将按匿名配额运行',
+    details: '调用明细',
+    collapse: '收起',
+    expand: '查看调用',
+    noCalls: '还没有调用记录',
+    successRate: '成功率',
+    calls: '调用',
+    avgLatency: '平均延迟',
+    lastError: '最近错误',
+    healthy: '正常',
+    watch: '观察',
+    issue: '异常',
+    time: '时间',
+    op: '操作',
+    status: '结果',
+    latencyMs: '延迟',
+    code: '错误码',
+    requestId: '请求 id',
+    ok: '成功',
+    fail: '失败',
+    empty: '还没有任何密钥。点击「新增密钥」粘贴你的第一个 API Key。',
+    quotaNote: '每日剩余是本地估算；只有 HTTP 402 是权威耗尽。停用的 key 不会参与轮询。',
     conflict: '配置已被其他窗口修改，请重新载入。',
     reload: '重新载入',
     failed: '请求失败',
-    limit: '最多 32 个端点',
+    limit: '最多 32 个密钥',
+    anonymous: '匿名',
   },
   en: {
     nav: 'AnySearch keys',
     title: 'AnySearch key pool',
-    subtitle: 'Rotate several API keys. Only credential references live here; key material stays in the DSH credential store.',
+    subtitle: 'Paste AnySearch API keys here and label where each came from. Keys are written to the DSH credential store and can never be read back.',
+    overview: 'Overview',
+    statKeys: 'Keys',
+    statEnabled: 'Enabled',
+    statCalls: 'Calls',
+    statSuccess: 'Success',
+    statIssues: 'Issues',
     strategy: 'Strategy',
     roundRo: 'Round robin',
     leastUsed: 'Least used',
     latency: 'Lowest latency',
-    id: 'id',
-    reference: 'Credential reference',
-    account: 'Account',
-    quota: 'Daily quota',
-    remove: 'Remove',
-    add: 'Add endpoint',
-    save: 'Save',
+    add: 'Add key',
+    save: 'Save changes',
     saving: 'Saving',
     saved: 'Saved',
     revert: 'Discard',
-    empty: 'No endpoint configured yet; the plugin runs on the anonymous quota.',
-    configured: 'Credential configured',
-    anonymous: 'Reference not in the credential store; this endpoint runs anonymously',
-    quotaNote: 'Daily remaining is a local estimate; only HTTP 402 is authoritative exhaustion.',
+    remove: 'Delete',
+    confirmRemove: 'Click again to delete',
+    id: 'id',
+    reference: 'Credential reference',
+    label: 'Source label',
+    labelHint: 'e.g. primary mailbox, company account, reseller A',
+    note: 'Note',
+    noteHint: 'Free-form; never put the key here',
+    account: 'Account group',
+    quota: 'Daily quota',
+    enabled: 'Enabled',
+    disabled: 'Disabled',
+    apiKey: 'API Key',
+    apiKeyHint: 'starts with as_sk_; never shown again after saving',
+    saveKey: 'Save key',
+    removeKey: 'Remove key',
+    keySaved: 'Key saved',
+    configured: 'Key configured',
+    notConfigured: 'No key yet; this endpoint runs anonymously',
+    details: 'Recent calls',
+    collapse: 'Collapse',
+    expand: 'View calls',
+    noCalls: 'No calls recorded yet',
+    successRate: 'Success',
+    calls: 'Calls',
+    avgLatency: 'Avg latency',
+    lastError: 'Last error',
+    healthy: 'Healthy',
+    watch: 'Watch',
+    issue: 'Issue',
+    time: 'Time',
+    op: 'Operation',
+    status: 'Result',
+    latencyMs: 'Latency',
+    code: 'Code',
+    requestId: 'Request id',
+    ok: 'ok',
+    fail: 'failed',
+    empty: 'No keys yet. Use "Add key" to paste your first AnySearch API key.',
+    quotaNote: 'Daily remaining is a local estimate; only HTTP 402 is authoritative exhaustion. Disabled keys never take part in rotation.',
     conflict: 'The pool was changed in another window. Reload to continue.',
     reload: 'Reload',
     failed: 'Request failed',
-    limit: 'At most 32 endpoints',
+    limit: 'At most 32 keys',
+    anonymous: 'anonymous',
   },
 }
 
 const CSS = [
-  '.axl-pool{display:flex;flex-direction:column;gap:14px;font:inherit;color:inherit}',
-  '.axl-title{margin:0;font-size:18px;font-weight:600}',
-  '.axl-sub{margin:2px 0 0;opacity:.72;font-size:12px;line-height:1.5}',
-  '.axl-bar{display:flex;flex-wrap:wrap;gap:8px;align-items:center}',
-  '.axl-seg{display:inline-flex;border:1px solid var(--dsh-border,#444);border-radius:8px;overflow:hidden}',
-  '.axl-seg button{appearance:none;border:0;background:transparent;color:inherit;padding:6px 10px;font:inherit;cursor:pointer;opacity:.75}',
-  '.axl-seg button[data-on="1"]{background:var(--dsh-accent-soft,rgba(120,140,255,.18));opacity:1;font-weight:600}',
-  '.axl-btn{appearance:none;border:1px solid var(--dsh-border,#444);background:transparent;color:inherit;padding:6px 12px;border-radius:8px;font:inherit;cursor:pointer}',
-  '.axl-btn:disabled{opacity:.45;cursor:default}',
-  '.axl-btn[data-primary="1"]{border-color:var(--dsh-accent,#6b7cff);background:var(--dsh-accent-soft,rgba(120,140,255,.18));font-weight:600}',
-  '.axl-table{width:100%;border-collapse:collapse;font-size:13px}',
-  '.axl-table th{text-align:left;font-weight:600;opacity:.72;padding:6px 8px;border-bottom:1px solid var(--dsh-border,#444)}',
-  '.axl-table td{padding:6px 8px;border-bottom:1px solid var(--dsh-border-weak,rgba(255,255,255,.08));vertical-align:top}',
-  '.axl-input{width:100%;box-sizing:border-box;background:transparent;border:1px solid var(--dsh-border,#444);border-radius:6px;color:inherit;font:inherit;padding:4px 6px}',
-  '.axl-input[data-bad="1"]{border-color:var(--dsh-danger,#e5534b)}',
-  '.axl-err{color:var(--dsh-danger,#e5534b);font-size:12px;margin-top:4px}',
-  '.axl-dot{display:inline-block;width:7px;height:7px;border-radius:50%;margin-right:6px}',
-  '.axl-note{opacity:.66;font-size:12px;line-height:1.6}',
-  '.axl-empty{padding:18px;border:1px dashed var(--dsh-border,#444);border-radius:10px;opacity:.8;font-size:13px}',
-  '.axl-banner{padding:8px 12px;border-radius:8px;background:var(--dsh-danger-soft,rgba(229,83,75,.14));font-size:13px;display:flex;gap:10px;align-items:center}',
+  ".axl-pool{--axl-primary:var(--dsh-accent,#3b82f6);--axl-ok:var(--dsh-success,#22c55e);--axl-warn:var(--dsh-warning,#f59e0b);--axl-bad:var(--dsh-danger,#ef4444);--axl-border:var(--dsh-border,#334155);--axl-muted:var(--dsh-text-muted,rgba(148,163,184,.9));display:flex;flex-direction:column;gap:16px;font:inherit;color:inherit}",
+  ".axl-title{margin:0;font-size:18px;font-weight:600;letter-spacing:.01em}",
+  ".axl-sub{margin:4px 0 0;font-size:12px;line-height:1.6;color:var(--axl-muted);max-width:72ch}",
+  ".axl-stats{display:grid;grid-template-columns:repeat(auto-fit,minmax(112px,1fr));gap:10px}",
+  ".axl-stat{border:1px solid var(--axl-border);border-radius:10px;padding:10px 12px;display:flex;flex-direction:column;gap:2px}",
+  ".axl-stat b{font-size:20px;font-weight:600;font-variant-numeric:tabular-nums}",
+  ".axl-stat span{font-size:11px;color:var(--axl-muted);letter-spacing:.04em;text-transform:uppercase}",
+  ".axl-bar{display:flex;flex-wrap:wrap;gap:8px;align-items:center}",
+  ".axl-seg{display:inline-flex;border:1px solid var(--axl-border);border-radius:9px;overflow:hidden}",
+  ".axl-seg button{appearance:none;border:0;background:transparent;color:inherit;padding:6px 11px;font:inherit;font-size:13px;cursor:pointer;color:var(--axl-muted)}",
+  ".axl-seg button[data-on='1']{background:color-mix(in srgb,var(--axl-primary) 16%,transparent);color:inherit;font-weight:600}",
+  ".axl-btn{appearance:none;border:1px solid var(--axl-border);background:transparent;color:inherit;padding:6px 12px;border-radius:9px;font:inherit;font-size:13px;cursor:pointer;transition:border-color .15s ease,background-color .15s ease}",
+  ".axl-btn:hover:not(:disabled){border-color:var(--axl-primary)}",
+  ".axl-btn:disabled{opacity:.45;cursor:not-allowed}",
+  ".axl-btn:focus-visible{outline:2px solid var(--axl-primary);outline-offset:2px}",
+  ".axl-btn[data-primary='1']{border-color:var(--axl-primary);background:color-mix(in srgb,var(--axl-primary) 18%,transparent);font-weight:600}",
+  ".axl-btn[data-danger='1']{color:var(--axl-bad);border-color:color-mix(in srgb,var(--axl-bad) 55%,var(--axl-border))}",
+  ".axl-card{border:1px solid var(--axl-border);border-radius:12px;padding:14px;display:flex;flex-direction:column;gap:12px}",
+  ".axl-card[data-off='1']{opacity:.62}",
+  ".axl-head{display:flex;gap:12px;align-items:flex-start;justify-content:space-between;flex-wrap:wrap}",
+  ".axl-who{display:flex;flex-direction:column;gap:2px;min-width:0}",
+  ".axl-who strong{font-size:14px}",
+  ".axl-who small{font-size:12px;color:var(--axl-muted);overflow-wrap:anywhere}",
+  ".axl-badge{display:inline-flex;align-items:center;gap:5px;border-radius:999px;padding:2px 8px;font-size:11px;border:1px solid var(--axl-border)}",
+  ".axl-dot{width:7px;height:7px;border-radius:50%;display:inline-block}",
+  ".axl-grid{display:grid;grid-template-columns:repeat(auto-fit,minmax(150px,1fr));gap:10px}",
+  ".axl-field{display:flex;flex-direction:column;gap:4px;min-width:0}",
+  ".axl-field label{font-size:11px;color:var(--axl-muted);letter-spacing:.03em}",
+  ".axl-input{width:100%;box-sizing:border-box;background:transparent;border:1px solid var(--axl-border);border-radius:8px;color:inherit;font:inherit;font-size:13px;padding:6px 8px}",
+  ".axl-input:focus-visible{outline:2px solid var(--axl-primary);outline-offset:1px}",
+  ".axl-input[data-bad='1']{border-color:var(--axl-bad)}",
+  ".axl-err{color:var(--axl-bad);font-size:11px;line-height:1.4}",
+  ".axl-note{font-size:12px;line-height:1.6;color:var(--axl-muted)}",
+  ".axl-metrics{display:flex;flex-wrap:wrap;gap:14px;font-size:12px;color:var(--axl-muted)}",
+  ".axl-metrics b{color:inherit;font-weight:600;font-variant-numeric:tabular-nums}",
+  ".axl-spark{width:110px;height:22px;display:block}",
+  ".axl-empty{border:1px dashed var(--axl-border);border-radius:12px;padding:22px;text-align:center;color:var(--axl-muted);font-size:13px}",
+  ".axl-banner{border:1px solid color-mix(in srgb,var(--axl-bad) 60%,var(--axl-border));background:color-mix(in srgb,var(--axl-bad) 12%,transparent);border-radius:9px;padding:8px 12px;font-size:13px;display:flex;gap:10px;align-items:center;flex-wrap:wrap}",
+  ".axl-scroll{overflow-x:auto;-webkit-overflow-scrolling:touch}",
+  ".axl-table{width:100%;border-collapse:collapse;font-size:12px}",
+  ".axl-table th{text-align:left;font-weight:600;color:var(--axl-muted);padding:5px 8px;border-bottom:1px solid var(--axl-border);white-space:nowrap}",
+  ".axl-table td{padding:5px 8px;border-bottom:1px solid color-mix(in srgb,var(--axl-border) 55%,transparent);white-space:nowrap;font-variant-numeric:tabular-nums}",
+  ".axl-switch{display:inline-flex;align-items:center;gap:6px;cursor:pointer;font-size:12px;color:var(--axl-muted)}",
+  ".axl-switch input{appearance:none;width:30px;height:17px;border-radius:999px;border:1px solid var(--axl-border);background:transparent;position:relative;cursor:pointer;transition:background-color .15s ease,border-color .15s ease;margin:0}",
+  ".axl-switch input:checked{background:var(--axl-primary);border-color:var(--axl-primary)}",
+  ".axl-switch input:checked::after{transform:translateX(13px)}",
+  ".axl-switch input::after{content:'';position:absolute;top:2px;left:2px;width:11px;height:11px;border-radius:50%;background:var(--dsh-bg,#0f172a);transition:transform .15s ease}",
+  ".axl-switch input:focus-visible{outline:2px solid var(--axl-primary);outline-offset:2px}",
+  ".axl-actions{display:flex;gap:8px;align-items:center;flex-wrap:wrap}",
 ].join('')
 
 interface Row {
@@ -151,6 +256,16 @@ interface Row {
   apiKeyEnv: string
   account: string
   dailyQuota: string
+  label: string
+  note: string
+  enabled: boolean
+}
+
+interface KeyDraft {
+  value: string
+  saving: boolean
+  done: boolean
+  error: string
 }
 
 function toRows(endpoints: readonly PoolEndpoint[]): Row[] {
@@ -164,6 +279,9 @@ function toRows(endpoints: readonly PoolEndpoint[]): Row[] {
       apiKeyEnv: endpoint.apiKeyEnv,
       account: endpoint.account ?? '',
       dailyQuota: endpoint.dailyQuota === undefined ? '' : String(endpoint.dailyQuota),
+      label: endpoint.label ?? '',
+      note: endpoint.note ?? '',
+      enabled: endpoint.enabled !== false,
     })
   }
   return rows
@@ -175,6 +293,9 @@ function toEndpoints(rows: readonly Row[]): unknown[] {
     const entry: Record<string, unknown> = { id: row.id, apiKeyEnv: row.apiKeyEnv }
     if (row.account.trim().length > 0) entry.account = row.account
     if (row.dailyQuota.trim().length > 0) entry.dailyQuota = Number(row.dailyQuota)
+    if (row.label.trim().length > 0) entry.label = row.label
+    if (row.note.trim().length > 0) entry.note = row.note
+    if (!row.enabled) entry.enabled = false
     endpoints.push(entry)
   }
   return endpoints
@@ -186,6 +307,20 @@ function strategyLabel(t: (key: string) => string, strategy: PoolStrategy): stri
   return t('latency')
 }
 
+function healthOf(telemetry: EndpointTelemetry | undefined): 'healthy' | 'watch' | 'issue' {
+  if (telemetry === undefined || telemetry.total === 0) return 'healthy'
+  if (telemetry.consecutiveFailures >= 3) return 'issue'
+  const rate = telemetry.total === 0 ? 1 : telemetry.succeeded / telemetry.total
+  if (rate < 0.8 || telemetry.consecutiveFailures > 0) return 'watch'
+  return 'healthy'
+}
+
+function formatTime(iso: string): string {
+  const parsed = new Date(iso)
+  if (Number.isNaN(parsed.getTime())) return iso
+  return parsed.toISOString().slice(11, 19)
+}
+
 /** Build the page component; react is passed in instead of being captured. */
 export function createPlugin(React: ReactLike) {
   const h = React.createElement
@@ -194,10 +329,14 @@ export function createPlugin(React: ReactLike) {
     const ctx = props.ctx as ClientContext
     const t = ctx.locale.bind(NS)
     const [view, setView] = React.useState<PoolView | undefined>(undefined)
+    const [telemetry, setTelemetry] = React.useState<TelemetrySnapshot | undefined>(undefined)
     const [rows, setRows] = React.useState<Row[]>([])
     const [strategy, setStrategy] = React.useState<PoolStrategy>('round-robin')
     const [banner, setBanner] = React.useState('')
     const [saving, setSaving] = React.useState(false)
+    const [expanded, setExpanded] = React.useState<string>('')
+    const [drafts, setDrafts] = React.useState<Record<string, KeyDraft>>({})
+    const [pendingDelete, setPendingDelete] = React.useState<string>('')
 
     const adopt = (next: PoolView): void => {
       setView(next)
@@ -214,6 +353,10 @@ export function createPlugin(React: ReactLike) {
         })
         .then(adopt)
         .catch((error: unknown) => setBanner(error instanceof Error ? error.message : String(error)))
+      void fetch('/api/anysearch-loop/telemetry', { headers: { accept: 'application/json' } })
+        .then(async (response) => (response.ok ? ((await response.json()) as TelemetrySnapshot) : undefined))
+        .then((snapshot) => setTelemetry(snapshot))
+        .catch(() => setTelemetry(undefined))
     }
 
     React.useEffect(() => {
@@ -247,6 +390,82 @@ export function createPlugin(React: ReactLike) {
       return map
     }, [view])
 
+    const telemetryByEndpoint = React.useMemo(() => {
+      const map = new Map<string, EndpointTelemetry>()
+      const endpoints = telemetry === undefined ? [] : telemetry.endpoints
+      for (const entry of endpoints) map.set(entry.endpointId, entry)
+      return map
+    }, [telemetry])
+
+    const overview = React.useMemo(() => {
+      let enabled = 0
+      for (const row of rows) if (row.enabled) enabled += 1
+      let issues = 0
+      for (const row of rows) if (healthOf(telemetryByEndpoint.get(row.id)) === 'issue') issues += 1
+      const totals = telemetry === undefined ? undefined : telemetry.totals
+      return {
+        keys: rows.length,
+        enabled,
+        issues,
+        calls: totals === undefined ? 0 : totals.calls,
+        successRate: totals === undefined ? undefined : totals.successRate,
+      }
+    }, [rows, telemetryByEndpoint, telemetry])
+
+    const markKeyDraft = (id: string, patch: Partial<KeyDraft>): void => {
+      setDrafts((current) => {
+        const existing = current[id] ?? { value: '', saving: false, done: false, error: '' }
+        return { ...current, [id]: { ...existing, ...patch } }
+      })
+    }
+
+    const saveKey = (row: Row): void => {
+      const draft = drafts[row.id]
+      if (draft === undefined || draft.value.trim().length === 0 || draft.saving) return
+      markKeyDraft(row.id, { saving: true, error: '', done: false })
+      void fetch('/api/anysearch-loop/key', {
+        method: 'POST',
+        headers: { 'content-type': 'application/json', accept: 'application/json' },
+        body: JSON.stringify({ ref: row.apiKeyEnv, value: draft.value }),
+      })
+        .then(async (response) => {
+          if (!response.ok) {
+            const payload = (await response.json().catch(() => ({}))) as { fields?: PoolFieldError[]; message?: string }
+            const fields = payload.fields === undefined ? [] : payload.fields
+            const detail = fields.map((field) => field.message).join('; ')
+            throw new Error(detail.length > 0 ? detail : payload.message ?? t('failed') + ' (' + String(response.status) + ')')
+          }
+          return (await response.json()) as PoolView
+        })
+        .then((next) => {
+          adopt(next)
+          markKeyDraft(row.id, { value: '', saving: false, done: true })
+        })
+        .catch((error: unknown) => {
+          markKeyDraft(row.id, { saving: false, error: error instanceof Error ? error.message : String(error) })
+        })
+    }
+
+    const removeKey = (row: Row): void => {
+      markKeyDraft(row.id, { saving: true, error: '', done: false })
+      void fetch('/api/anysearch-loop/key/remove', {
+        method: 'POST',
+        headers: { 'content-type': 'application/json', accept: 'application/json' },
+        body: JSON.stringify({ ref: row.apiKeyEnv }),
+      })
+        .then(async (response) => {
+          if (!response.ok) throw new Error(t('failed') + ' (' + String(response.status) + ')')
+          return (await response.json()) as PoolView
+        })
+        .then((next) => {
+          adopt(next)
+          markKeyDraft(row.id, { saving: false, done: false })
+        })
+        .catch((error: unknown) => {
+          markKeyDraft(row.id, { saving: false, error: error instanceof Error ? error.message : String(error) })
+        })
+    }
+
     const save = (): void => {
       if (view === undefined || validation.document === undefined || saving) return
       setSaving(true)
@@ -270,8 +489,7 @@ export function createPlugin(React: ReactLike) {
           return (await response.json()) as PoolView
         })
         .then((next) => {
-          if (next === undefined) return
-          adopt(next)
+          if (next !== undefined) adopt(next)
         })
         .catch((error: unknown) => setBanner(error instanceof Error ? error.message : String(error)))
         .finally(() => setSaving(false))
@@ -281,22 +499,93 @@ export function createPlugin(React: ReactLike) {
       setRows((current) => current.map((row, position) => (position === index ? { ...row, ...patch } : row)))
     }
 
-    const removeRow = (index: number): void => {
-      setRows((current) => current.filter((_row, position) => position !== index))
+    const removeRow = (id: string): void => {
+      if (pendingDelete !== id) {
+        setPendingDelete(id)
+        return
+      }
+      setPendingDelete('')
+      setRows((current) => current.filter((row) => row.id !== id))
     }
 
     const addRow = (): void => {
-      setRows((current) => [
-        ...current,
-        { key: 'new-' + String(current.length), id: '', apiKeyEnv: '', account: '', dailyQuota: '' },
-      ])
+      setRows((current) => {
+        const nextIndex = current.length + 1
+        return [
+          ...current,
+          {
+            key: 'new-' + String(nextIndex),
+            id: 'key-' + String(nextIndex),
+            apiKeyEnv: 'ANYSEARCH_KEY_' + String(nextIndex),
+            account: '',
+            dailyQuota: '',
+            label: '',
+            note: '',
+            enabled: true,
+          },
+        ]
+      })
     }
+
+    const fieldError = (index: number, field: string): string | undefined =>
+      validation.errors.get('endpoints[' + String(index) + '].' + field)
+
+    const sparkline = (entry: EndpointTelemetry | undefined): unknown => {
+      const recent = entry === undefined ? [] : entry.recent
+      if (recent.length < 2) return null
+      const width = 110
+      const height = 22
+      let max = 1
+      for (const record of recent) if (record.latencyMs > max) max = record.latencyMs
+      const points: string[] = []
+      for (let index = 0; index < recent.length; index += 1) {
+        const record = recent[index]
+        if (record === undefined) continue
+        const x = (index / (recent.length - 1)) * width
+        const y = height - (record.latencyMs / max) * (height - 2) - 1
+        points.push(x.toFixed(1) + ',' + y.toFixed(1))
+      }
+      return h(
+        'svg',
+        { className: 'axl-spark', viewBox: '0 0 ' + String(width) + ' ' + String(height), 'aria-hidden': 'true' },
+        h('polyline', {
+          points: points.join(' '),
+          fill: 'none',
+          stroke: 'currentColor',
+          'stroke-width': '1.5',
+          'stroke-linecap': 'round',
+          opacity: '0.65',
+        }),
+      )
+    }
+
+    const statTile = (label: string, value: string, tone?: string): unknown =>
+      h(
+        'div',
+        { className: 'axl-stat' },
+        h('b', { style: tone === undefined ? undefined : { color: tone } }, value),
+        h('span', null, label),
+      )
 
     const header = h(
       'div',
       null,
       h('h2', { className: 'axl-title' }, t('title')),
       h('p', { className: 'axl-sub' }, t('subtitle')),
+    )
+
+    const issueColor = overview.issues > 0 ? 'var(--axl-bad)' : undefined
+    const stats = h(
+      'div',
+      { className: 'axl-stats' },
+      statTile(t('statKeys'), String(overview.keys)),
+      statTile(t('statEnabled'), String(overview.enabled)),
+      statTile(t('statCalls'), String(overview.calls)),
+      statTile(
+        t('statSuccess'),
+        overview.successRate === undefined ? '-' : String(Math.round(overview.successRate * 100)) + '%',
+      ),
+      statTile(t('statIssues'), String(overview.issues), issueColor),
     )
 
     const strategyButtons: unknown[] = []
@@ -321,19 +610,28 @@ export function createPlugin(React: ReactLike) {
       { className: 'axl-bar' },
       h('span', { className: 'axl-note' }, t('strategy')),
       h('div', { className: 'axl-seg', role: 'group', 'aria-label': t('strategy') }, ...strategyButtons),
-      dirty
-        ? h(
-            'button',
-            {
-              type: 'button',
-              className: 'axl-btn',
-              onClick: () => {
-                if (view !== undefined) adopt(view)
-              },
-            },
-            t('revert'),
-          )
-        : null,
+      h(
+        'button',
+        {
+          type: 'button',
+          className: 'axl-btn',
+          onClick: addRow,
+          disabled: rows.length >= POOL_LIMITS.maxEndpoints,
+        },
+        t('add'),
+      ),
+      h(
+        'button',
+        {
+          type: 'button',
+          className: 'axl-btn',
+          onClick: () => {
+            if (view !== undefined) adopt(view)
+          },
+          disabled: !dirty,
+        },
+        t('revert'),
+      ),
       h(
         'button',
         {
@@ -347,96 +645,311 @@ export function createPlugin(React: ReactLike) {
       ),
     )
 
-    const body = ((): unknown => {
-      if (rows.length === 0) return h('div', { className: 'axl-empty' }, t('empty'))
-      const trs: unknown[] = []
-      for (let index = 0; index < rows.length; index += 1) {
-        const row = rows[index]
-        if (row === undefined) continue
-        const idError = validation.errors.get('endpoints[' + String(index) + '].id')
-        const refError = validation.errors.get('endpoints[' + String(index) + '].apiKeyEnv')
-        const accountError = validation.errors.get('endpoints[' + String(index) + '].account')
-        const quotaError = validation.errors.get('endpoints[' + String(index) + '].dailyQuota')
-        const known = refState.get(row.apiKeyEnv.trim())
-        const cell = (value: string, label: string, error: string | undefined, onChange: (next: string) => void): unknown =>
-          h(
-            'td',
-            null,
-            h('input', {
-              className: 'axl-input',
-              'data-bad': error === undefined ? '0' : '1',
-              value,
-              'aria-label': label,
-              onChange: (event: { target: { value: string } }) => onChange(event.target.value),
-            }),
-            error === undefined ? null : h('div', { className: 'axl-err', role: 'alert' }, error),
-          )
-        trs.push(
+    const cards: unknown[] = []
+    for (let index = 0; index < rows.length; index += 1) {
+      const row = rows[index]
+      if (row === undefined) continue
+      const configured = refState.get(row.apiKeyEnv) === true
+      const entry = telemetryByEndpoint.get(row.id)
+      const health = healthOf(entry)
+      const healthLabel = health === 'issue' ? t('issue') : health === 'watch' ? t('watch') : t('healthy')
+      const healthColor = health === 'issue' ? 'var(--axl-bad)' : health === 'watch' ? 'var(--axl-warn)' : 'var(--axl-ok)'
+      const isOpen = expanded === row.key
+      const draft = drafts[row.id]
+
+      const configuredBits: string[] = []
+      if (entry !== undefined) {
+        configuredBits.push(t('calls') + ': ' + String(entry.total))
+        configuredBits.push(t('successRate') + ': ' + String(Math.round((entry.succeeded / Math.max(1, entry.total)) * 100)) + '%')
+        if (entry.latencyEwmaMs !== undefined) configuredBits.push(t('avgLatency') + ': ' + String(entry.latencyEwmaMs) + ' ms')
+        if (entry.lastErrorCode !== undefined) configuredBits.push(t('lastError') + ': ' + entry.lastErrorCode)
+      }
+
+      const fields = h(
+        'div',
+        { className: 'axl-grid' },
+        h(
+          'div',
+          { className: 'axl-field' },
+          h('label', { htmlFor: 'axl-id-' + String(index) }, t('id')),
+          h('input', {
+            id: 'axl-id-' + String(index),
+            className: 'axl-input',
+            'data-bad': fieldError(index, 'id') === undefined ? '0' : '1',
+            value: row.id,
+            onChange: (event: { target: { value: string } }) => update(index, { id: event.target.value }),
+          }),
+          fieldError(index, 'id') === undefined ? null : h('div', { className: 'axl-err', role: 'alert' }, fieldError(index, 'id')),
+        ),
+        h(
+          'div',
+          { className: 'axl-field' },
+          h('label', { htmlFor: 'axl-ref-' + String(index) }, t('reference')),
+          h('input', {
+            id: 'axl-ref-' + String(index),
+            className: 'axl-input',
+            'data-bad': fieldError(index, 'apiKeyEnv') === undefined ? '0' : '1',
+            value: row.apiKeyEnv,
+            onChange: (event: { target: { value: string } }) => update(index, { apiKeyEnv: event.target.value }),
+          }),
+          fieldError(index, 'apiKeyEnv') === undefined
+            ? null
+            : h('div', { className: 'axl-err', role: 'alert' }, fieldError(index, 'apiKeyEnv')),
+        ),
+        h(
+          'div',
+          { className: 'axl-field' },
+          h('label', { htmlFor: 'axl-label-' + String(index) }, t('label')),
+          h('input', {
+            id: 'axl-label-' + String(index),
+            className: 'axl-input',
+            'data-bad': fieldError(index, 'label') === undefined ? '0' : '1',
+            value: row.label,
+            placeholder: t('labelHint'),
+            onChange: (event: { target: { value: string } }) => update(index, { label: event.target.value }),
+          }),
+          fieldError(index, 'label') === undefined ? null : h('div', { className: 'axl-err', role: 'alert' }, fieldError(index, 'label')),
+        ),
+        h(
+          'div',
+          { className: 'axl-field' },
+          h('label', { htmlFor: 'axl-account-' + String(index) }, t('account')),
+          h('input', {
+            id: 'axl-account-' + String(index),
+            className: 'axl-input',
+            'data-bad': fieldError(index, 'account') === undefined ? '0' : '1',
+            value: row.account,
+            onChange: (event: { target: { value: string } }) => update(index, { account: event.target.value }),
+          }),
+          fieldError(index, 'account') === undefined
+            ? null
+            : h('div', { className: 'axl-err', role: 'alert' }, fieldError(index, 'account')),
+        ),
+        h(
+          'div',
+          { className: 'axl-field' },
+          h('label', { htmlFor: 'axl-quota-' + String(index) }, t('quota')),
+          h('input', {
+            id: 'axl-quota-' + String(index),
+            className: 'axl-input',
+            'data-bad': fieldError(index, 'dailyQuota') === undefined ? '0' : '1',
+            value: row.dailyQuota,
+            inputMode: 'numeric',
+            placeholder: '1000',
+            onChange: (event: { target: { value: string } }) => update(index, { dailyQuota: event.target.value }),
+          }),
+          fieldError(index, 'dailyQuota') === undefined
+            ? null
+            : h('div', { className: 'axl-err', role: 'alert' }, fieldError(index, 'dailyQuota')),
+        ),
+      )
+
+      const noteField = h(
+        'div',
+        { className: 'axl-field' },
+        h('label', { htmlFor: 'axl-note-' + String(index) }, t('note')),
+        h('input', {
+          id: 'axl-note-' + String(index),
+          className: 'axl-input',
+          'data-bad': fieldError(index, 'note') === undefined ? '0' : '1',
+          value: row.note,
+          placeholder: t('noteHint'),
+          onChange: (event: { target: { value: string } }) => update(index, { note: event.target.value }),
+        }),
+        fieldError(index, 'note') === undefined ? null : h('div', { className: 'axl-err', role: 'alert' }, fieldError(index, 'note')),
+      )
+
+      const keyRow = h(
+        'div',
+        { className: 'axl-actions' },
+        h('input', {
+          className: 'axl-input',
+          style: { flex: '1 1 220px' },
+          type: 'password',
+          autoComplete: 'off',
+          'aria-label': t('apiKey') + ' ' + row.id,
+          placeholder: configured ? t('configured') : t('apiKeyHint'),
+          value: draft === undefined ? '' : draft.value,
+          onChange: (event: { target: { value: string } }) => markKeyDraft(row.id, { value: event.target.value, done: false }),
+        }),
+        h(
+          'button',
+          {
+            type: 'button',
+            className: 'axl-btn',
+            disabled: draft === undefined || draft.value.trim().length === 0 || draft.saving === true,
+            onClick: () => saveKey(row),
+          },
+          draft !== undefined && draft.saving === true ? t('saving') : t('saveKey'),
+        ),
+        configured
+          ? h(
+              'button',
+              {
+                type: 'button',
+                className: 'axl-btn',
+                'data-danger': '1',
+                disabled: draft !== undefined && draft.saving === true,
+                onClick: () => removeKey(row),
+              },
+              t('removeKey'),
+            )
+          : null,
+        h(
+          'span',
+          { className: 'axl-note', 'aria-live': 'polite' },
+          draft !== undefined && draft.error.length > 0
+            ? draft.error
+            : draft !== undefined && draft.done
+              ? t('keySaved')
+              : configured
+                ? t('configured')
+                : t('notConfigured'),
+        ),
+      )
+
+      const recentRows: unknown[] = []
+      const recent = entry === undefined ? [] : entry.recent
+      for (let position = 0; position < recent.length; position += 1) {
+        const record = recent[position]
+        if (record === undefined) continue
+        recentRows.push(
           h(
             'tr',
-            { key: row.key },
-            cell(row.id, t('id'), idError, (next) => update(index, { id: next })),
+            { key: row.id + '-r' + String(position) },
+            h('td', null, formatTime(record.at)),
+            h('td', null, record.operation),
             h(
               'td',
-              null,
-              h('input', {
-                className: 'axl-input',
-                'data-bad': refError === undefined ? '0' : '1',
-                value: row.apiKeyEnv,
-                placeholder: 'ANYSEARCH_KEY_1',
-                'aria-label': t('reference'),
-                onChange: (event: { target: { value: string } }) => update(index, { apiKeyEnv: event.target.value }),
-              }),
-              refError === undefined ? null : h('div', { className: 'axl-err', role: 'alert' }, refError),
+              { style: { color: record.ok ? 'var(--axl-ok)' : 'var(--axl-bad)' } },
+              record.ok ? t('ok') : t('fail'),
+            ),
+            h('td', null, String(record.latencyMs) + ' ms'),
+            h('td', null, record.code === undefined ? '-' : record.code),
+            h('td', null, record.requestId === undefined ? '-' : record.requestId.slice(0, 18)),
+          ),
+        )
+      }
+
+      const details = isOpen
+        ? h(
+            'div',
+            null,
+            recentRows.length === 0
+              ? h('p', { className: 'axl-note' }, t('noCalls'))
+              : h(
+                  'div',
+                  { className: 'axl-scroll' },
+                  h(
+                    'table',
+                    { className: 'axl-table' },
+                    h(
+                      'thead',
+                      null,
+                      h(
+                        'tr',
+                        null,
+                        h('th', { scope: 'col' }, t('time')),
+                        h('th', { scope: 'col' }, t('op')),
+                        h('th', { scope: 'col' }, t('status')),
+                        h('th', { scope: 'col' }, t('latencyMs')),
+                        h('th', { scope: 'col' }, t('code')),
+                        h('th', { scope: 'col' }, t('requestId')),
+                      ),
+                    ),
+                    h('tbody', null, ...recentRows),
+                  ),
+                ),
+          )
+        : null
+
+      cards.push(
+        h(
+          'section',
+          { key: row.key, className: 'axl-card', 'data-off': row.enabled ? '0' : '1', 'aria-label': row.id },
+          h(
+            'div',
+            { className: 'axl-head' },
+            h(
+              'div',
+              { className: 'axl-who' },
               h(
-                'div',
-                { className: 'axl-note' },
+                'strong',
+                null,
                 h('span', {
                   className: 'axl-dot',
-                  style: { background: known === true ? '#3fb950' : '#8b949e' },
+                  style: { background: configured ? 'var(--axl-ok)' : 'var(--axl-muted)', marginRight: '7px' },
                   'aria-hidden': 'true',
                 }),
-                known === true ? t('configured') : t('anonymous'),
+                row.label.trim().length > 0 ? row.label : row.id,
+                row.label.trim().length > 0 ? ' (' + row.id + ')' : '',
+              ),
+              h(
+                'small',
+                null,
+                row.apiKeyEnv + (row.account.trim().length > 0 ? ' · ' + row.account : ''),
+              ),
+              h(
+                'span',
+                { className: 'axl-badge', style: { color: healthColor, borderColor: healthColor } },
+                h('span', { className: 'axl-dot', style: { background: healthColor }, 'aria-hidden': 'true' }),
+                healthLabel,
               ),
             ),
-            cell(row.account, t('account'), accountError, (next) => update(index, { account: next })),
-            cell(row.dailyQuota, t('quota'), quotaError, (next) => update(index, { dailyQuota: next })),
             h(
-              'td',
-              null,
+              'div',
+              { className: 'axl-actions' },
+              h(
+                'label',
+                { className: 'axl-switch' },
+                h('input', {
+                  type: 'checkbox',
+                  checked: row.enabled,
+                  'aria-label': t('enabled') + ' ' + row.id,
+                  onChange: (event: { target: { checked: boolean } }) => update(index, { enabled: event.target.checked }),
+                }),
+                row.enabled ? t('enabled') : t('disabled'),
+              ),
               h(
                 'button',
                 {
                   type: 'button',
                   className: 'axl-btn',
-                  'aria-label': t('remove') + ' ' + (row.id.length > 0 ? row.id : String(index + 1)),
-                  onClick: () => removeRow(index),
+                  onClick: () => setExpanded(isOpen ? '' : row.key),
+                  'aria-expanded': isOpen,
                 },
-                t('remove'),
+                isOpen ? t('collapse') : t('expand'),
+              ),
+              h(
+                'button',
+                {
+                  type: 'button',
+                  className: 'axl-btn',
+                  'data-danger': '1',
+                  onClick: () => removeRow(row.id),
+                  onBlur: () => setPendingDelete(''),
+                },
+                pendingDelete === row.id ? t('confirmRemove') : t('remove'),
               ),
             ),
           ),
-        )
-      }
-      return h(
-        'table',
-        { className: 'axl-table' },
-        h(
-          'thead',
-          null,
-          h(
-            'tr',
-            null,
-            h('th', { scope: 'col' }, t('id')),
-            h('th', { scope: 'col' }, t('reference')),
-            h('th', { scope: 'col' }, t('account')),
-            h('th', { scope: 'col' }, t('quota')),
-            h('th', { scope: 'col', 'aria-label': t('remove') }),
-          ),
+          configuredBits.length === 0
+            ? null
+            : h(
+                'div',
+                { className: 'axl-metrics' },
+                h('span', null, configuredBits.join('  ·  ')),
+                sparkline(entry),
+              ),
+          keyRow,
+          fields,
+          noteField,
+          details,
         ),
-        h('tbody', null, ...trs),
       )
-    })()
+    }
+
+    const body = rows.length === 0 ? h('div', { className: 'axl-empty' }, t('empty')) : h('div', { style: { display: 'grid', gap: '12px' } }, ...cards)
 
     return h(
       'div',
@@ -450,23 +963,9 @@ export function createPlugin(React: ReactLike) {
             h('span', null, banner),
             h('button', { type: 'button', className: 'axl-btn', onClick: load }, t('reload')),
           ),
+      stats,
       bar,
       body,
-      h(
-        'div',
-        { className: 'axl-bar' },
-        h(
-          'button',
-          {
-            type: 'button',
-            className: 'axl-btn',
-            disabled: rows.length >= POOL_LIMITS.maxEndpoints,
-            onClick: addRow,
-          },
-          t('add'),
-        ),
-        h('span', { className: 'axl-note' }, t('limit')),
-      ),
       h('p', { className: 'axl-note' }, t('quotaNote')),
     )
   }

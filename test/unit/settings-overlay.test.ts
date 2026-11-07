@@ -10,7 +10,7 @@
 import { afterEach, describe, expect, it } from 'vitest'
 import { createContractHarness, type ContractHarness } from '../support/cordis.js'
 import { resolvedConfigFixture } from '../fixtures/config.js'
-import { describeReferences, poolSettingsSignature, withPoolSettings } from '../../src/index.js'
+import { describeReferences, poolSettingsSignature, withPoolSettings, writeCredential } from '../../src/index.js'
 import AnySearchPoolSettings from '../../src/settings.js'
 
 let harness: ContractHarness | undefined
@@ -82,11 +82,12 @@ describe('key-pool settings overlay', () => {
   it('reports which references resolve without exposing values', async () => {
     const fakeCtx = {
       credentials: {
-        async resolve(ref: string) {
-          if (ref === 'ANYSEARCH_KEY_1') return { value: 'as_sk_real' }
-          if (ref === 'BLANK') return { value: '   ' }
+        // The probe uses describe(), which has no value slot: presence only.
+        async describe(ref: string) {
+          if (ref === 'ANYSEARCH_KEY_1') return { configured: true }
+          if (ref === 'BLANK') return { configured: false }
           if (ref === 'BROKEN') throw new Error('store unavailable')
-          return undefined
+          return { configured: false }
         },
       },
     }
@@ -99,6 +100,19 @@ describe('key-pool settings overlay', () => {
     ])
     // The probe reports booleans only: no value may survive this call.
     expect(JSON.stringify(states)).not.toContain('as_sk_')
+  })
+
+  it('writes one credential through the seam and refuses a read-only deployment', async () => {
+    const writes: Array<[string, string]> = []
+    const writer = {
+      async set(ref: { toString(): string }, value: string) {
+        writes.push([String(ref), value])
+      },
+    }
+    await writeCredential(writer, 'ANYSEARCH_KEY_1', 'as_sk_value')
+    expect(writes).toEqual([['ANYSEARCH_KEY_1', 'as_sk_value']])
+
+    await expect(writeCredential({}, 'ANYSEARCH_KEY_1', 'as_sk_value')).rejects.toThrow(/writable credential provider/u)
   })
 
   it('falls back to the composition config when every row is unusable', async () => {

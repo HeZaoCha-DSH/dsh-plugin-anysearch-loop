@@ -20,6 +20,10 @@ export const POOL_LIMITS = {
   maxIdChars: 64,
   maxAccountChars: 128,
   maxDailyLimit: 1_000_000,
+  /** Operator-facing label length bound. */
+  maxLabelChars: 64,
+  /** Free-form note length bound. */
+  maxNoteChars: 200,
 } as const
 
 /** One endpoint row. */
@@ -28,6 +32,18 @@ export interface PoolEndpoint {
   apiKeyEnv: string
   account?: string
   dailyQuota?: number
+  /** Operator-facing source label, e.g. the email or channel the key came from. */
+  label?: string
+  /** Free-form operator note. Never a place for the secret itself. */
+  note?: string
+  /** Disabled endpoints stay configured but are never selected. */
+  enabled?: boolean
+}
+
+/** One credential reference plus whether a value is stored (never the value). */
+export interface PoolReferenceState {
+  name: string
+  configured: boolean
 }
 
 /** Persisted pool document. */
@@ -43,11 +59,7 @@ export interface PoolFieldError {
   message: string
 }
 
-/** Which credential references are present in the store (never their values). */
-export interface PoolReferenceState {
-  name: string
-  configured: boolean
-}
+
 
 /** Response body of both pool routes. */
 export interface PoolView {
@@ -67,6 +79,15 @@ export function emptyPoolDocument(): PoolDocument {
 /** Whether a value is an accepted strategy. */
 export function isPoolStrategy(value: unknown): value is PoolStrategy {
   return typeof value === 'string' && (POOL_STRATEGIES as readonly string[]).includes(value)
+}
+
+/** Whether a value carries a C0/C1 control character. */
+export function hasControlCharacter(value: string): boolean {
+  for (const character of value) {
+    const code = character.codePointAt(0) ?? 0
+    if (code <= 0x1f || code === 0x7f) return true
+  }
+  return false
 }
 
 function hasWhitespaceOrControl(value: string): boolean {
@@ -165,11 +186,35 @@ export function validatePoolDocument(
         dailyQuota = quotaRaw
       }
     }
+    const labelRaw = row.label
+    const label = typeof labelRaw === 'string' ? labelRaw.trim() : ''
+    if (label.length > POOL_LIMITS.maxLabelChars) {
+      fields.push({ path: `${path}.label`, message: `must be at most ${POOL_LIMITS.maxLabelChars} characters` })
+    } else if (label.length > 0 && hasControlCharacter(label)) {
+      fields.push({ path: `${path}.label`, message: 'must not contain control characters' })
+    }
+    const noteRaw = row.note
+    const note = typeof noteRaw === 'string' ? noteRaw.trim() : ''
+    if (note.length > POOL_LIMITS.maxNoteChars) {
+      fields.push({ path: `${path}.note`, message: `must be at most ${POOL_LIMITS.maxNoteChars} characters` })
+    } else if (note.length > 0 && hasControlCharacter(note)) {
+      fields.push({ path: `${path}.note`, message: 'must not contain control characters' })
+    }
+    if (note.includes('as_sk_') || label.includes('as_sk_')) {
+      fields.push({ path: `${path}.note`, message: 'must not contain key material' })
+    }
+    const enabledRaw = row.enabled
+    if (enabledRaw !== undefined && typeof enabledRaw !== 'boolean') {
+      fields.push({ path: `${path}.enabled`, message: 'must be a boolean' })
+    }
     endpoints.push({
       id,
       apiKeyEnv,
       ...account.length === 0 ? {} : { account },
       ...dailyQuota === undefined ? {} : { dailyQuota },
+      ...label.length === 0 ? {} : { label },
+      ...note.length === 0 ? {} : { note },
+      ...enabledRaw === false ? { enabled: false } : {},
     })
   }
   if (fields.length > 0) return { ok: false, fields }

@@ -20,6 +20,7 @@ import {
   type PoolView,
 } from './pool-schema.js'
 import type { PoolStore } from './pool-store.js'
+import type { TelemetryStore } from './telemetry.js'
 
 /** Upper bound for one request body; the document is at most a few kilobytes. */
 const MAX_BODY_BYTES = 64 * 1024
@@ -39,6 +40,18 @@ export interface PoolApiDeps {
   validateWithCore: (document: PoolDocument) => string | undefined
   /** Late-bound admission service: the composition may publish it after load. */
   connection: () => ConnectionLike | undefined
+  /** Per-endpoint call telemetry, when recording is enabled. */
+  telemetry?: TelemetryStore
+  /**
+   * Store one secret under a credential reference.
+   *
+   * Write-only: the implementation must persist the value and never return it.
+   * When the host has no credential writer the route answers 501 with an
+   * actionable message instead of silently dropping the key.
+   */
+  writeSecret?: (reference: string, value: string) => Promise<void>
+  /** Remove a stored secret. The endpoint then falls back to anonymous access. */
+  removeSecret?: (reference: string) => Promise<void>
   warn?: (message: string) => void
 }
 
@@ -151,6 +164,108 @@ export function createPoolHandler(deps: PoolApiDeps) {
 
     if (method === 'GET' && route === '/pool') {
       send(response, 200, await view())
+      return
+    }
+
+    if (method === 'POST' && route === '/key') {
+      const writer = deps.writeSecret
+      if (writer === undefined) {
+        send(response, 501, { error: 'unsupported', message: 'this deployment cannot store credentials' })
+        return
+      }
+      let raw: string
+      try {
+        raw = await readBody(request)
+      } catch (error) {
+        send(response, 413, { error: 'too-large', message: error instanceof Error ? error.message : 'body too large' })
+        return
+      }
+      let parsed: unknown
+      try {
+        parsed = JSON.parse(raw)
+      } catch {
+        send(response, 400, { error: 'invalid', fields: [{ path: '', message: 'body must be JSON' }] })
+        return
+      }
+      const body =
+        typeof parsed === 'object' && parsed !== null && !Array.isArray(parsed)
+          ? (parsed as Record<string, unknown>)
+          : undefined
+      if (body === undefined) {
+        send(response, 400, { error: 'invalid', fields: [{ path: '', message: 'body must be an object' }] })
+        return
+      }
+      const reference = typeof body.ref === 'string' ? body.ref.trim() : ''
+      const value = typeof body.value === 'string' ? body.value.trim() : ''
+      const fields: PoolFieldError[] = []
+      if (!/^[A-Za-z_][A-Za-z0-9_]*$/u.test(reference)) {
+        fields.push({ path: 'ref', message: 'must be a POSIX-style reference: letters, digits and underscores' })
+      }
+      if (value.length < 8) {
+        fields.push({ path: 'value', message: 'is too short to be an API key' })
+      }
+      if (fields.length > 0) {
+        send(response, 400, { error: 'invalid', fields })
+        return
+      }
+      try {
+        await writer(reference, value)
+      } catch (error) {
+        deps.warn?.(`storing credential ${reference} failed`)
+        send(response, 500, { error: 'write-failed', message: error instanceof Error ? error.message : 'credential store refused the write' })
+        return
+      }
+      send(response, 200, await view())
+      return
+    }
+
+    if (method === 'POST' && route === '/key/remove') {
+      const remover = deps.removeSecret
+      if (remover === undefined) {
+        send(response, 501, { error: 'unsupported', message: 'this deployment cannot remove credentials' })
+        return
+      }
+      let raw: string
+      try {
+        raw = await readBody(request)
+      } catch {
+        send(response, 413, { error: 'too-large' })
+        return
+      }
+      let parsed: unknown
+      try {
+        parsed = JSON.parse(raw)
+      } catch {
+        send(response, 400, { error: 'invalid', fields: [{ path: '', message: 'body must be JSON' }] })
+        return
+      }
+      const body =
+        typeof parsed === 'object' && parsed !== null && !Array.isArray(parsed)
+          ? (parsed as Record<string, unknown>)
+          : undefined
+      const reference = body === undefined || typeof body.ref !== 'string' ? '' : body.ref.trim()
+      if (!/^[A-Za-z_][A-Za-z0-9_]*$/u.test(reference)) {
+        send(response, 400, { error: 'invalid', fields: [{ path: 'ref', message: 'must be a POSIX-style reference' }] })
+        return
+      }
+      try {
+        await remover(reference)
+      } catch (error) {
+        send(response, 500, { error: 'write-failed', message: error instanceof Error ? error.message : 'credential store refused the removal' })
+        return
+      }
+      send(response, 200, await view())
+      return
+    }
+
+    if (method === 'GET' && route === '/telemetry') {
+      const telemetry = deps.telemetry
+      if (telemetry === undefined) {
+        send(response, 200, { generatedAt: new Date().toISOString(), endpoints: [], totals: { calls: 0, succeeded: 0, failed: 0, successRate: 1 } })
+        return
+      }
+      const only = url.searchParams.get('endpoint') ?? undefined
+      send(response, 200, telemetry.snapshot(only))
       return
     }
 

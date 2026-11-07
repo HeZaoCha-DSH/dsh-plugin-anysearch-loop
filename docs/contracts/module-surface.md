@@ -160,6 +160,13 @@ same admission fence the kernel applies to `/api`):
 |---|---|
 | `GET /api/anysearch-loop/pool` | current document, reference states, limits |
 | `POST /api/anysearch-loop/pool` | validate + persist; 400 field errors, 409 stale revision |
+| `POST /api/anysearch-loop/key` | write one API key through `ctx.credentials.set`; never echoed back |
+| `POST /api/anysearch-loop/key/remove` | `ctx.credentials.unset`; the endpoint falls back to anonymous |
+| `GET /api/anysearch-loop/telemetry` | per-endpoint counters, percentiles and the recent call ring |
+
+Credential rules: the page may **write** a key but never read one back. Presence
+is answered with `credentials.describe(ref).configured`, which has no value slot,
+so the plaintext never enters memory to render a badge.
 
 The browser half (`client.js`, built by `scripts/build-client.mjs`) registers a
 `settings.section` with id `anysearch-loop`; it carries no key material and no

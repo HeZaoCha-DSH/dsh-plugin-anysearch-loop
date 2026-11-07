@@ -210,6 +210,119 @@ describe('pool API', () => {
     expect(result.status).toBe(500)
   })
 
+  it('stores a key through the write-only credential seam', async () => {
+    const pool = store()
+    const writes: Array<[string, string]> = []
+    const deps = makeDeps(pool)
+    deps.writeSecret = async (reference, value) => {
+      writes.push([reference, value])
+    }
+    const body = JSON.stringify({ ref: 'ANYSEARCH_KEY_1', value: 'as_sk_live_value_123456' })
+    const result = await call(
+      deps,
+      fakeRequest({ url: '/api/anysearch-loop/key', method: 'POST', headers: LOCAL, body }),
+    )
+    expect(result.status).toBe(200)
+    expect(writes).toEqual([['ANYSEARCH_KEY_1', 'as_sk_live_value_123456']])
+    // The response must describe the pool, never echo the secret back.
+    expect(JSON.stringify(result.body)).not.toContain('as_sk_live_value')
+  })
+
+  it('rejects a bad reference or a too-short value', async () => {
+    const pool = store()
+    const deps = makeDeps(pool)
+    deps.writeSecret = async () => undefined
+    const badRef = await call(
+      deps,
+      fakeRequest({
+        url: '/api/anysearch-loop/key',
+        method: 'POST',
+        headers: LOCAL,
+        body: JSON.stringify({ ref: 'has-dash', value: 'as_sk_live_value' }),
+      }),
+    )
+    expect(badRef.status).toBe(400)
+    const shortValue = await call(
+      deps,
+      fakeRequest({
+        url: '/api/anysearch-loop/key',
+        method: 'POST',
+        headers: LOCAL,
+        body: JSON.stringify({ ref: 'ANYSEARCH_KEY_1', value: 'abc' }),
+      }),
+    )
+    expect(shortValue.status).toBe(400)
+  })
+
+  it('answers 501 when the deployment cannot store credentials', async () => {
+    const pool = store()
+    const body = JSON.stringify({ ref: 'ANYSEARCH_KEY_1', value: 'as_sk_live_value_123456' })
+    const result = await call(
+      makeDeps(pool),
+      fakeRequest({ url: '/api/anysearch-loop/key', method: 'POST', headers: LOCAL, body }),
+    )
+    expect(result.status).toBe(501)
+  })
+
+  it('reports a credential store failure without leaking the value', async () => {
+    const pool = store()
+    const deps = makeDeps(pool)
+    deps.writeSecret = async () => {
+      throw new Error('keychain locked')
+    }
+    const body = JSON.stringify({ ref: 'ANYSEARCH_KEY_1', value: 'as_sk_live_value_123456' })
+    const result = await call(
+      deps,
+      fakeRequest({ url: '/api/anysearch-loop/key', method: 'POST', headers: LOCAL, body }),
+    )
+    expect(result.status).toBe(500)
+    expect(JSON.stringify(result.body)).not.toContain('as_sk_live_value')
+  })
+
+  it('removes a stored key and needs a valid reference', async () => {
+    const pool = store()
+    const removed: string[] = []
+    const deps = makeDeps(pool)
+    deps.removeSecret = async (reference) => {
+      removed.push(reference)
+    }
+    const ok = await call(
+      deps,
+      fakeRequest({
+        url: '/api/anysearch-loop/key/remove',
+        method: 'POST',
+        headers: LOCAL,
+        body: JSON.stringify({ ref: 'ANYSEARCH_KEY_1' }),
+      }),
+    )
+    expect(ok.status).toBe(200)
+    expect(removed).toEqual(['ANYSEARCH_KEY_1'])
+    const bad = await call(
+      deps,
+      fakeRequest({
+        url: '/api/anysearch-loop/key/remove',
+        method: 'POST',
+        headers: LOCAL,
+        body: JSON.stringify({ ref: 'nope-nope' }),
+      }),
+    )
+    expect(bad.status).toBe(400)
+  })
+
+  it('answers 501 when the deployment cannot remove credentials', async () => {
+    const pool = store()
+    const result = await call(
+      makeDeps(pool),
+      fakeRequest({
+        url: '/api/anysearch-loop/key/remove',
+        method: 'POST',
+        headers: LOCAL,
+        body: JSON.stringify({ ref: 'ANYSEARCH_KEY_1' }),
+      }),
+    )
+    expect(result.status).toBe(501)
+  })
+
   it('answers 404 for an unknown sub-route', async () => {
     const pool = store()
     const result = await call(makeDeps(pool), fakeRequest({ url: '/api/anysearch-loop/other', headers: LOCAL }))

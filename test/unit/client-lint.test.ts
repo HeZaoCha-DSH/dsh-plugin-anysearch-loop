@@ -10,7 +10,9 @@ import { existsSync, readFileSync, statSync } from 'node:fs'
 import { describe, expect, it } from 'vitest'
 
 const BUNDLE = new URL('../../client.js', import.meta.url)
-const MAX_BYTES = 40_000
+// One tenth of the reference settings bundle (476 KB), while carrying the key
+// pool, key entry and per-key call history.
+const MAX_BYTES = 47_600
 
 function bundle(): string {
   return readFileSync(BUNDLE, 'utf8')
@@ -50,12 +52,13 @@ describe('client.js bundle', () => {
     const source = bundle()
     const calls = source.match(/fetch\('([^']+)'/g) ?? []
     expect(calls.length).toBeGreaterThan(0)
-    for (const call of calls) expect(call).toContain('/api/anysearch-loop/pool')
+    for (const call of calls) expect(call).toMatch(/^fetch\('\/api\/anysearch-loop\/(pool|telemetry|key|key\/remove)'/u)
   })
 
   it('never carries key material or inline imagery', () => {
     const source = bundle()
-    expect(source).not.toContain('as_sk_')
+    // The hint text may mention the prefix; an actual key value may not ship.
+    expect(source).not.toMatch(/as_sk_[A-Za-z0-9]{8,}/u)
     expect(source).not.toContain('data:image/')
   })
 })

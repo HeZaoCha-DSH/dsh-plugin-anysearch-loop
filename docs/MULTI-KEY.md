@@ -11,7 +11,20 @@
 > 它的作用是把密钥池文档注册进 DSH 设置文档，供设置页顶部的「打开配置文件」编辑。
 > 因此目前请用下面的 **CLI** 或**配置文件**方式维护密钥池。
 
-## 方式一：CLI（推荐）
+## 方式一：设置页（推荐）
+
+设置 → **AnySearch 密钥池**：
+
+1. 点「新增密钥」，填 `id`、`凭据引用名`（POSIX 风格，如 `ANYSEARCH_ZAOCHAHE_GMAIL_KEY_1`）。
+2. 在该卡片的 **API Key** 输入框粘贴密钥 → 「保存密钥」。值经 `ctx.credentials.set` 写入
+   `$DSH_HOME/.credentials.yaml` 的 `refs:` 段，**保存后不可回显**。
+3. 可选填写「来源标注」（例如主邮箱/渠道）与「账户分组」，方便辨认是哪个 key。
+4. 「启用」开关停用某个 key；「移除密钥」从凭据库删除（端点回退匿名）。
+5. 卡片上的健康徽章与「查看调用」来自按 key 的调用遥测：成功/失败、延迟、错误码、request id。
+
+保存端点配置后**下一次搜索生效**；密钥写入立即生效（下一次请求重新解析凭据）。
+
+## 方式二：CLI（批量导入）
 
 ```powershell
 cd C:\Users\huangzc\Projects\HarnessAgent\plugins\anysearch-loop

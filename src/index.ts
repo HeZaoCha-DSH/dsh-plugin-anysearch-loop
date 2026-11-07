@@ -27,7 +27,9 @@ import { createCredentialResolver } from './credentials.js'
 import { AnySearchError, type Engine } from './engine.js'
 import { SwappableEngine } from './engine-holder.js'
 import { createNativeEngine } from './native.js'
+import { ObservableEngine } from './observable-engine.js'
 import { createPoolHandler, type ConnectionLike } from './pool-api.js'
+import { TelemetryStore } from './telemetry.js'
 import type { PoolDocument, PoolReferenceState } from './pool-schema.js'
 import { PoolStore } from './pool-store.js'
 import type { PoolSettingsView } from './settings.js'
@@ -112,6 +114,16 @@ export function apply(ctx: Context, config: unknown): void {
     return { strategy: document.strategy, endpoints: document.endpoints }
   }
 
+  /**
+   * Write one credential through the mounted credential service.
+   *
+   * `ctx.credentials.set(ref, value)` is the seam the DSH settings controller
+   * itself uses: the value travels in this direction only, the provider persists
+   * it (for the local provider, the `refs:` section of `$DSH_HOME/.credentials.yaml`)
+   * and emits `credentials/reference-updated`. Reading it back is impossible by
+   * design, so a key can be stored but never displayed again.
+   */
+
   /** Late-bound admission service: the composition may publish it after load. */
   let connectionService: ConnectionLike | undefined
   ctx.inject(['connection'], (child) => {
@@ -153,6 +165,9 @@ export function apply(ctx: Context, config: unknown): void {
       describeReferences: (names) => describeReferences(ctx, names),
       validateWithCore,
       connection: () => connectionService,
+      telemetry,
+      writeSecret: (reference, value) => writeCredential(ctx.credentials, reference, value),
+      removeSecret: (reference) => removeCredential(ctx.credentials, reference),
       warn: (message) => logger.warn(message),
     })
     scoped.effect(
@@ -164,7 +179,10 @@ export function apply(ctx: Context, config: unknown): void {
     )
   })
 
-  const engine = new SwappableEngine({
+  // Call telemetry is recorded above the swappable engine so a key change keeps
+  // its history: the wrapper sees endpoint ids, never queries or keys.
+  const telemetry = new TelemetryStore()
+  const swappable = new SwappableEngine({
     initial: buildEngine(),
     signature: () => {
       const view = readPoolView()
@@ -175,6 +193,7 @@ export function apply(ctx: Context, config: unknown): void {
     },
     build: async () => buildEngine(),
   })
+  const engine = new ObservableEngine({ inner: swappable, telemetry })
   try {
     applyWithEngine(ctx, resolved, engine)
   } catch (error) {
@@ -184,6 +203,50 @@ export function apply(ctx: Context, config: unknown): void {
     })
     throw error
   }
+}
+
+/** Structural view of the credential seam's write half. */
+export interface CredentialWriteService {
+  set?: (ref: ReturnType<typeof credentialRef>, value: string) => Promise<void>
+  unset?: (ref: ReturnType<typeof credentialRef>) => Promise<void>
+}
+
+/**
+ * Store one credential through the mounted provider.
+ *
+ * Exported for tests and for callers that already hold the service. The value
+ * travels in this direction only: the seam exposes no read path, so a stored key
+ * can never be rendered back into a page or a log.
+ *
+ * @throws when the deployment mounts no writable provider.
+ */
+export async function writeCredential(
+  service: unknown,
+  reference: string,
+  value: string,
+): Promise<void> {
+  const writer = service as CredentialWriteService
+  if (typeof writer.set !== 'function') {
+    throw new Error(
+      'this deployment does not mount a writable credential provider (for example @deepseek-ai/dsh-credentials-local)',
+    )
+  }
+  await writer.set(credentialRef(reference), value)
+}
+
+/**
+ * Remove one credential through the mounted provider.
+ *
+ * Removing a key that is still referenced by an endpoint is allowed: the endpoint
+ * then runs anonymously, which is exactly the "retire this key" action the
+ * settings page offers.
+ */
+export async function removeCredential(service: unknown, reference: string): Promise<void> {
+  const writer = service as CredentialWriteService
+  if (typeof writer.unset !== 'function') {
+    throw new Error('this deployment does not mount a writable credential provider')
+  }
+  await writer.unset(credentialRef(reference))
 }
 
 /** Structural view of the host web server service. */
@@ -209,8 +272,9 @@ export async function describeReferences(
   for (const name of names) {
     let configured = false
     try {
-      const resolvedCredential = await ctx.credentials.resolve(credentialRef(name))
-      configured = resolvedCredential !== undefined && resolvedCredential.value.trim().length > 0
+      // `describe` answers presence without a value slot, so the plaintext never
+      // enters memory merely to render a badge.
+      configured = (await ctx.credentials.describe(credentialRef(name))).configured
     } catch {
       configured = false
     }
