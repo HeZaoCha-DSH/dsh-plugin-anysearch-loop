@@ -56,6 +56,13 @@ export interface ApplyWithEngineOptions {
 
 /** Re-exported public configuration surface. */
 export { Config, resolveConfig, toCoreConfig } from './config.js'
+/**
+ * Key-pool overlay seam used by `apply` and by unit tests.
+ *
+ * Exported so the settings overlay can be verified without loading the native
+ * addon; production callers should use `apply`.
+ */
+export { poolSettingsSignature, readPoolSettings, withPoolSettings }
 export type { ResolvedConfig, ResolvedEndpoint } from './config.js'
 export { AnySearchError } from './engine.js'
 export type { Engine } from './engine.js'

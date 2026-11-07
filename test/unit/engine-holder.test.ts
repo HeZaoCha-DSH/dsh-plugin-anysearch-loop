@@ -97,6 +97,30 @@ describe('SwappableEngine', () => {
     expect(build).not.toHaveBeenCalled()
   })
 
+  it('delegates every engine operation and exposes the endpoint-count hint', async () => {
+    const delegate = fakeEngine('a')
+    const calls: string[] = []
+    const counting = {
+      ...delegate,
+      async extract() { calls.push('extract'); return { endpointId: 'a', url: 'https://example.com', title: '', content: '', quota: delegate.search } },
+      async listDomains() { calls.push('listDomains'); return { endpointId: 'a', domains: [] } },
+      async getSubDomains() { calls.push('getSubDomains'); return { endpointId: 'a', domains: [] } },
+      async batchSearch() { calls.push('batchSearch'); return { items: [], summary: { total: 0, succeeded: 0, failed: 0 }, renderedContentTruncated: false } },
+      async quotaSnapshot() { calls.push('quotaSnapshot'); return { generatedAt: '', day: '', resetAt: '', accounts: [], endpoints: [], summary: { accounts: 0, endpoints: 0, totalLimit: 0, totalUsed: 0, totalEstimatedRemaining: 0, exhaustedAccounts: 0, healthyEndpoints: 0 } } },
+      cancel() { calls.push('cancel') },
+      endpointCount: 3,
+    } as unknown as Engine
+    const engine = new SwappableEngine({ initial: counting, signature: () => undefined, build: async () => counting })
+    await engine.extract({ url: 'https://example.com' }, CALL)
+    await engine.listDomains(CALL)
+    await engine.getSubDomains([], CALL)
+    await engine.batchSearch([], CALL)
+    await engine.quotaSnapshot({ probe: false }, CALL)
+    engine.cancel('id')
+    expect(calls).toEqual(['extract', 'listDomains', 'getSubDomains', 'batchSearch', 'quotaSnapshot', 'cancel'])
+    expect(engine.endpointCount).toBe(3)
+  })
+
   it('forwards flush and shutdown through the holder', async () => {
     const first = fakeEngine('a')
     const engine = new SwappableEngine({ initial: first, signature: () => undefined, build: async () => fakeEngine('b') })

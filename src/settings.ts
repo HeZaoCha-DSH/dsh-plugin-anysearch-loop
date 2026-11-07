@@ -38,7 +38,7 @@ const endpointSchema = z.object({
   dailyQuota: z
     .number()
     .step(1)
-    .min(1)
+    .min(0)
     .max(1_000_000)
     .description('该账号的每日额度；留 0 表示沿用配置默认值。')
     .default(0),
