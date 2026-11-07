@@ -32,3 +32,13 @@ export const MAX_SEARCH_RESULTS = 20
 
 /** Upper bound for messages decoded from the native bridge; keeps tool output bounded. */
 export const MAX_NATIVE_ERROR_MESSAGE_CHARS = 2_000
+
+/**
+ * JSON object keys that must never be accepted as user-supplied parameter names.
+ *
+ * Assigning to `__proto__`/`prototype`/`constructor` through a plain object literal
+ * would mutate the prototype chain of every later object, so both the tool layer
+ * and the native bridge reject them. Kept in one place so the two validation
+ * layers cannot drift apart.
+ */
+export const FORBIDDEN_JSON_KEYS: ReadonlySet<string> = new Set(['__proto__', 'prototype', 'constructor'])

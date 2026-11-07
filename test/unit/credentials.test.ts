@@ -54,6 +54,57 @@ describe('createCredentialResolver', () => {
     expect(credentials.calls).toEqual(['KEY_A', 'KEY_B'])
   })
 
+  it('rejects a shared-reference placeholder once and skips disabled endpoints', async () => {
+    const placeholder = fakeCredentials({ SHARED: 'ANYSEARCH_API_KEY' })
+    const resolver = createCredentialResolver(
+      placeholder,
+      resolvedConfigFixture({
+        endpoints: [
+          { id: 'a', apiKeyEnv: 'SHARED' },
+          { id: 'b', apiKeyEnv: 'SHARED' },
+        ],
+      }).endpoints,
+    )
+    await expect(resolver()).rejects.toThrow(/placeholder/u)
+    expect(placeholder.calls).toEqual(['SHARED'])
+
+    // A disabled endpoint never resolves: it cannot be selected.
+    const mixed = fakeCredentials({ SHARED: 'shared-value', OTHER: 'other-value' })
+    const scoped = createCredentialResolver(
+      mixed,
+      resolvedConfigFixture({
+        endpoints: [
+          { id: 'a', apiKeyEnv: 'SHARED' },
+          { id: 'b', apiKeyEnv: 'OTHER', enabled: false },
+        ],
+      }).endpoints,
+    )
+    await expect(scoped()).resolves.toEqual({ a: 'shared-value' })
+    expect(mixed.calls).toEqual(['SHARED'])
+  })
+
+  it('resolves one shared reference once and fans the value out to every endpoint', async () => {
+    // Endpoints default to the same `apiKeyEnv`, so a 32-endpoint pool must not
+    // hit the credential store 32 times for the same reference.
+    const credentials = fakeCredentials({ SHARED: 'shared-value' })
+    const resolve = createCredentialResolver(
+      credentials,
+      resolvedConfigFixture({
+        endpoints: [
+          { id: 'a', apiKeyEnv: 'SHARED' },
+          { id: 'b', apiKeyEnv: 'SHARED' },
+          { id: 'c', apiKeyEnv: 'SHARED' },
+        ],
+      }).endpoints,
+    )
+    await expect(resolve()).resolves.toEqual({
+      a: 'shared-value',
+      b: 'shared-value',
+      c: 'shared-value',
+    })
+    expect(credentials.calls).toEqual(['SHARED'])
+  })
+
   it('omits endpoints without a configured credential (anonymous access)', async () => {
     const credentials = fakeCredentials({ KEY_A: 'value-a' })
     const resolve = createCredentialResolver(credentials, twoEndpointConfig().endpoints)

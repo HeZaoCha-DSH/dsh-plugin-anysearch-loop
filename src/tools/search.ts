@@ -14,7 +14,7 @@ import type {
   SearchResult,
   SearchResultItem,
 } from '../engine.js'
-import { ANYSEARCH_TOOL_TIMEOUT_MS } from '../limits.js'
+import { ANYSEARCH_TOOL_TIMEOUT_MS, FORBIDDEN_JSON_KEYS } from '../limits.js'
 import {
   endpointLine,
   engineEndpointCount,
@@ -25,9 +25,6 @@ import {
 
 /** Stable model-facing name for full AnySearch search requests. */
 export const ANYSEARCH_SEARCH_TOOL_NAME = 'anysearch_search'
-
-/** Parameter names that must never be treated as ordinary JSON object keys. */
-const FORBIDDEN_PARAM_KEYS: ReadonlySet<string> = new Set(['__proto__', 'prototype', 'constructor'])
 
 const searchResultSchema = {
   type: 'object',
@@ -272,7 +269,7 @@ function parseParams(params: Record<string, JsonValue> | undefined): Record<stri
   const parsed: Record<string, string | number | boolean> = Object.create(null)
   for (const [name, value] of Object.entries(params)) {
     if (name.trim().length === 0) throw new Error('params keys must be non-empty strings')
-    if (FORBIDDEN_PARAM_KEYS.has(name)) throw new Error(`params.${name} is not an allowed parameter name`)
+    if (FORBIDDEN_JSON_KEYS.has(name)) throw new Error(`params.${name} is not an allowed parameter name`)
     if (
       typeof value !== 'string' &&
       typeof value !== 'boolean' &&

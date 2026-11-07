@@ -8,7 +8,18 @@
 
 ### Fixed
 
+- **round-robin 饥饿**：账号摊平策略每次都推迟同一批端点，配合“避开上个账号”的整段旋转，2 账号 × 2 端点时只会选中 a1/b1，a2/b2 永不入选。现改为按账号交错并按 `account_cursor` 组内轮转，同时保留“账号优先摊开”语义。新增 `round_robin_reaches_every_endpoint_within_one_cycle` 回归测试。
+- **并发写状态文件损坏**：`write_atomic` 使用固定的 `*.tmp` 名，`flush_if_due` 与 `flush` 并发时可互相截断/抢占同一临时文件（批量搜索路径可达），损坏后下次启动被隔离清零。现每次写入使用唯一临时名，并新增 `concurrent_writes_leave_one_complete_snapshot` 回归测试。
+- **batch 渲染缺少不可信内容警示**：`anysearch_batch_search` 用 `url === undefined` 判断 URL-less 内容，而渲染用 `hasSourceURL`（空字符串 URL 也算 URL-less），导致空 URL 结果在 `includeContent: false` 时渲染正文却缺少 “untrusted external data” 警示。两处语义现已统一，并补充回归测试。
+- **Rust 与 TS 校验漂移**：端点 id 上限 Rust 为 128、TS/契约为 64，且 Rust 未拒绝空白/控制字符。现统一为 id ≤64、account ≤128，并复用 `validate_identifier` 做防御纵深校验。
 - DSH loader 会在 apply 前把未提供的 endpoints 物化为 []；resolveEndpoints 现将空数组解析为“使用顶层默认值”的单个端点，修复真实宿主中插件激活失败（configured web provider anysearch is not registered）。新增回归测试并更新 docs/contracts/config.md。
+
+### Changed
+
+- **engine.rs 执行循环拆分**：`execute()`（178 行、嵌套 6 层）拆为 `execute` / `acquire_lease` / `settle_attempt`，并把三处重复的取消处理收敛为 `sleep_or_abort`、两处限流错误构造收敛为 `capacity_error`。行为不变，Rust 测试全绿。
+- **生产文件与测试分离**：`engine.rs`、`protocol.rs`、`pool.rs`、`config.rs` 的内联 `mod tests` 迁到同名 `tests.rs` 子模块（`#[path]`），生产文件分别降至 1385 / 1250 / 480 / 838 行。
+- **凭据解析按引用去重**：端点通常共享同一 `apiKeyEnv`，现每个不同引用每次操作只解析一次（N 端点 → 1 次），仍保持“每次操作重新解析、不缓存、不落盘”，输出仍按端点顺序。
+- **保留键集合单源**：`FORBIDDEN_PARAM_KEYS` 由 `native-engine.ts` 与 `tools/search.ts` 各自定义改为 `src/limits.ts` 的 `FORBIDDEN_JSON_KEYS`，并更新 `docs/contracts/module-surface.md`。
 
 ## [0.1.0] - 2026-11-07
 

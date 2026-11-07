@@ -134,7 +134,15 @@ export const ANYSEARCH_QUOTA_TOOL_TIMEOUT_MS = 20_000
 export const DEFAULT_MAX_RENDERED_CONTENT_CHARS = 12_000
 export const MAX_BATCH_SEARCH_ITEMS = 5
 export const MAX_CAPABILITY_DOMAINS = 5
+export const MAX_SEARCH_RESULTS = 20
+export const MAX_NATIVE_ERROR_MESSAGE_CHARS = 2_000
+export const FORBIDDEN_JSON_KEYS: ReadonlySet<string>
 ~~~
+
+`FORBIDDEN_JSON_KEYS` is the single source of truth for reserved parameter
+names (`__proto__`, `prototype`, `constructor`): `src/tools/search.ts` and
+`src/native-engine.ts` both reject them, and the set must not be duplicated
+per module again.
 
 ## Ownership
 

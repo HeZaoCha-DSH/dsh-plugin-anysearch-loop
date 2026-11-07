@@ -17,7 +17,7 @@
 use std::collections::BTreeMap;
 use std::fs::{File, OpenOptions};
 use std::path::{Path, PathBuf};
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::time::{Duration, Instant};
 
 use parking_lot::Mutex;
@@ -265,8 +265,25 @@ pub fn lock_path_for(path: &Path) -> PathBuf {
     path.with_extension("lock")
 }
 
+/// Monotonic suffix that keeps concurrent writers off each other's temp file.
+///
+/// `flush_if_due` and `flush` can both fire while an earlier write is still in
+/// flight (a concurrent batch completes and marks the ledger dirty), so a single
+/// fixed `*.tmp` name let two writers truncate and rename the same file. The
+/// unique name keeps every write a complete, independent rename.
+static TEMP_FILE_COUNTER: AtomicU64 = AtomicU64::new(0);
+
+fn temp_path_for(path: &Path) -> PathBuf {
+    let name = path
+        .file_name()
+        .and_then(|name| name.to_str())
+        .unwrap_or("state");
+    let unique = TEMP_FILE_COUNTER.fetch_add(1, Ordering::Relaxed);
+    path.with_file_name(format!("{name}.{}.{unique}.tmp", std::process::id()))
+}
+
 async fn write_atomic(path: &Path, bytes: &[u8]) -> std::io::Result<()> {
-    let temp = path.with_extension("tmp");
+    let temp = temp_path_for(path);
     let result: std::io::Result<()> = async {
         let mut file = tokio::fs::File::create(&temp).await?;
         file.write_all(bytes).await?;
@@ -351,6 +368,39 @@ mod tests {
                 },
             )]),
         }
+    }
+
+    /// Concurrent writers must never leave a truncated or interleaved state
+    /// file: every write goes through its own temp file and one atomic rename.
+    #[tokio::test]
+    async fn concurrent_writes_leave_one_complete_snapshot() {
+        let dir = test_dir();
+        let path = dir.path().join("quota-state.json");
+        let (opened, warnings) =
+            StateStore::open(Some(path.clone()), Duration::from_millis(100)).expect("open");
+        assert!(warnings.is_empty());
+        let store = opened.expect("store");
+        let expected = snapshot();
+
+        let writes = (0..8).map(|_| store.flush(&expected));
+        let results = futures::future::join_all(writes).await;
+        for result in results {
+            assert!(result.is_ok(), "concurrent flush failed: {result:?}");
+        }
+
+        let raw = std::fs::read_to_string(&path).expect("state file");
+        let parsed: StateFile =
+            serde_json::from_str(&raw).expect("state file must stay valid JSON");
+        assert_eq!(parsed.version, STATE_VERSION);
+        assert_eq!(parsed.accounts, expected.accounts);
+
+        // No temp files may be left behind by a completed write.
+        let leftovers: Vec<_> = std::fs::read_dir(dir.path())
+            .expect("dir")
+            .filter_map(Result::ok)
+            .filter(|entry| entry.file_name().to_string_lossy().ends_with(".tmp"))
+            .collect();
+        assert!(leftovers.is_empty(), "leftover temp files: {leftovers:?}");
     }
 
     #[tokio::test]

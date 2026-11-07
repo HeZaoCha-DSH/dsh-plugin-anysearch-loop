@@ -5,6 +5,7 @@
  * core projection from docs/contracts/config.md and core-config-json.md.
  */
 
+import { join, resolve as resolvePath } from 'node:path'
 import { describe, expect, it } from 'vitest'
 import { Config, resolveConfig, toCoreConfig } from '../../src/config.js'
 import {
@@ -13,7 +14,14 @@ import {
   DEFAULT_MAX_RENDERED_CONTENT_CHARS,
 } from '../../src/limits.js'
 
-const env = { DSH_HOME: 'C:\\dsh-home' }
+const DSH_HOME = 'dsh-home-for-tests'
+
+// The resolver normalizes a relative DSH_HOME against the process cwd, so the
+// expected path has to be derived the same way: a literal Windows path made
+// this assertion fail on the POSIX CI runners.
+const EXPECTED_STATE_FILE = join(resolvePath(process.cwd(), DSH_HOME), 'storages', 'anysearch-loop', 'quota-state.json')
+
+const env = { DSH_HOME }
 
 /** Resolve with a fixed environment so the default state path is deterministic. */
 function resolve(raw: unknown): ReturnType<typeof resolveConfig> {
@@ -70,7 +78,7 @@ describe('config defaults', () => {
       maxProbesPerRound: 1,
     })
     expect(config.quota).toEqual({ defaultDailyLimit: 1000, anonymousDailyLimit: 1000, persist: true })
-    expect(config.state.file).toBe('C:\\dsh-home\\storages\\anysearch-loop\\quota-state.json')
+    expect(config.state.file).toBe(EXPECTED_STATE_FILE)
     expect(config.state.flushIntervalMs).toBe(1000)
     expect(config.http).toEqual({
       proxyUrl: null,

@@ -43,10 +43,10 @@ function record(name, status, detail) {
   results.push({ name, status, detail })
 }
 
-/** Run a synchronous check that may throw. */
-function check(name, body) {
+/** Run one check, awaiting an async body so failures are recorded, not lost. */
+async function check(name, body) {
   try {
-    body()
+    await body()
     record(name, 'pass')
   } catch (error) {
     record(name, 'fail', error instanceof Error ? error.message : String(error))
@@ -98,11 +98,11 @@ async function collect(directory, extension) {
 async function main() {
   const manifest = await readJson('package.json')
 
-  check('package: name is a non-empty string', () => {
+  await check('package: name is a non-empty string', () => {
     assert(typeof manifest.name === 'string' && manifest.name.length > 0, 'package.json name is missing')
   })
 
-  check('package: ESM entry and type declarations', () => {
+  await check('package: ESM entry and type declarations', () => {
     assert(manifest.type === 'module', 'package.json type must be "module"')
     assert(typeof manifest.main === 'string', 'package.json main is missing')
     assert(typeof manifest.types === 'string', 'package.json types is missing')
@@ -112,25 +112,25 @@ async function main() {
     assert(typeof rootExport.import === 'string', 'exports["."].import is missing')
   })
 
-  check('package: engines declare node and dsh', () => {
+  await check('package: engines declare node and dsh', () => {
     assert(typeof manifest.engines?.node === 'string', 'engines.node is missing')
     assert(typeof manifest.engines?.dsh === 'string', 'engines.dsh is missing')
   })
 
   const patchPath = manifest.dsh?.bundle?.patch
-  check('package: dsh.bundle.patch points at an existing patch layer', () => {
+  await check('package: dsh.bundle.patch points at an existing patch layer', () => {
     assert(typeof patchPath === 'string', 'dsh.bundle.patch is missing')
     assert(existsSync(join(root, patchPath)), 'dsh.bundle.patch target does not exist: ' + String(patchPath))
   })
 
-  check('package: files whitelist ships native, bundle patch, locale and migration', () => {
+  await check('package: files whitelist ships native, bundle patch, locale and migration', () => {
     const files = Array.isArray(manifest.files) ? manifest.files : []
     for (const required of ['native/**/*.node', 'cordis.patch.yml', 'locale/*.json', 'migration/**']) {
       assert(files.includes(required), 'package.json files is missing "' + required + '"')
     }
   })
 
-  check('package: platforms declaration covers win32/linux/darwin', () => {
+  await check('package: platforms declaration covers win32/linux/darwin', () => {
     const platforms = manifest.dsh?.bundle?.platforms
     assert(Array.isArray(platforms), 'dsh.bundle.platforms is missing')
     for (const platform of ['win32', 'linux', 'darwin']) {
@@ -139,13 +139,13 @@ async function main() {
   })
 
   const patchText = await readText(patchPath ?? 'cordis.patch.yml')
-  check('bundle patch: selects the anysearch providers on the web surface', () => {
+  await check('bundle patch: selects the anysearch providers on the web surface', () => {
     const compact = patchText.replace(/\s+/gu, ' ')
     assert(compact.includes('searchProvider: anysearch'), 'bundle patch must set web.searchProvider: anysearch')
     assert(compact.includes('fetchProvider: anysearch'), 'bundle patch must set web.fetchProvider: anysearch')
   })
 
-  check('bundle patch: inserts this plugin with a credential reference', () => {
+  await check('bundle patch: inserts this plugin with a credential reference', () => {
     assert(patchText.includes('insert:'), 'bundle patch has no insert list')
     assert(
       patchText.includes('@harnessagent/anysearch-loop'),
@@ -157,7 +157,7 @@ async function main() {
     )
   })
 
-  check('migration patch: disables the upstream plugin id', () => {
+  await check('migration patch: disables the upstream plugin id', () => {
     const migrationPath = join(root, 'migration', 'disable-anysearch.patch.yml')
     assert(existsSync(migrationPath), 'migration/disable-anysearch.patch.yml is missing')
   })
@@ -165,13 +165,13 @@ async function main() {
   const migrationText = existsSync(join(root, 'migration', 'disable-anysearch.patch.yml'))
     ? await readText('migration/disable-anysearch.patch.yml')
     : ''
-  check('migration patch: names web-search-anysearch and disabled: true', () => {
+  await check('migration patch: names web-search-anysearch and disabled: true', () => {
     assert(migrationText.includes('web-search-anysearch'), 'migration patch must target the upstream plugin id')
     assert(migrationText.includes('disabled: true'), 'migration patch must set disabled: true')
   })
 
   for (const localePath of ['locale/en.json', 'locale/zh.json']) {
-    check('locale: ' + localePath + ' is valid JSON', async () => {
+    await check('locale: ' + localePath + ' is valid JSON', async () => {
       await readJson(localePath)
     })
   }
@@ -191,20 +191,20 @@ async function main() {
     }
   }
 
-  check('dependencies: every imported @deepseek-ai package is declared', () => {
+  await check('dependencies: every imported @deepseek-ai package is declared', () => {
     for (const packageName of importedPackages) {
       if (!packageName.startsWith('@deepseek-ai/')) continue
       assert(declared.has(packageName), 'undeclared dependency or peer: ' + packageName)
     }
   })
 
-  check('dependencies: the plugin never imports the upstream @anysearch/anysearch-dsh', () => {
+  await check('dependencies: the plugin never imports the upstream @anysearch/anysearch-dsh', () => {
     for (const packageName of importedPackages) {
       assert(packageName !== '@anysearch/anysearch-dsh', 'the fork must not depend on the upstream plugin package')
     }
   })
 
-  check('dependencies: runtime dependencies stay minimal (no bundled HTTP client)', () => {
+  await check('dependencies: runtime dependencies stay minimal (no bundled HTTP client)', () => {
     const dependencies = Object.keys(manifest.dependencies ?? {})
     for (const allowed of ['@deepseek-ai/schemastery']) {
       assert(dependencies.includes(allowed), 'expected runtime dependency ' + allowed)
@@ -217,7 +217,7 @@ async function main() {
   if (existsSync(libEntry)) {
     try {
       const module = await import(pathToFileURL(libEntry).href)
-      check('entry: built lib/index.js exports the frozen surface', () => {
+      await check('entry: built lib/index.js exports the frozen surface', () => {
         assert(module.name === 'web-search-anysearch-loop', 'unexpected plugin name: ' + String(module.name))
         assert(Array.isArray(module.inject), 'inject must be an array')
         for (const service of ['web', 'credentials', 'systemPrompt', 'tools']) {
@@ -232,7 +232,7 @@ async function main() {
   } else {
     skip('entry: built lib/index.js exports the frozen surface', 'lib/index.js is not built; run pnpm build:ts')
     const source = await readText('src/index.ts')
-    check('entry (source): declares the frozen name, inject list and apply', () => {
+    await check('entry (source): declares the frozen name, inject list and apply', () => {
       assert(source.includes("export const name = 'web-search-anysearch-loop'"), 'src/index.ts name is not frozen at web-search-anysearch-loop')
       assert(source.includes('export function apply('), 'src/index.ts does not export apply')
       for (const service of ['web', 'credentials', 'systemPrompt', 'tools']) {
@@ -244,7 +244,7 @@ async function main() {
   // Native artifact path convention.
   const platformArch = process.platform + '-' + process.arch
   const nativePath = join(root, 'native', platformArch, 'anysearch_core.node')
-  check('native: loader expects native/<platform>-<arch>/anysearch_core.node', () => {
+  await check('native: loader expects native/<platform>-<arch>/anysearch_core.node', () => {
     assert(
       existsSync(join(root, 'src', 'native.ts')),
       'src/native.ts is missing',
@@ -258,14 +258,14 @@ async function main() {
 
   // .gitignore keeps build output and native binaries out of git.
   const ignoreText = await readText('.gitignore')
-  check('git: build output and native binaries are ignored', () => {
+  await check('git: build output and native binaries are ignored', () => {
     for (const pattern of ['lib/', 'native/**/*.node', 'node_modules/']) {
       assert(ignoreText.includes(pattern), '.gitignore is missing ' + pattern)
     }
   })
 
   // Secret scanner must be present and wired as part of the checks.
-  check('scripts: scan-secrets.mjs exists for the quality gate', () => {
+  await check('scripts: scan-secrets.mjs exists for the quality gate', () => {
     assert(existsSync(join(root, 'scripts', 'scan-secrets.mjs')), 'scripts/scan-secrets.mjs is missing')
   })
 

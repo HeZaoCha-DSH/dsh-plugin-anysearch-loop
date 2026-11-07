@@ -33,10 +33,12 @@ import {
   type SubDomainsResult,
 } from './engine.js'
 import { toAnySearchError } from './errors.js'
-import { MAX_BATCH_SEARCH_ITEMS, MAX_CAPABILITY_DOMAINS, MAX_SEARCH_RESULTS } from './limits.js'
-
-/** Parameter names that must never be treated as ordinary JSON object keys. */
-const FORBIDDEN_PARAM_KEYS: ReadonlySet<string> = new Set(['__proto__', 'prototype', 'constructor'])
+import {
+  FORBIDDEN_JSON_KEYS,
+  MAX_BATCH_SEARCH_ITEMS,
+  MAX_CAPABILITY_DOMAINS,
+  MAX_SEARCH_RESULTS,
+} from './limits.js'
 
 /**
  * Shape of the napi-rs generated `AnySearchCore` class.
@@ -258,7 +260,7 @@ function normalizeParams(params: Record<string, string | number | boolean>): Rec
   >
   for (const [key, value] of Object.entries(params)) {
     if (key.trim().length === 0) throw invalid('params keys must be non-empty strings')
-    if (FORBIDDEN_PARAM_KEYS.has(key)) throw invalid(`params.${key} is not an allowed parameter name`)
+    if (FORBIDDEN_JSON_KEYS.has(key)) throw invalid(`params.${key} is not an allowed parameter name`)
     if (typeof value === 'string' || typeof value === 'boolean') {
       normalized[key] = value
       continue
