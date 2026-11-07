@@ -13,3 +13,11 @@ The DSH-facing tool names, schemas, response-validation semantics, and parts of
 the TypeScript tool layer are derived from the upstream MIT-licensed project.
 The HTTP engine, quota ledger, endpoint pool, retry/failover, recovery probing,
 and persistence are original work.
+
+Documentation describing the upstream surface and the quota model is derived
+from the upstream project and public AnySearch documentation.
+
+Quota notice: AnySearch exposes no account-usage endpoint. Daily remaining
+values reported by this plugin are LOCAL ESTIMATES. Only HTTP 402 is
+authoritative for daily exhaustion, and X-Ratelimit-* headers are authoritative
+for the per-second window only. See README.md.

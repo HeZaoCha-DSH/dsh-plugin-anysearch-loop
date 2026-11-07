@@ -1,0 +1,34 @@
+/**
+ * Shared limits and cooperative deadlines for the AnySearch Loop plugin.
+ *
+ * Values mirror the upstream `@anysearch/anysearch-dsh@0.1.8` surface where the
+ * tool contract is preserved, plus the quota tool budget defined by
+ * `docs/contracts/tool-surface.md`.
+ */
+
+/** Cooperative deadline advertised by every search/batch/capabilities tool. */
+export const ANYSEARCH_TOOL_TIMEOUT_MS = 60_000
+
+/** Cooperative deadline for `anysearch_quota` (probe may issue one search per endpoint). */
+export const ANYSEARCH_QUOTA_TOOL_TIMEOUT_MS = 20_000
+
+/** Initial model-visible content budget; deployment config may replace it. */
+export const DEFAULT_MAX_RENDERED_CONTENT_CHARS = 12_000
+
+/** Maximum independent search requests accepted by one batch operation. */
+export const MAX_BATCH_SEARCH_ITEMS = 5
+
+/** Maximum top-level domains accepted by one capabilities request. */
+export const MAX_CAPABILITY_DOMAINS = 5
+
+/** Public AnySearch API origin; the compatibility fallback for `baseURL`. */
+export const ANYSEARCH_DEFAULT_BASE_URL = 'https://api.anysearch.com'
+
+/** Compatibility credential reference used by endpoints that omit `apiKeyEnv`. */
+export const DEFAULT_API_KEY_ENV = 'ANYSEARCH_API_KEY'
+
+/** Maximum `maxResults` a single search may request (matches the upstream tool bound). */
+export const MAX_SEARCH_RESULTS = 20
+
+/** Upper bound for messages decoded from the native bridge; keeps tool output bounded. */
+export const MAX_NATIVE_ERROR_MESSAGE_CHARS = 2_000

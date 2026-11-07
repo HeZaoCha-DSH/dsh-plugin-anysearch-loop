@@ -1,0 +1,6 @@
+{
+  "meta": {
+    "title": "AnySearch Loop",
+    "description": "Quota-aware AnySearch search/fetch provider with multi-endpoint rotation and recovery."
+  }
+}

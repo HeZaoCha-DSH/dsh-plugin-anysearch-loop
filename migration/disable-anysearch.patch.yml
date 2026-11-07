@@ -1,0 +1,5 @@
+# Apply this overlay only when replacing @anysearch/anysearch-dsh in an existing profile.
+# It disables the original provider/tool row so both plugins do not register the same
+# provider id and tool names.
+- id: web-search-anysearch
+  disabled: true

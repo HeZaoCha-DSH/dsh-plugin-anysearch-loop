@@ -1,0 +1,6 @@
+{
+  "meta": {
+    "title": "AnySearch 轮询",
+    "description": "带配额感知、多端点轮询与恢复能力的 AnySearch 搜索/抓取 Provider。"
+  }
+}
