@@ -54,7 +54,9 @@ impl AnySearchCore {
     /// Borrow the live engine, or report that this handle was shut down.
     fn engine(&self) -> Result<Arc<Engine>> {
         let guard = self.inner.lock().map_err(|_poison| {
-            napi::Error::from_reason(CoreError::internal("core handle lock is poisoned").js_message())
+            napi::Error::from_reason(
+                CoreError::internal("core handle lock is poisoned").js_message(),
+            )
         })?;
         match guard.as_ref() {
             Some(engine) => Ok(Arc::clone(engine)),
@@ -225,14 +227,13 @@ impl AnySearchCore {
         };
         match taken {
             Some(engine) => {
-                let result = guarded(async move {
+                guarded(async move {
                     let outcome = engine.shutdown().await;
                     // Dropping the last strong reference releases the state store lock.
                     drop(engine);
                     outcome
                 })
-                .await;
-                result
+                .await
             }
             None => Ok(()),
         }
@@ -241,7 +242,9 @@ impl AnySearchCore {
     /// Configuration and runtime warnings (never secrets).
     #[napi]
     pub fn warnings(&self) -> Vec<String> {
-        self.engine().map(|engine| engine.warnings()).unwrap_or_default()
+        self.engine()
+            .map(|engine| engine.warnings())
+            .unwrap_or_default()
     }
 
     /// Core crate version.
