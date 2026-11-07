@@ -205,7 +205,17 @@ export function apply(ctx: Context, config: unknown): void {
     },
     build: async () => buildEngine(),
   })
-  const engine = new ObservableEngine({ inner: swappable, telemetry, onFlush: persistTelemetry })
+  // Persist every few calls, not only at shutdown: the overview claims a real
+  // "today" number and a long session must not appear to have zero traffic.
+  const persistEvery = 10
+  const engine = new ObservableEngine({
+    inner: swappable,
+    telemetry,
+    onFlush: persistTelemetry,
+    onRecord: () => {
+      if (telemetry.dailyCounters().calls % persistEvery === 0) persistTelemetry()
+    },
+  })
   try {
     applyWithEngine(ctx, resolved, engine)
   } catch (error) {

@@ -37,6 +37,8 @@ export interface ObservableEngineOptions {
   now?: () => number
   /** Called before flush/shutdown settles, so counters can be persisted. */
   onFlush?: () => void
+  /** Called after each recorded entry; lets the host persist periodically. */
+  onRecord?: () => void
 }
 
 /** Wraps an engine and records one telemetry entry per completed call. */
@@ -45,12 +47,14 @@ export class ObservableEngine implements Engine {
   private readonly telemetry: TelemetryStore
   private readonly now: () => number
   private readonly onFlush: (() => void) | undefined
+  private readonly onRecord: (() => void) | undefined
 
   constructor(options: ObservableEngineOptions) {
     this.inner = options.inner
     this.telemetry = options.telemetry
     this.now = options.now ?? ((): number => Date.now())
     this.onFlush = options.onFlush
+    this.onRecord = options.onRecord
   }
 
   /** Endpoint-count hint used by the multi-endpoint renderer. */
@@ -198,5 +202,10 @@ export class ObservableEngine implements Engine {
       latencyMs,
       at: new Date().toISOString(),
     })
+    try {
+      this.onRecord?.()
+    } catch {
+      // Observability hooks are best effort; they never fail a request.
+    }
   }
 }

@@ -77,6 +77,16 @@ describe('TelemetryStore', () => {
     expect(store.snapshot().endpoints.map((endpoint) => endpoint.endpointId)).toEqual(['key-1'])
   })
 
+  it('does not count an invalid-input rejection as a key failure', () => {
+    const store = new TelemetryStore()
+    store.record(record({ ok: false, code: 'invalid_request' }))
+    const endpoint = store.snapshot('key-1').endpoints[0]
+    expect(endpoint?.total).toBe(1)
+    expect(endpoint?.failed).toBe(0)
+    expect(endpoint?.consecutiveFailures).toBe(0)
+    expect(store.dailyCounters()).toMatchObject({ calls: 1, succeeded: 0, failed: 0 })
+  })
+
   it('does not count a cancelled call as a key failure', () => {
     const store = new TelemetryStore()
     store.record(record({ ok: false, code: 'aborted' }))

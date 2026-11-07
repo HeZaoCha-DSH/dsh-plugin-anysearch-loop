@@ -172,11 +172,13 @@ export class TelemetryStore {
       endpointId: sanitizeId(entry.endpointId),
       ...entry.requestId === undefined ? {} : { requestId: sanitizeId(entry.requestId) },
     }
-    const cancelled = sanitized.code === 'aborted'
+    // Two outcomes say nothing about the key: the operator cancelled the call,
+    // or the request never left this process because its input was invalid.
+    const neutral = sanitized.code === 'aborted' || sanitized.code === 'invalid_request'
     this.rollDay()
     this.daily.calls += 1
     if (sanitized.ok) this.daily.succeeded += 1
-    else if (!cancelled) this.daily.failed += 1
+    else if (!neutral) this.daily.failed += 1
     const state = this.stateFor(sanitized.endpointId)
     state.total += 1
     state.lastCallAt = at
@@ -184,7 +186,7 @@ export class TelemetryStore {
       state.succeeded += 1
       state.consecutiveFailures = 0
       state.lastSuccessAt = at
-    } else if (!cancelled) {
+    } else if (!neutral) {
       state.failed += 1
       state.consecutiveFailures += 1
       state.lastFailureAt = at
@@ -195,7 +197,7 @@ export class TelemetryStore {
     }
     // A batch item shares the whole operation's latency, so it is shown but kept
     // out of the distribution: mixing it in would distort the percentiles.
-    if (!cancelled && sanitized.latencySource !== 'operation') {
+    if (!neutral && sanitized.latencySource !== 'operation') {
       state.latencyEwmaMs =
         state.latencyEwmaMs === undefined
           ? sanitized.latencyMs
