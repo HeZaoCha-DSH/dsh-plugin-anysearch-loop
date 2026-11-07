@@ -217,13 +217,13 @@ describe('pool API', () => {
     deps.writeSecret = async (reference, value) => {
       writes.push([reference, value])
     }
-    const body = JSON.stringify({ ref: 'ANYSEARCH_KEY_1', value: 'as_sk_live_value_123456' })
+    const body = JSON.stringify({ ref: 'ANYSEARCH_KEY_1', value: 'unit-test-value' })
     const result = await call(
       deps,
       fakeRequest({ url: '/api/anysearch-loop/key', method: 'POST', headers: LOCAL, body }),
     )
     expect(result.status).toBe(200)
-    expect(writes).toEqual([['ANYSEARCH_KEY_1', 'as_sk_live_value_123456']])
+    expect(writes).toEqual([['ANYSEARCH_KEY_1', 'unit-test-value']])
     // The response must describe the pool, never echo the secret back.
     expect(JSON.stringify(result.body)).not.toContain('as_sk_live_value')
   })
@@ -256,7 +256,7 @@ describe('pool API', () => {
 
   it('answers 501 when the deployment cannot store credentials', async () => {
     const pool = store()
-    const body = JSON.stringify({ ref: 'ANYSEARCH_KEY_1', value: 'as_sk_live_value_123456' })
+    const body = JSON.stringify({ ref: 'ANYSEARCH_KEY_1', value: 'unit-test-value' })
     const result = await call(
       makeDeps(pool),
       fakeRequest({ url: '/api/anysearch-loop/key', method: 'POST', headers: LOCAL, body }),
@@ -270,7 +270,7 @@ describe('pool API', () => {
     deps.writeSecret = async () => {
       throw new Error('keychain locked')
     }
-    const body = JSON.stringify({ ref: 'ANYSEARCH_KEY_1', value: 'as_sk_live_value_123456' })
+    const body = JSON.stringify({ ref: 'ANYSEARCH_KEY_1', value: 'unit-test-value' })
     const result = await call(
       deps,
       fakeRequest({ url: '/api/anysearch-loop/key', method: 'POST', headers: LOCAL, body }),
