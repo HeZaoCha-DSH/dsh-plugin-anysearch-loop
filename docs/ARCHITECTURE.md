@@ -2,7 +2,7 @@
 
 Status: this document describes the v0.1 target architecture. Module names, DTOs and persistence formats are contractual (see [contracts/](contracts/)); source files were landing during Phase 2 and this document is updated as code lands.
 
-> **Quota honesty:** AnySearch exposes no account-usage endpoint. The daily remaining value is a **local estimate**; HTTP 402 is the only **authoritative exhaustion** signal, and `X-Ratelimit-*` headers are authoritative for QPS only. No architecture component may present the estimate as authoritative usage.
+> **Quota honesty:** AnySearch exposes no account-usage endpoint. The daily remaining value is a **local estimate**; HTTP 402 is the only **authoritative exhaustion** signal. `X-Ratelimit-*` headers are the only QPS observation, and they are authoritative only at sampling time: the QPS window the plugin reports is **derived from the last sample** (minus locally issued calls) and is not authoritative. No architecture component may present either estimate as authoritative usage.
 
 ## 1. Goals and constraints
 
@@ -94,17 +94,25 @@ flowchart LR
 
 | Module | Responsibility | Must not |
 |---|---|---|
-| `index.ts` | `name` / `inject` / `Config` / `apply`; conflict detection; credential resolution wiring; lifecycle effects | Contain HTTP or quota logic |
-| `config.ts` | Schemastery schema plus `resolveConfig` cross-field validation, defaults, and `toCoreConfig` projection | Read environment variables |
+| `index.ts` | `name` / `inject` / `Config` / `apply`; conflict detection; lifecycle entry; delegation only (ARCH-3 target: ≤120 lines) | Contain HTTP, quota or pool logic |
+| `bootstrap.ts` | Composition root (ARCH-3): build PoolService/engine holder/observable engine/HTTP route, register lifecycle effects; takes engine/pool factories as test seams | Read configuration defaults or bypass `resolveConfig` |
+| `endpoint-rules.ts` | Single source of truth for endpoint id/reference/account/baseURL/priority/quota/label/note rules and bounds; dependency-free (also imported by the browser half) | Import Node builtins, Cordis, or the host layer |
+| `config.ts` | Schemastery schema plus `resolveConfig` cross-field validation, defaults, and `toCoreConfig` projection | Read environment variables; re-declare endpoint rules |
 | `native.ts` | Platform/arch path resolution, `createRequire` loading of `native/<platform>-<arch>/anysearch_core.node`, construction, `cancel/flush/shutdown` | Implement business rules |
 | `native-engine.ts` | N-API `Engine` implementation: validates/normalizes DTOs, maps native errors, resolves credentials per operation | Cache credentials or trust native JSON blindly |
 | `errors.ts` | Decodes the `AnySearchError:<code>:<json>` envelope, normalizes errors, maps them to `WebError` | Include raw native messages unredacted |
 | `credentials.ts` | Per-operation `ctx.credentials.resolve` map (placeholder rejection, disabled endpoints skipped) | Cache or persist secrets |
 | `engine.ts` | Frozen `Engine` interface and canonical DTO types | Leak raw `Error` to tools |
+| `engine-holder.ts` | `SwappableEngine`: await pool refresh, compare signature, serialize one rebuild, fall back to the previous config on failure | Rebuild per request or leak a disposed engine |
+| `observable-engine.ts` | Telemetry decorator: attribute calls, async `onFlush`, `onFailure`, never reshape errors | Fail a request because an observability hook threw |
+| `telemetry.ts` / `telemetry-persister.ts` | Bounded per-endpoint call ring + daily counters; async coalescing atomic persistence | Record query/URL/body/key material; block the request path on disk I/O |
+| `pool-schema.ts` / `pool-store.ts` / `pool-service.ts` | Key-pool document v2 (pool.json), atomic CAS persistence, source priority and TTL refresh | Store key values; let the page change composition-owned budgets |
+| `pool-api.ts` | `/api/anysearch-loop/*` route: admission fence, pool GET/POST, key write/remove, telemetry read | Echo a credential value or bypass the kernel admission fence |
 | `provider.ts` / `fetch-provider.ts` | `ctx.web` registration, `WebError` mapping, result mapping | Parse vendor errors that are not DTO-safe |
 | `tools/search.ts`, `batch.ts`, `capabilities.ts` | Preserve upstream tool names/schemas/rendering; add optional `endpointId` | Change required fields or output shape |
 | `tools/quota.ts` | `anysearch_quota` snapshot rendering with honest confidence labels | Claim authoritative daily usage |
-| `scripts/build*.mjs` | TS build, native build/copy, package checks | Emit stale artifacts |
+| `client/**` | Browser half for the settings page (`settings.section` id `anysearch-loop`); no polling, no key material, ≤64 KB bundle | Require anything beyond the shell-provided React |
+| `scripts/build-client.mjs` etc. | TS build, native build/copy, client bundle with explicit module list and size budget, package checks | Emit stale artifacts |
 
 ### 4.2 Native binding (`crates/anysearch-napi`)
 
@@ -187,6 +195,7 @@ Order guarantees:
 2. The pool selection policy filters ineligible endpoints first (disabled, exhausted account, auth-failed, circuit open, no QPS token) and only then applies the strategy.
 3. A chargeable success is recorded only after a validated response; cancellation and failures never increment usage.
 4. 402 responds by rotating to a different account; if none remains, the error carries the next UTC reset time.
+5. Before the native call, `SwappableEngine.ready()` awaits the pool service's TTL refresh and rebuilds once when the effective endpoint set changed (settings save or external `pool.json` write). The rebuild is serialized; a failed rebuild keeps the previous configuration and never fails the user's request because of a bad pool document.
 
 ### 5.2 Batch
 
@@ -228,11 +237,11 @@ stateDiagram-v2
 
 - `estimated`: normal local metering. It can over- or under-count when calls are made outside the plugin, from another machine, or under clock skew.
 - `authoritative`: after a 402 the account's remaining is zero until the next UTC reset. This is the only authoritative daily signal.
-- QPS remaining is separate and always authoritative when the last response carried `X-Ratelimit-*`.
+- QPS remaining is separate: it is **derived from the last `X-Ratelimit-*` sample** minus the calls issued after that sample (saturating at zero), with the sampled reset instant reused while it is still in the future. It is a derived observation, **not authoritative live QPS**; without a sample the snapshot omits `rateLimit`.
 
 ### 6.4 Rate limiting
 
-Per-endpoint token bucket seeded from `requestsPerSecond` and updated from response headers. A 429 honors `Retry-After` (seconds or HTTP-date) and `X-Ratelimit-Reset`; if the required wait exceeds the remaining operation budget, the pool rotates instead of sleeping. A global Tokio semaphore bounds in-flight requests; `maxConcurrentPerEndpoint` is enforced by the pool lease counter. When capacity (per-endpoint concurrency or a zero QPS window) is temporarily saturated, the engine polls `next_available_in` within the operation budget and retries; when the wait cannot fit, it returns `rate_limited` with `retryAfterMs` instead of failing as `internal`.
+Per-endpoint token bucket seeded from `requestsPerSecond` and tightened by response headers. The bucket only paces local calls: the QPS window reported in the snapshot is the derived last-sample value described in [6.3](#63-confidence), never an authoritative live value. A 429 honors `Retry-After` (seconds or HTTP-date) and `X-Ratelimit-Reset`; if the required wait exceeds the remaining operation budget, the pool rotates instead of sleeping. A global Tokio semaphore bounds in-flight requests; `maxConcurrentPerEndpoint` is enforced by the pool lease counter. When capacity (per-endpoint concurrency or a zero QPS window) is temporarily saturated, the engine polls `next_available_in` within the operation budget and retries; when the wait cannot fit, it returns `rate_limited` with `retryAfterMs` instead of failing as `internal`.
 
 ## 7. Endpoint pool and failover
 
@@ -317,6 +326,31 @@ Cost and safeguards:
 - A per-state lock file prevents two processes from clobbering each other. If the lock is unavailable, the core logs a warning and runs in memory-only mode; the snapshot confidence must reflect that this process may under-count.
 - A corrupt or future-version file is quarantined (renamed to `*.corrupt-<timestamp>`) and rebuilt. The plugin never silently trusts an unreadable ledger.
 
+### Key-pool document (settings page)
+
+The user-editable key pool is a separate plugin-owned document:
+`$DSH_HOME/storages/anysearch-loop/pool.json` (schema v2; contract in
+[contracts/pool-document.md](contracts/pool-document.md)). It is not part of the
+DSH profile and never contains key values — only credential references plus
+operator metadata (`account`, `baseURL`, `label`, `dailyQuota`, `priority`,
+`enabled`).
+
+- **Source priority** (computed only by `PoolService`): `pool.json` with at least
+  one endpoint → `ctx.anysearchPool` compatibility settings service →
+  composition `endpoints` → top-level default endpoint.
+- **Persistence**: atomic (unique temp file + rename) and CAS-guarded by
+  `revision`; a stale save returns `409` instead of overwriting a newer one.
+- **Freshness**: the request path performs no synchronous FS. `PoolService`
+  refreshes asynchronously with a short TTL (≈1 s), so a save applies on the next
+  operation and an external writer is observed after the TTL; the engine holder
+  rebuilds once when the signature changes.
+- **Failure isolation**: a corrupt/invalid/`version > 2` document keeps the last
+  good snapshot and surfaces a warning; it cannot brick startup or a search.
+- **Boundary**: only the endpoint list and strategy are overridable; budgets,
+  timeouts, provider ids and state paths remain composition-owned.
+- Key values travel only through `ctx.credentials.set` (write-only seam); `GET`
+  reports presence as a boolean and never reads a key back.
+
 ## 10. Concurrency model
 
 - One `Arc<Core>` per plugin instance (per native addon instance).
@@ -325,6 +359,8 @@ Cost and safeguards:
 - Per-operation `CancellationToken`; `cancel(requestId)` removes the token; every completion path removes the registry entry.
 - The request registry is a short-lived `parking_lot::Mutex<HashMap<RequestId, CancellationToken>>`.
 - State persistence runs inline after successful operations with interval-based debounce (no background writer task); `flush()` forces a write during plugin disposal; `shutdown()` cancels in-flight tokens, waits briefly for them to settle, then flushes.
+- Telemetry persistence is a separate async writer (`TelemetryPersister`): the request path only marks dirty, at most one write is in flight with one collapsed pending snapshot, and `flush()` is awaitable on disposal. A write failure is warned once and never fails a request.
+- Pool refresh/rebuild: `PoolService.refresh()` is the only place that touches `pool.json` metadata on the request path, with a TTL; `SwappableEngine` serializes rebuilds, and its signature read is an in-memory compare. No synchronous FS call exists on the search path (enforced by the architecture guard test).
 - The interval recovery timer is owned by `ctx.effect` on the TS side; probes and state flushes run inline within operations and observe the operation cancellation token.
 - No unbounded `spawn`; operation count is bounded by DSH tool calls, `maxConcurrent`, `maxConcurrentPerEndpoint`, and probe guards.
 
@@ -351,6 +387,8 @@ flowchart LR
 - Redirects are not followed; a cross-origin redirect is not silently retried.
 - Logs use a strict field allow-list: endpoint id, host, status, `request_id`, error code, attempts, duration.
 - The state file contains counts and health hints only; it is written atomically with restrictive permissions.
+- The key-pool document contains references and operator metadata only (never key values). The settings route runs the kernel admission fence, allows writing only references already present in the pool, and never echoes a stored value; `label`/`note` reject key-material markers. A per-endpoint `baseURL` is validated by the shared endpoint rules (absolute http(s), no userinfo/query/fragment), so the settings page cannot become an SSRF surface.
+- Logs use a strict field allow-list: endpoint id, host, status, `request_id`, error code, attempts, duration; pool events additionally allow `event`, `revision`, `code` and field paths — never rejected values, key material, query text or full URLs.
 - Dependencies are locked and checked with `cargo deny` / `cargo audit` / pnpm audit.
 
 ## 13. Build and distribution
@@ -360,9 +398,11 @@ pnpm build
   -> build:ts   tsc -p tsconfig.json          -> lib/
   -> build:native  cargo build --release      -> crates/anysearch-napi/target/release/*.node
                    copy to native/<platform>-<arch>/anysearch_core.node
+  -> build:client  scripts/build-client.mjs   -> client.js (explicit module list, <=64,000 bytes)
 ```
 
 - `lib/` and `native/**/*.node` are not committed; CI builds and publishes platform artifacts.
+- `client.js` is generated from `src/client/**` plus the shared `pool-schema`/`endpoint-rules` modules; the build fails on a missing/stale input, module syntax, parse error or budget overrun. `package:check` and the DSH contract check must verify presence, size and loader shape.
 - Target matrix: `win32-x64`, `linux-x64`, `darwin-arm64`, `darwin-x64`.
 - A missing native binary must produce an actionable load error naming the platform, expected path and build command; the plugin must not fall back to a hidden JS implementation.
 - Package contents: `lib` (JS + declarations), `native` binaries, `cordis.patch.yml`, `migration`/, `locale`/, docs, README, LICENSE, NOTICE.
@@ -380,14 +420,14 @@ pnpm build
 
 ## 15. Known limitations
 
-1. **Daily quota is a local estimate.** AnySearch does not expose account usage. Only 402 is authoritative exhaustion; `X-Ratelimit-*` is authoritative for QPS only. The ledger can over- or under-count (calls outside the plugin, other machines, clock skew, memory-only fallback when the state lock is unavailable).
+1. **Daily quota is a local estimate.** AnySearch does not expose account usage. Only 402 is authoritative exhaustion; `X-Ratelimit-*` is authoritative only at sampling time, and the reported QPS window is derived from the last sample. The ledger can over- or under-count (calls outside the plugin, other machines, clock skew, memory-only fallback when the state lock is unavailable).
 2. Same-account endpoints share quota; a misconfigured per-endpoint `dailyQuota` can distort the estimate (the core uses the minimum and warns).
 3. A successful probe is a real billed call when it returns non-empty results; users must be told before probing.
 4. Auth-failed endpoints stay failed for the process lifetime unless credentials rotate and the plugin reloads.
 5. Native addon builds are required; an unsupported platform/<arch> cannot load the engine.
 6. DSH remains in developer preview; compatibility is pinned to the package versions in this repository.
 7. The estimate cannot know about calls made by other tools/processes using the same key; 402 remains the ground truth.
-8. QPS remaining is authoritative only after an endpoint returns `X-Ratelimit-*`; before that, the snapshot omits `rateLimit` for that endpoint rather than presenting a configured-bucket value as authoritative.
+8. QPS remaining is **derived from the last `X-Ratelimit-*` sample** (sample remaining minus calls issued after it) and is never authoritative live QPS; before any sample the snapshot omits `rateLimit` for that endpoint rather than presenting a configured-bucket value. The derived value can be briefly optimistic while concurrent calls are in flight and is corrected by the next sample.
 
 ## 16. DSH compatibility
 

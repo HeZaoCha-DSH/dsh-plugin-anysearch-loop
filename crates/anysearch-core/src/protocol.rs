@@ -26,8 +26,6 @@ use crate::error::{CoreError, CoreResult, ErrorCode};
 pub const CLIENT_ID: &str = concat!("dsh/", env!("CARGO_PKG_VERSION"));
 /// Aggregate cleaned-content budget for one search response.
 pub const MAX_CANONICAL_CONTENT_CHARS: usize = 200_000;
-/// Maximum upstream error detail retained in a message.
-pub const MAX_UPSTREAM_ERROR_CHARS: usize = 2_000;
 /// Maximum `maxResults` accepted from callers.
 pub const MAX_SEARCH_RESULTS: u64 = 20;
 /// Maximum batch items accepted from callers.
@@ -1061,7 +1059,10 @@ fn parse_envelope(body: &[u8]) -> CoreResult<Envelope> {
             .ok_or_else(|| invalid_response("response.code must be an integer"))?,
         None => return Err(invalid_response("response.code is missing")),
     };
-    let message = match object.get("message") {
+    // The envelope must still carry a string `message` for shape validation, but
+    // its content is free-form upstream text (it may repeat the caller's query,
+    // a password or a response body) and is never surfaced.
+    let _message = match object.get("message") {
         Some(value) => value
             .as_str()
             .ok_or_else(|| invalid_response("response.message must be a string"))?,
@@ -1070,14 +1071,12 @@ fn parse_envelope(body: &[u8]) -> CoreResult<Envelope> {
     let request_id = bounded_optional_string_field(object, "request_id", "response.request_id")?;
     let upstream_code = bounded_optional_string_field(object, "error_code", "response.error_code")?;
     if code != 0 {
-        let detail = if message.trim().is_empty() {
-            format!("upstream returned code {code}")
-        } else {
-            truncate_chars(message.trim(), MAX_UPSTREAM_ERROR_CHARS).to_owned()
-        };
+        // Free-form upstream text must not reach error messages, tool output or
+        // host logs (docs/contracts/error-taxonomy.md); only machine-readable
+        // identifiers stay in the error.
         return Err(CoreError::new(
             ErrorCode::UpstreamError,
-            format!("upstream error: {detail}"),
+            format!("upstream returned business error code {code}"),
         )
         .with_request_id(request_id)
         .with_upstream_code(upstream_code));

@@ -53,6 +53,16 @@
 - **凭据解析按引用去重**：端点通常共享同一 `apiKeyEnv`，现每个不同引用每次操作只解析一次（N 端点 → 1 次），仍保持“每次操作重新解析、不缓存、不落盘”，输出仍按端点顺序。
 - **保留键集合单源**：`FORBIDDEN_PARAM_KEYS` 由 `native-engine.ts` 与 `tools/search.ts` 各自定义改为 `src/limits.ts` 的 `FORBIDDEN_JSON_KEYS`，并更新 `docs/contracts/module-surface.md`。
 
+### Architecture (ARCH-001)
+
+- **组合根拆分**：`src/index.ts` 收敛为 32 行纯 re-export；配置、密钥池、引擎、HTTP 路由与生命周期装配移入 `src/bootstrap.ts`。新增 `test/unit/bootstrap.test.ts`（stub native）验证装配/路由/dispose。
+- **端点规则单一事实源**：新增 `src/endpoint-rules.ts`（id/凭据引用/account/baseURL/priority/label/note/quota 的常量与校验），`config.ts`/`pool-schema.ts`/`settings.ts` 共用；浏览器半身经 `pool-schema.ts` 复用同一规则。
+- **密钥池 v2**：`pool.json` 增加 `version`（缺失/1 归一并写为 2，>2 拒绝）、每端点 `baseURL` 与 `priority`；设置 schema 暴露 `account`/`baseURL`/`label`/`dailyQuota`/`priority`/`enabled`。新增 `src/pool-service.ts`：来源优先级（`pool.json` > `ctx.anysearchPool` > 组合配置 > 顶层默认端点）、revision CAS（冲突 409）、进程内串行保存、TTL≈1s 异步外部写入检测、损坏保留上一份好快照、`onDidChange`/`signature`。
+- **异步遥测持久化**：新增 `src/telemetry-persister.ts`（单飞合并写、唯一临时文件 + rename、`flush()` 可等待、失败只告警）；请求路径不再同步写盘。启动期一次性计数恢复移入 `src/telemetry-file.ts`（唯一允许的 load-time 同步读取）。`ObservableEngine` 支持 async `onFlush` 与 `onFailure`。
+- **浏览器半身拆分**：`src/client/{index,page,fields,styles,i18n}.ts`，显式模块清单构建 `client.js`（57,374 B ≤ 64 KB）；页面新增 `baseURL`/`priority` 字段与 key-before-save 校验。
+- **契约与检查器**：`scripts/check-package.mjs` 与 `scripts/test-dsh-contract.mjs` 校验 client 半身（`exports['./client']`、`dsh.client`、files、预算、标记、可解析）；新增 `docs/contracts/pool-document.md` 并同步 module-surface/config/ARCHITECTURE。
+- **测试**：新增 settings-acceptance 14 例、architecture 守卫 28 例、bootstrap-* 14 例；pool-service 24 例、pool-store 19 例、pool-api 18 例、telemetry-persister 11 例。**最终门禁（2026-11-07 19:39–19:41，Lead 实跑，src 已冻结）**：typecheck/lint exit 0（lint 0 warnings/0 errors，85 files）；`pnpm test` **474 passed / 8 skipped（33+2 files）**；`test:native` 49、`test:contract` 24、`test:dsh` 22/0、`test:e2e` 12+1 skip；覆盖率 **lines 93.7% / branches 84.41% / functions 91.19% / statements 90.9%**（≥ 阈值）；`package:check` exit 0（32 sources / 64 artifacts / client.js 57,374 B）；`pnpm build` 成功；scan-secrets 0 findings（164 files）；Rust fmt/check/clippy/doc/deny/audit exit 0、`cargo test` 176 passed；perf 19:32 quota p95 0.081ms、search/bare-HTTP 0.04、100k heap growth 3,219KiB；soak 19:40（15s）18,754 ops / 0 failures / p95 0.47ms / 88 B/op。
+
 ## [0.1.0] - 2026-11-07
 
 首个正式版本；自动化质量门禁 18/18 PASS，Rust 160/160、TS 220 passed/8 skipped、原生 49/49、契约 24/24、故障注入 11/11、DSH 20/20、E2E 12+1、perf 3/3（含 100k 全量）、15s soak 通过。

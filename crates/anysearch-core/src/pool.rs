@@ -118,7 +118,8 @@ pub struct EndpointView {
     pub last_error_at: Option<OffsetDateTime>,
     /// Latency EWMA in milliseconds.
     pub latency_ewma_ms: Option<f64>,
-    /// Authoritative QPS window (absent until a response header sample).
+    /// QPS window derived from the last response header sample (absent until a
+    /// sample was received; never an authoritative live value).
     pub rate_limit: Option<RateLimitState>,
 }
 
@@ -433,7 +434,7 @@ impl Pool {
         }
     }
 
-    /// Synchronize the token bucket with authoritative response headers.
+    /// Retain the last `X-Ratelimit-*` sample and tighten the pacing bucket.
     pub fn apply_rate_sample(
         &mut self,
         endpoint_id: &str,
@@ -487,7 +488,7 @@ impl Pool {
                     latency_ewma_ms: state.health.latency_ewma_ms(),
                     rate_limit: state
                         .bucket
-                        .has_authoritative_sample()
+                        .has_sample()
                         .then(|| state.bucket.snapshot(now)),
                 }
             })

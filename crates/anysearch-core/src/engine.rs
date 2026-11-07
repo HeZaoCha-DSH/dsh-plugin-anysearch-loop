@@ -48,6 +48,10 @@ const MAX_CREDENTIAL_CHARS: usize = 4_096;
 const MIN_BUDGET_REMAINING: Duration = Duration::from_millis(25);
 /// Poll interval when waiting for a per-endpoint concurrency slot.
 const POLL_INTERVAL_MS: u64 = 10;
+/// Maximum time `shutdown` waits for in-flight operations to settle.
+const SHUTDOWN_DRAIN_TIMEOUT: Duration = Duration::from_secs(5);
+/// Registry poll interval used while `shutdown` drains in-flight operations.
+const SHUTDOWN_DRAIN_POLL: Duration = Duration::from_millis(10);
 
 /// One operation's cancellation token and deadline.
 #[derive(Debug, Clone)]
@@ -281,22 +285,30 @@ impl Engine {
         store.flush(&snapshot).await
     }
 
-    /// Cancel every in-flight operation, wait briefly for them to settle and
-    /// flush the state file.
+    /// Cancel every in-flight operation, wait for them to settle and flush the
+    /// state file.
+    ///
+    /// Quiescence is tracked by the request registry, not by the global
+    /// semaphore: `execute` releases the endpoint lease and the global
+    /// permit *before* `settle_attempt` charges quota and persists state, so
+    /// permit reacquisition is not a barrier. A `RequestGuard` spans the whole
+    /// operation, so waiting for the registry to drain also keeps this engine's
+    /// last `Arc` alive until every operation (including its final state write)
+    /// finished. That matters because the caller drops the handle right after
+    /// `shutdown` returns and builds a replacement engine: the state-file lock
+    /// is released only when the last `Arc<Engine>` (and its [`StateStore`])
+    /// drops.
     pub async fn shutdown(&self) -> CoreResult<()> {
         self.shutting_down.store(true, Ordering::Release);
         let tokens: Vec<Arc<CancellationToken>> = self.registry.lock().values().cloned().collect();
         for token in tokens {
             token.cancel();
         }
-        let permits = self.config.pool.max_concurrent.max(1);
-        if let Ok(Ok(permits)) = tokio::time::timeout(
-            Duration::from_secs(5),
-            Arc::clone(&self.global).acquire_many_owned(permits),
-        )
-        .await
-        {
-            drop(permits);
+        if !self.drain_requests(SHUTDOWN_DRAIN_TIMEOUT).await {
+            self.append_warning(format!(
+                "core shutdown timed out after {}ms waiting for in-flight operations",
+                SHUTDOWN_DRAIN_TIMEOUT.as_millis()
+            ));
         }
         let result = self.flush().await;
         if let Err(error) = &result {
@@ -306,6 +318,25 @@ impl Engine {
             ));
         }
         result
+    }
+
+    /// Wait until no operation holds a request registration.
+    ///
+    /// The caller must have cancelled every registered token first. Returns
+    /// `true` when the registry drained within `timeout`. The registry lock is
+    /// only held for the emptiness check (never across the sleep), so the wait
+    /// cannot block a settling operation.
+    async fn drain_requests(&self, timeout: Duration) -> bool {
+        let deadline = std::time::Instant::now() + timeout;
+        loop {
+            if self.registry.lock().is_empty() {
+                return true;
+            }
+            if std::time::Instant::now() >= deadline {
+                return false;
+            }
+            tokio::time::sleep(SHUTDOWN_DRAIN_POLL).await;
+        }
     }
 
     // ------------------------------------------------------------------

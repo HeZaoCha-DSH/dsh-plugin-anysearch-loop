@@ -14,7 +14,7 @@
  * --strict turns skipped checks into failures (used once a build exists).
  */
 
-import { existsSync } from 'node:fs'
+import { existsSync, statSync } from 'node:fs'
 import { readdir, readFile } from 'node:fs/promises'
 import { join, relative, resolve } from 'node:path'
 import { pathToFileURL } from 'node:url'
@@ -102,14 +102,33 @@ async function main() {
     assert(typeof manifest.name === 'string' && manifest.name.length > 0, 'package.json name is missing')
   })
 
+  const rootExport = manifest.exports?.['.']
   await check('package: ESM entry and type declarations', () => {
     assert(manifest.type === 'module', 'package.json type must be "module"')
     assert(typeof manifest.main === 'string', 'package.json main is missing')
     assert(typeof manifest.types === 'string', 'package.json types is missing')
-    const rootExport = manifest.exports?.['.']
     assert(rootExport !== undefined, 'package.json exports["."] is missing')
     assert(typeof rootExport.types === 'string', 'exports["."].types is missing')
     assert(typeof rootExport.import === 'string', 'exports["."].import is missing')
+  })
+
+  await check('package: exports["./client"] exposes the browser half', () => {
+    assert(manifest.exports?.['./client'] === './client.js', 'exports["./client"] must be "./client.js"')
+    assert(manifest.dsh?.client?.platform === 'web', 'dsh.client.platform must be "web"')
+    const files = Array.isArray(manifest.files) ? manifest.files : []
+    assert(files.includes('client.js'), 'package.json files must include "client.js"')
+  })
+
+  await check('client: browser bundle is shipped, bounded and loadable', async () => {
+    const clientPath = join(root, 'client.js')
+    assert(existsSync(clientPath), 'client.js is missing; run pnpm build:client')
+    const bytes = statSync(clientPath).size
+    assert(bytes <= 64_000, 'client.js is ' + String(bytes) + ' bytes; budget is 64000')
+    const source = await readFile(clientPath, 'utf8')
+    for (const needle of ['__ModuleLoader__.load(', 'settings.section', "'anysearch-loop'", "require('react')"]) {
+      assert(source.includes(needle), 'client.js is missing marker: ' + needle)
+    }
+    new Function(source) // eslint-disable-line no-new-func
   })
 
   await check('package: engines declare node and dsh', () => {

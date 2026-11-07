@@ -4,7 +4,7 @@
 
 > **先读本文，再读 [contracts](contracts/) 与 [ARCHITECTURE.md](ARCHITECTURE.md)。不要凭记忆猜测 DSH API；DSH 仍处于 developer preview，以本仓库锁定的包版本与类型声明为准。**
 
-> **配额诚实性（全局硬要求）**：AnySearch 公共 API 不暴露"账号今日剩余次数"。插件报告的每日剩余是**本地计量估算**；只有 HTTP 402 是该账号的**权威耗尽**信号，`X-Ratelimit-*` 是**权威 QPS** 状态（仅在收到响应头后权威；未收到时快照不展示 QPS 余量，本地令牌桶值不得标成权威）。任何文档、代码、工具输出、提交信息都不得把估算描述成权威每日用量。见 [contracts/quota-model.md](contracts/quota-model.md)。
+> **配额诚实性（全局硬要求）**：AnySearch 公共 API 不暴露"账号今日剩余次数"。插件报告的每日剩余是**本地计量估算**；只有 HTTP 402 是该账号的**权威耗尽**信号，`X-Ratelimit-*` 是**权威 QPS** 状态（仅在收到响应头后权威；未收到时快照不展示 QPS 余量，本地令牌桶值不得标成权威）。**响应头只在采样时刻权威：派生值（换算、缓存、跨请求推算）不得冒充权威 QPS；快照需标明它来自哪一次响应头样本或标注为本地估算。** 任何文档、代码、工具输出、提交信息都不得把估算描述成权威每日用量。见 [contracts/quota-model.md](contracts/quota-model.md)。
 
 ---
 
@@ -330,7 +330,7 @@ export const Config: Schema<Config> = Schema.object({
 - 账本键：`(account, UTC day)`。同账号多端点共享每日额度；不同 `dailyQuota` 取最小并告警。
 - 只有**可计费成功**才递增 `used`：搜索非空结果、Extract 非空内容、batch 中每个成功非空项；domains/sub-domains 免费；失败/超时/取消不计。
 - `estimatedRemaining = limit.saturating_sub(used)`；402 后 `remaining = 0`、置信度 `authoritative`、`exhaustedUntil` = 下一个 UTC 0 点。
-- `X-Ratelimit-Limit/Remaining/Reset` 是权威 QPS 状态；解析失败不得导致 panic 或误判为无限额。
+- `X-Ratelimit-Limit/Remaining/Reset` 是权威 QPS 状态（**仅对该次响应头的采样时刻权威**；派生/缓存值必须标注为估算或附带采样时间）；解析失败不得导致 panic 或误判为无限额。
 - 恢复 probe 是真实搜索调用；成功且非空会消耗 1 次配额，402/失败不消耗。文档与 UI 必须说明这一点。
 
 ### 4.8 unsafe、panic 与 FFI

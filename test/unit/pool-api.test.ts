@@ -6,11 +6,13 @@
  * the same rejection the app itself would give.
  */
 
-import { mkdtempSync, rmSync } from 'node:fs'
+import { mkdtempSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { afterEach, describe, expect, it } from 'vitest'
 import { createPoolHandler, rejectionFor, type PoolApiDeps } from '../../src/pool-api.js'
+import { POOL_DOCUMENT_VERSION } from '../../src/pool-schema.js'
+import { PoolService } from '../../src/pool-service.js'
 import { PoolStore } from '../../src/pool-store.js'
 
 let workspace: string | undefined
@@ -59,9 +61,14 @@ async function call(deps: PoolApiDeps, request: unknown): Promise<Captured> {
 
 function makeDeps(store: PoolStore): PoolApiDeps {
   return {
-    store,
+    service: new PoolService({
+      store,
+      composition: { strategy: 'round-robin', endpoints: [] },
+      // Tests must observe the file immediately, not after the production TTL.
+      refreshIntervalMs: 0,
+    }),
     describeReferences: async (names) => names.map((name) => ({ name, configured: name !== 'MISSING' })),
-    validateWithCore: () => undefined,
+    validateWithCore: async () => undefined,
     connection: () => undefined,
   }
 }
@@ -77,6 +84,7 @@ describe('pool API', () => {
   it('returns the pool with reference states and limits', async () => {
     const pool = store()
     pool.write({
+      version: POOL_DOCUMENT_VERSION,
       revision: 0,
       strategy: 'latency',
       endpoints: [
@@ -130,7 +138,7 @@ describe('pool API', () => {
 
   it('rejects a stale revision with 409', async () => {
     const pool = store()
-    pool.write({ revision: 0, strategy: 'round-robin', endpoints: [{ id: 'k1', apiKeyEnv: 'K1' }] })
+    pool.write({ version: POOL_DOCUMENT_VERSION, revision: 0, strategy: 'round-robin', endpoints: [{ id: 'k1', apiKeyEnv: 'K1' }] })
     const body = JSON.stringify({ revision: 99, strategy: 'round-robin', endpoints: [] })
     const result = await call(
       makeDeps(pool),
@@ -142,7 +150,7 @@ describe('pool API', () => {
   it('surfaces the authoritative core rejection', async () => {
     const pool = store()
     const deps = makeDeps(pool)
-    deps.validateWithCore = () => 'config.endpoints[0].baseURL: must be an absolute HTTP(S) URL'
+    deps.validateWithCore = async () => 'config.endpoints[0].baseURL: must be an absolute HTTP(S) URL'
     const body = JSON.stringify({ revision: 0, strategy: 'round-robin', endpoints: [{ id: 'k1', apiKeyEnv: 'K1' }] })
     const result = await call(
       deps,
@@ -202,7 +210,7 @@ describe('pool API', () => {
   it('reports a storage failure without pretending the save worked', async () => {
     const pool = store()
     const deps = makeDeps(pool)
-    deps.store.write = () => {
+    deps.service.save = async () => {
       throw new Error('disk full')
     }
     const body = JSON.stringify({ revision: 0, strategy: 'round-robin', endpoints: [{ id: 'k1', apiKeyEnv: 'K1' }] })
@@ -212,7 +220,7 @@ describe('pool API', () => {
 
   it('stores a key through the write-only credential seam', async () => {
     const pool = store()
-    pool.write({ revision: 0, strategy: 'round-robin', endpoints: [{ id: 'k1', apiKeyEnv: 'ANYSEARCH_KEY_1' }] })
+    pool.write({ version: POOL_DOCUMENT_VERSION, revision: 0, strategy: 'round-robin', endpoints: [{ id: 'k1', apiKeyEnv: 'ANYSEARCH_KEY_1' }] })
     const writes: Array<[string, string]> = []
     const deps = makeDeps(pool)
     deps.writeSecret = async (reference, value) => {
@@ -231,7 +239,7 @@ describe('pool API', () => {
 
   it('rejects a bad reference or a too-short value', async () => {
     const pool = store()
-    pool.write({ revision: 0, strategy: 'round-robin', endpoints: [{ id: 'k1', apiKeyEnv: 'ANYSEARCH_KEY_1' }] })
+    pool.write({ version: POOL_DOCUMENT_VERSION, revision: 0, strategy: 'round-robin', endpoints: [{ id: 'k1', apiKeyEnv: 'ANYSEARCH_KEY_1' }] })
     const deps = makeDeps(pool)
     deps.writeSecret = async () => undefined
     const badRef = await call(
@@ -258,7 +266,7 @@ describe('pool API', () => {
 
   it('refuses to write a reference the pool does not use', async () => {
     const pool = store()
-    pool.write({ revision: 0, strategy: 'round-robin', endpoints: [{ id: 'k1', apiKeyEnv: 'KNOWN_REF' }] })
+    pool.write({ version: POOL_DOCUMENT_VERSION, revision: 0, strategy: 'round-robin', endpoints: [{ id: 'k1', apiKeyEnv: 'KNOWN_REF' }] })
     const deps = makeDeps(pool)
     const written: string[] = []
     deps.writeSecret = async (reference) => {
@@ -275,7 +283,7 @@ describe('pool API', () => {
 
   it('answers 501 when the deployment cannot store credentials', async () => {
     const pool = store()
-    pool.write({ revision: 0, strategy: 'round-robin', endpoints: [{ id: 'k1', apiKeyEnv: 'ANYSEARCH_KEY_1' }] })
+    pool.write({ version: POOL_DOCUMENT_VERSION, revision: 0, strategy: 'round-robin', endpoints: [{ id: 'k1', apiKeyEnv: 'ANYSEARCH_KEY_1' }] })
     const body = JSON.stringify({ ref: 'ANYSEARCH_KEY_1', value: 'unit-test-value' })
     const result = await call(
       makeDeps(pool),
@@ -286,7 +294,7 @@ describe('pool API', () => {
 
   it('reports a credential store failure without leaking the value', async () => {
     const pool = store()
-    pool.write({ revision: 0, strategy: 'round-robin', endpoints: [{ id: 'k1', apiKeyEnv: 'ANYSEARCH_KEY_1' }] })
+    pool.write({ version: POOL_DOCUMENT_VERSION, revision: 0, strategy: 'round-robin', endpoints: [{ id: 'k1', apiKeyEnv: 'ANYSEARCH_KEY_1' }] })
     const deps = makeDeps(pool)
     deps.writeSecret = async () => {
       throw new Error('keychain locked')
@@ -302,7 +310,7 @@ describe('pool API', () => {
 
   it('removes a stored key and needs a valid reference', async () => {
     const pool = store()
-    pool.write({ revision: 0, strategy: 'round-robin', endpoints: [{ id: 'k1', apiKeyEnv: 'ANYSEARCH_KEY_1' }] })
+    pool.write({ version: POOL_DOCUMENT_VERSION, revision: 0, strategy: 'round-robin', endpoints: [{ id: 'k1', apiKeyEnv: 'ANYSEARCH_KEY_1' }] })
     const removed: string[] = []
     const deps = makeDeps(pool)
     deps.removeSecret = async (reference) => {
@@ -349,5 +357,32 @@ describe('pool API', () => {
     const pool = store()
     const result = await call(makeDeps(pool), fakeRequest({ url: '/api/anysearch-loop/other', headers: LOCAL }))
     expect(result.status).toBe(404)
+  })
+
+  it('sees an endpoint the CLI added after the page loaded before writing its key', async () => {
+    const pool = store()
+    const deps = makeDeps(pool)
+    const written: string[] = []
+    deps.writeSecret = async (reference) => {
+      written.push(reference)
+    }
+    // External CLI write after the service took its startup snapshot.
+    writeFileSync(
+      pool.file,
+      JSON.stringify({
+        version: 2,
+        revision: 5,
+        strategy: 'round-robin',
+        endpoints: [{ id: 'cli', apiKeyEnv: 'CLI_KEY' }],
+      }),
+      'utf8',
+    )
+    const body = JSON.stringify({ ref: 'CLI_KEY', value: 'unit-test-value' })
+    const result = await call(
+      deps,
+      fakeRequest({ url: '/api/anysearch-loop/key', method: 'POST', headers: LOCAL, body }),
+    )
+    expect(result.status).toBe(200)
+    expect(written).toEqual(['CLI_KEY'])
   })
 })

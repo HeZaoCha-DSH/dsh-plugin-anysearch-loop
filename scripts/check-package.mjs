@@ -75,7 +75,16 @@ for (const [key, expected] of Object.entries(expectedExports)) {
 if (pkg.main !== 'lib/index.js') fail(`package.json main must be "lib/index.js" (got "${String(pkg.main)}")`)
 if (pkg.types !== 'lib/index.d.ts') fail(`package.json types must be "lib/index.d.ts" (got "${String(pkg.types)}")`)
 
-const requiredFilesEntries = ['lib/**/*.js', 'lib/**/*.d.ts', 'native/**/*.node', 'cordis.patch.yml', 'migration/**', 'locale/*.json']
+// Browser half: the settings page disappears silently when this export or the
+// dsh.client declaration is missing, so both are release-blocking.
+if (pkg.exports?.['./client'] !== './client.js') {
+  fail(`package.json exports["./client"] must be "./client.js" (got "${String(pkg.exports?.['./client'])}")`)
+}
+if (pkg.dsh?.client?.platform !== 'web') {
+  fail(`package.json dsh.client.platform must be "web" (got "${String(pkg.dsh?.client?.platform)}")`)
+}
+
+const requiredFilesEntries = ['lib/**/*.js', 'lib/**/*.d.ts', 'native/**/*.node', 'cordis.patch.yml', 'migration/**', 'locale/*.json', 'client.js']
 const filesEntries = Array.isArray(pkg.files) ? pkg.files : []
 if (filesEntries.length === 0) fail('package.json files must be a non-empty array')
 for (const required of requiredFilesEntries) {
@@ -109,6 +118,7 @@ for (const script of ['build', 'build:ts', 'build:native', 'typecheck', 'package
 const requiredArtifacts = [
   'lib/index.js',
   'lib/index.d.ts',
+  'client.js',
   'cordis.patch.yml',
   'migration/disable-anysearch.patch.yml',
   'locale/en.json',
@@ -119,6 +129,29 @@ const requiredArtifacts = [
 ]
 for (const artifact of requiredArtifacts) {
   if (!fileExists(artifact)) fail(`missing required artifact: ${artifact} (run pnpm build)`)
+}
+
+// ---------------------------------------------------------------------------
+// Browser half (client.js)
+// ---------------------------------------------------------------------------
+const CLIENT_BUNDLE_BUDGET = 64_000
+if (fileExists('client.js')) {
+  const clientBundle = readText('client.js')
+  const clientBytes = statSync(join(root, 'client.js')).size
+  if (clientBytes > CLIENT_BUNDLE_BUDGET) {
+    fail(`client.js is ${clientBytes} bytes; budget is ${CLIENT_BUNDLE_BUDGET}`)
+  }
+  for (const needle of ['__ModuleLoader__.load(', 'settings.section', "'anysearch-loop'", "require('react')"]) {
+    if (!clientBundle.includes(needle)) fail(`client.js is missing required marker: ${needle}`)
+  }
+  try {
+    // The shell evaluates this file as one classic script, not a module.
+    new Function(clientBundle) // eslint-disable-line no-new-func
+  } catch (error) {
+    fail(`client.js does not parse as a classic script: ${error instanceof Error ? error.message : String(error)}`)
+  }
+  if (/as_sk_[A-Za-z0-9]{8,}/u.test(clientBundle)) fail('client.js must not carry API key material')
+  notes.push(`client bundle: client.js (${clientBytes} bytes)`)
 }
 
 // ---------------------------------------------------------------------------

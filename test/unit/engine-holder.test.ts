@@ -7,10 +7,19 @@
  */
 
 import { describe, expect, it, vi } from 'vitest'
-import type { Engine } from '../../src/engine.js'
-import { SwappableEngine } from '../../src/engine-holder.js'
+import { AnySearchError, type Engine, type SearchResult } from '../../src/engine.js'
+import { DEFAULT_DRAIN_TIMEOUT_MS, DEGRADED_RETRY_MS, SwappableEngine } from '../../src/engine-holder.js'
 
 const CALL = { requestId: 'test', signal: new AbortController().signal }
+
+/** Wait for a predicate, yielding microtasks (no real timers needed). */
+async function until(predicate: () => boolean): Promise<void> {
+  for (let attempt = 0; attempt < 100; attempt += 1) {
+    if (predicate()) return
+    await Promise.resolve()
+  }
+  throw new Error('condition was not reached')
+}
 
 /** Minimal engine double that records calls and shutdowns. */
 function fakeEngine(label: string): Engine & { calls: number; shutdowns: number } {
@@ -29,6 +38,57 @@ function fakeEngine(label: string): Engine & { calls: number; shutdowns: number 
   }
   return double as unknown as Engine & { calls: number; shutdowns: number }
 }
+
+function resultOf(endpointId: string): SearchResult {
+  return {
+    endpointId,
+    results: [],
+    metadata: { totalResults: 0, searchTimeMs: 0 },
+    quota: {
+      account: endpointId,
+      limit: 1,
+      used: 0,
+      estimatedRemaining: 1,
+      confidence: 'estimated',
+      resetAt: '2026-11-08T00:00:00Z',
+    },
+  }
+}
+
+/** Engine double whose search stays pending until the test settles it. */
+function pendingEngine(label: string): Engine & {
+  pending: Array<{ resolve: (value: SearchResult) => void; reject: (error: Error) => void }>
+  shutdowns: number
+  cancels: string[]
+} {
+  const pending: Array<{ resolve: (value: SearchResult) => void; reject: (error: Error) => void }> = []
+  const double = {
+    pending,
+    shutdowns: 0,
+    cancels: [] as string[],
+    async search() {
+      return new Promise<SearchResult>((resolve, reject) => {
+        pending.push({ resolve, reject })
+      })
+    },
+    async extract() { throw new Error('unused') },
+    async listDomains() { throw new Error('unused') },
+    async getSubDomains() { throw new Error('unused') },
+    async batchSearch() { throw new Error('unused') },
+    async quotaSnapshot() { throw new Error('unused') },
+    cancel(requestId: string) { double.cancels.push(requestId) },
+    async flush() {},
+    async shutdown() {
+      double.shutdowns += 1
+      // Mirrors the native core: shutdown cancels accepted requests.
+      for (const entry of pending.splice(0)) {
+        entry.reject(new AnySearchError(`call aborted by engine shutdown (${label})`, { code: 'aborted' }))
+      }
+    },
+  }
+  return double as unknown as Engine & typeof double
+}
+
 
 describe('SwappableEngine', () => {
   it('delegates to the initial engine while the signature is stable', async () => {
@@ -62,7 +122,7 @@ describe('SwappableEngine', () => {
     let resolveBuild: (value: Engine) => void = () => undefined
     const second = fakeEngine('b')
     const build = vi.fn(() => new Promise<Engine>((resolve) => { resolveBuild = resolve }))
-    const engine = new SwappableEngine({ initial: first, signature: () => signature, build })
+    const engine = new SwappableEngine({ initial: first, initialSignature: 'one', signature: () => signature, build })
     signature = 'two'
     const calls = Promise.all([
       engine.search({ query: 'q' }, CALL),
@@ -76,18 +136,211 @@ describe('SwappableEngine', () => {
     expect(results.map((entry) => entry.endpointId)).toEqual(['b', 'b'])
   })
 
-  it('keeps the working engine when a rebuild fails and retries on the next change', async () => {
+  it('degrades after a rebuild failure with no fallback and retries on the next change', async () => {
     const first = fakeEngine('a')
+    const second = fakeEngine('b')
     let signature = 'one'
-    const build = vi.fn(async () => { throw new Error('bad settings') })
-    const engine = new SwappableEngine({ initial: first, signature: () => signature, build })
+    const build = vi.fn(async (): Promise<Engine> => {
+      throw new Error('bad settings')
+    })
+    const engine = new SwappableEngine({ initial: first, initialSignature: 'one', signature: () => signature, build })
     signature = 'broken'
-    const result = await engine.search({ query: 'q' }, CALL)
-    expect(result.endpointId).toBe('a')
+    await expect(engine.search({ query: 'q' }, CALL)).rejects.toThrow(/unavailable after a settings change/u)
+    // The released engine is never served again, and the failure stays visible.
+    await expect(engine.search({ query: 'q' }, CALL)).rejects.toThrow(/unavailable after a settings change/u)
     expect(build).toHaveBeenCalledTimes(1)
+    // A later settings change retries the rebuild and recovers.
+    build.mockImplementation(async () => second)
     signature = 'fixed'
-    await engine.search({ query: 'q' }, CALL)
-    expect(build).toHaveBeenCalledTimes(2)
+    const result = await engine.search({ query: 'q' }, CALL)
+    expect(result.endpointId).toBe('b')
+  })
+
+  it('degrades when both the replacement and the fallback rebuild fail', async () => {
+    const first = fakeEngine('a')
+    const onSwapError = vi.fn()
+    let signature = 'one'
+    let buildSucceeds = false
+    const engine = new SwappableEngine({
+      initial: first,
+      initialSignature: 'one',
+      signature: () => signature,
+      build: async () => {
+        if (!buildSucceeds) throw new Error('bad pool')
+        return fakeEngine('recovered')
+      },
+      rebuildPrevious: async () => {
+        throw new Error('fallback also bad')
+      },
+      onSwapError,
+    })
+    signature = 'two'
+    await expect(engine.search({ query: 'q' }, CALL)).rejects.toBeInstanceOf(AnySearchError)
+    expect(onSwapError).toHaveBeenCalledTimes(1)
+    expect(first.shutdowns).toBe(1)
+    // Retry after the settings change: the failed configuration is not sticky.
+    buildSucceeds = true
+    signature = 'three'
+    await expect(engine.search({ query: 'q' }, CALL)).resolves.toMatchObject({ endpointId: 'recovered' })
+  })
+
+  it('drains in-flight operations before releasing the previous engine on swap', async () => {
+    const first = pendingEngine('a')
+    const second = fakeEngine('b')
+    const events: string[] = []
+    const originalShutdown = first.shutdown.bind(first)
+    first.shutdown = async () => {
+      events.push('shutdown')
+      await originalShutdown()
+    }
+    let signature = 'one'
+    const build = vi.fn(async () => {
+      events.push('build')
+      return second
+    })
+    const engine = new SwappableEngine({
+      initial: first,
+      initialSignature: 'one',
+      signature: () => signature,
+      build,
+      drainTimeoutMs: 1_000,
+    })
+    const inFlight = engine.search({ query: 'slow' }, { ...CALL, requestId: 'slow-1' })
+    await until(() => first.pending.length === 1)
+    signature = 'two'
+    const afterSwap = engine.search({ query: 'fast' }, { ...CALL, requestId: 'fast-1' })
+    // The swap is draining: nothing may be shut down or rebuilt yet.
+    await new Promise((resolve) => setImmediate(resolve))
+    expect(events).toEqual([])
+    first.pending[0]?.resolve(resultOf('a'))
+    await expect(inFlight).resolves.toMatchObject({ endpointId: 'a' })
+    await expect(afterSwap).resolves.toMatchObject({ endpointId: 'b' })
+    expect(events).toEqual(['shutdown', 'build'])
+  })
+
+  it('bounds a stuck drain, cancels through shutdown, and still swaps', async () => {
+    const first = pendingEngine('a')
+    const second = fakeEngine('b')
+    const onSwapError = vi.fn()
+    let signature = 'one'
+    const engine = new SwappableEngine({
+      initial: first,
+      initialSignature: 'one',
+      signature: () => signature,
+      build: async () => second,
+      drainTimeoutMs: 20,
+      onSwapError,
+    })
+    const inFlight = engine.search({ query: 'stuck' }, { ...CALL, requestId: 'stuck-1' })
+    await until(() => first.pending.length === 1)
+    signature = 'two'
+    const afterSwap = engine.search({ query: 'next' }, { ...CALL, requestId: 'next-1' })
+    await expect(afterSwap).resolves.toMatchObject({ endpointId: 'b' })
+    await expect(inFlight).rejects.toMatchObject({ code: 'aborted' })
+    expect(onSwapError).toHaveBeenCalledTimes(1)
+    const reported = onSwapError.mock.calls[0]?.[0]
+    expect(reported instanceof Error ? reported.message : String(reported)).toContain('timed out')
+    expect(first.shutdowns).toBe(1)
+  })
+
+  it('stops accepting new calls while shutdown drains in-flight work', async () => {
+    const first = pendingEngine('a')
+    const engine = new SwappableEngine({
+      initial: first,
+      signature: () => undefined,
+      build: async () => fakeEngine('b'),
+      drainTimeoutMs: 1_000,
+    })
+    const inFlight = engine.search({ query: 'slow' }, { ...CALL, requestId: 'slow-1' })
+    await until(() => first.pending.length === 1)
+    const shuttingDown = engine.shutdown()
+    await expect(engine.search({ query: 'late' }, CALL)).rejects.toThrow(/stopping/u)
+    first.pending[0]?.resolve(resultOf('a'))
+    await expect(inFlight).resolves.toMatchObject({ endpointId: 'a' })
+    await shuttingDown
+    expect(first.shutdowns).toBe(1)
+  })
+
+  it('routes cancel() to the engine that accepted the request', async () => {
+    const first = pendingEngine('a')
+    const second = fakeEngine('b')
+    let signature = 'one'
+    const engine = new SwappableEngine({
+      initial: first,
+      initialSignature: 'one',
+      signature: () => signature,
+      build: async () => second,
+      drainTimeoutMs: 1_000,
+    })
+    const inFlight = engine.search({ query: 'slow' }, { ...CALL, requestId: 'routed-1' })
+    await until(() => first.pending.length === 1)
+    signature = 'two'
+    const afterSwap = engine.search({ query: 'next' }, { ...CALL, requestId: 'next-1' })
+    engine.cancel('routed-1')
+    expect(first.cancels).toEqual(['routed-1'])
+    first.pending[0]?.resolve(resultOf('a'))
+    await expect(inFlight).resolves.toMatchObject({ endpointId: 'a' })
+    await expect(afterSwap).resolves.toMatchObject({ endpointId: 'b' })
+    // The registration is cleaned up: a later cancel falls through to current.
+    engine.cancel('routed-1')
+    expect(first.cancels).toEqual(['routed-1'])
+  })
+
+  it('retries a degraded rebuild after the retry window elapses', async () => {
+    vi.useFakeTimers()
+    try {
+      const first = fakeEngine('a')
+      const second = fakeEngine('b')
+      let signature = 'one'
+      let failing = true
+      const engine = new SwappableEngine({
+        initial: first,
+        initialSignature: 'one',
+        signature: () => signature,
+        build: async () => {
+          if (failing) throw new Error('transient native failure')
+          return second
+        },
+        drainTimeoutMs: 0,
+      })
+      signature = 'broken'
+      await expect(engine.search({ query: 'q' }, CALL)).rejects.toThrow(/unavailable after a settings change/u)
+      failing = false
+      vi.setSystemTime(Date.now() + DEGRADED_RETRY_MS + 1)
+      await expect(engine.search({ query: 'q' }, CALL)).resolves.toMatchObject({ endpointId: 'b' })
+    } finally {
+      vi.useRealTimers()
+    }
+  })
+
+  it('re-resolves when a swap starts between ready() and the in-flight registration', async () => {
+    // Both calls pass `ready()` in the same microtask turn; the second one detects
+    // the settings change and starts the swap before the first continuation
+    // registers as in flight. Without the re-resolution loop the first call would
+    // run on the engine that the swap is releasing.
+    const first = fakeEngine('a')
+    const second = fakeEngine('b')
+    let probes = 0
+    const engine = new SwappableEngine({
+      initial: first,
+      initialSignature: 'one',
+      signature: () => {
+        probes += 1
+        return probes === 1 ? 'one' : 'two'
+      },
+      build: async () => second,
+    })
+    const results = await Promise.all([
+      engine.search({ query: 'a' }, { ...CALL, requestId: 'a' }),
+      engine.search({ query: 'b' }, { ...CALL, requestId: 'b' }),
+    ])
+    expect(results.map((entry) => entry.endpointId).sort()).toEqual(['b', 'b'])
+    expect(first.shutdowns).toBe(1)
+  })
+
+  it('exposes a bounded default drain budget', () => {
+    expect(DEFAULT_DRAIN_TIMEOUT_MS).toBeGreaterThan(0)
+    expect(DEFAULT_DRAIN_TIMEOUT_MS).toBeLessThanOrEqual(5_000)
   })
 
   it('never rebuilds without a settings surface', async () => {
@@ -129,6 +382,7 @@ describe('SwappableEngine', () => {
     let signature = 'one'
     const engine = new SwappableEngine({
       initial: first,
+      initialSignature: 'one',
       signature: () => signature,
       build: async () => {
         throw new Error('bad pool')

@@ -287,7 +287,7 @@ fn views_expose_health_and_rate_limit_without_urls() {
     assert!(views[0].rate_limit.is_none());
     assert!(!views[0].host.contains("https://"));
 
-    // After an authoritative sample the QPS window is exposed.
+    // After a response-header sample the derived QPS window is exposed.
     pool.apply_rate_sample(
         "a",
         Some(RateLimitSample {

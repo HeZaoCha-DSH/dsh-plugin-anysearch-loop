@@ -2,9 +2,10 @@
 //!
 //! AnySearch exposes no account-usage endpoint, so this ledger is a local
 //! **estimate**. It becomes authoritative only when the account answers HTTP
-//! 402; that event sets `exhausted`, clamps `used` to the limit and records the
-//! instant. `X-Ratelimit-*` state is not stored here: it is authoritative QPS
-//! state owned by the pool.
+//! 402; that event sets `exhausted`, records the instant and reports zero
+//! remaining. `X-Ratelimit-*` state is not stored here: it is a QPS observation
+//! owned by the pool (the snapshot derives a value from the last sample, and
+//! that value is not authoritative).
 //!
 //! Chargeable rules (see `docs/contracts/quota-model.md`):
 //! - search: success with at least one retained result;

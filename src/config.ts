@@ -16,6 +16,21 @@ import { homedir } from 'node:os'
 import { isAbsolute, join, resolve } from 'node:path'
 import z from '@deepseek-ai/schemastery'
 import {
+  ENDPOINT_DAILY_QUOTA_RANGE,
+  ENDPOINT_LIMITS,
+  ENDPOINT_PRIORITY_RANGE,
+  hasControlCharacter,
+  normalizeBaseURL,
+  validateAccount,
+  validateCredentialReference,
+  validateDailyQuota,
+  validateEnabled,
+  validateEndpointId,
+  validatePriority,
+  type EndpointAttributes,
+  type RuleResult,
+} from './endpoint-rules.js'
+import {
   ANYSEARCH_DEFAULT_BASE_URL,
   DEFAULT_API_KEY_ENV,
   DEFAULT_MAX_RENDERED_CONTENT_CHARS,
@@ -125,23 +140,16 @@ export interface PluginConfig {
 }
 
 /** Raw endpoint entry accepted by `Config` / `resolveConfig`. */
-export interface PluginEndpointConfig {
+export interface PluginEndpointConfig extends EndpointAttributes {
   id?: string
-  baseURL?: string
   apiKeyEnv?: string
-  account?: string
-  dailyQuota?: number
-  priority?: number
   weight?: number
   requestsPerSecond?: number
-  enabled?: boolean
 }
 
 const PROVIDER_ID_PATTERN = /^[a-z][a-z0-9-]*$/u
-const CREDENTIAL_REF_PATTERN = /^[A-Za-z_][A-Za-z0-9_]*$/u
-const MAX_ENDPOINTS = 32
-const MAX_ID_CHARS = 64
-const MAX_ACCOUNT_CHARS = 128
+// Provider ids are not endpoint ids, but they share the same documented bound.
+const MAX_PROVIDER_ID_CHARS = 64
 // Keep in sync with the Rust core limit (crates/anysearch-core/src/config.rs).
 const MAX_PROBE_QUERY_CHARS = 500
 const MAX_NO_PROXY_CHARS = 4_096
@@ -209,8 +217,19 @@ const endpointSchema = z.object({
   baseURL: z.string().description('Absolute HTTP(S) API base URL for this endpoint.'),
   apiKeyEnv: z.string().role('credential-ref').description('Credential reference resolved for each operation.'),
   account: z.string().description('Quota account grouping key. Defaults to the endpoint id.'),
-  dailyQuota: z.number().step(1).min(1).max(1_000_000).description('Daily search quota for this account.'),
-  priority: z.number().step(1).min(0).max(100).default(0).description('Selection priority; lower first.'),
+  dailyQuota: z
+    .number()
+    .step(1)
+    .min(ENDPOINT_DAILY_QUOTA_RANGE.min)
+    .max(ENDPOINT_DAILY_QUOTA_RANGE.max)
+    .description('Daily search quota for this account.'),
+  priority: z
+    .number()
+    .step(1)
+    .min(ENDPOINT_PRIORITY_RANGE.min)
+    .max(ENDPOINT_PRIORITY_RANGE.max)
+    .default(0)
+    .description('Selection priority; lower first.'),
   weight: z.number().step(1).min(1).max(100).default(1).description('Reserved weight for weighted strategies.'),
   requestsPerSecond: z.number().step(1).min(1).max(100).default(10).description('Initial per-endpoint QPS ceiling.'),
   enabled: z.boolean().default(true).description('Whether this endpoint participates in selection.'),
@@ -304,7 +323,7 @@ export function resolveConfig(config: unknown, options: ResolveConfigOptions = {
   assertKnownKeys(root, TOP_LEVEL_KEYS, '')
 
   const apiKeyEnv = credentialRefValue(root.apiKeyEnv, 'apiKeyEnv', DEFAULT_API_KEY_ENV)
-  const baseURL = normalizeBaseURL(root.baseURL ?? ANYSEARCH_DEFAULT_BASE_URL, 'baseURL')
+  const baseURL = baseURLValue(root.baseURL ?? ANYSEARCH_DEFAULT_BASE_URL, 'baseURL')
   const maxRenderedContentChars = integerValue(
     root.maxRenderedContentChars,
     'maxRenderedContentChars',
@@ -467,7 +486,9 @@ function resolveEndpoints(
   // before apply() runs, so an empty array means "use the top-level defaults".
   // Explicitly emptying endpoints is not a supported configuration.
   const rawItems = providedItems.length === 0 ? [{}] : providedItems
-  if (rawItems.length > MAX_ENDPOINTS) throw new Error(`endpoints must contain at most ${MAX_ENDPOINTS} entries`)
+  if (rawItems.length > ENDPOINT_LIMITS.maxEndpoints) {
+    throw new Error(`endpoints must contain at most ${ENDPOINT_LIMITS.maxEndpoints} entries`)
+  }
 
   const seenIds = new Set<string>()
   const endpoints: ResolvedEndpoint[] = []
@@ -476,26 +497,27 @@ function resolveEndpoints(
     const path = `endpoints[${index}]`
     const raw = asRecord(item, path)
     assertKnownKeys(raw, ENDPOINT_KEYS, path)
-    const id = identifierValue(raw.id, `${path}.id`, `endpoint-${index + 1}`, MAX_ID_CHARS)
+    const id = ruleValueOrDefault(raw.id, `${path}.id`, `endpoint-${index + 1}`, validateEndpointId)
     if (seenIds.has(id)) throw new Error(`duplicate endpoint id "${id}"`)
     seenIds.add(id)
-    const baseURL = normalizeBaseURL(raw.baseURL ?? defaults.baseURL, `${path}.baseURL`)
-    const apiKeyEnv = credentialRefValue(raw.apiKeyEnv, `${path}.apiKeyEnv`, defaults.apiKeyEnv)
-    const account = identifierValue(raw.account, `${path}.account`, id, MAX_ACCOUNT_CHARS)
-    const explicitDailyQuota =
-      raw.dailyQuota === undefined || raw.dailyQuota === null
-        ? undefined
-        : integerValue(raw.dailyQuota, `${path}.dailyQuota`, defaults.quota.defaultDailyLimit, 1, 1_000_000)
+    const baseURL = baseURLValue(raw.baseURL ?? defaults.baseURL, `${path}.baseURL`)
+    const apiKeyEnv = ruleValueOrDefault(raw.apiKeyEnv, `${path}.apiKeyEnv`, defaults.apiKeyEnv, validateCredentialReference)
+    const account = ruleValueOrDefault(raw.account, `${path}.account`, id, validateAccount)
     endpoints.push({
       id,
       baseURL,
       apiKeyEnv,
       account,
-      dailyQuota: explicitDailyQuota ?? defaults.quota.defaultDailyLimit,
-      priority: integerValue(raw.priority, `${path}.priority`, 0, 0, 100),
+      dailyQuota: ruleValueOrDefault(
+        raw.dailyQuota,
+        `${path}.dailyQuota`,
+        defaults.quota.defaultDailyLimit,
+        validateDailyQuota,
+      ),
+      priority: ruleValueOrDefault(raw.priority, `${path}.priority`, 0, validatePriority),
       weight: integerValue(raw.weight, `${path}.weight`, 1, 1, 100),
       requestsPerSecond: integerValue(raw.requestsPerSecond, `${path}.requestsPerSecond`, 10, 1, 100),
-      enabled: booleanValue(raw.enabled, `${path}.enabled`, true),
+      enabled: ruleValueOrDefault(raw.enabled, `${path}.enabled`, true, validateEnabled),
     })
   }
   return normalizeAccountDailyQuota(endpoints, warn)
@@ -528,22 +550,6 @@ function normalizeAccountDailyQuota(endpoints: ResolvedEndpoint[], warn: (messag
 
 function defaultWarn(message: string): void {
   process.emitWarning(message, { code: 'ANYSEARCH_CONFIG_WARNING', type: 'AnySearchConfigWarning' })
-}
-
-function hasWhitespaceOrControlCharacter(value: string): boolean {
-  for (const character of value) {
-    if (hasControlCharacter(character)) return true
-    if (/\s/u.test(character)) return true
-  }
-  return false
-}
-
-function hasControlCharacter(value: string): boolean {
-  for (const character of value) {
-    const code = character.codePointAt(0) ?? 0
-    if (code <= 0x1f || code === 0x7f) return true
-  }
-  return false
 }
 
 function defaultStateFile(env: Readonly<Record<string, string | undefined>>): string {
@@ -583,29 +589,56 @@ function nonEmptyString(value: unknown, path: string, fallback: string): string 
 }
 
 function credentialRefValue(value: unknown, path: string, fallback: string): string {
-  const ref = nonEmptyString(value, path, fallback)
-  if (!CREDENTIAL_REF_PATTERN.test(ref)) {
-    throw new Error(`${path} must be a POSIX-style environment variable name (got "${ref}")`)
-  }
-  return ref
+  return ruleValueOrDefault(value, path, fallback, validateCredentialReference)
 }
 
 function providerIdValue(value: unknown, path: string, fallback: string): string {
   const id = nonEmptyString(value, path, fallback)
-  if (id.length > MAX_ID_CHARS || !PROVIDER_ID_PATTERN.test(id)) {
-    throw new Error(`${path} must match ^[a-z][a-z0-9-]*$ and be at most ${MAX_ID_CHARS} characters`)
+  if (id.length > MAX_PROVIDER_ID_CHARS || !PROVIDER_ID_PATTERN.test(id)) {
+    throw new Error(`${path} must match ^[a-z][a-z0-9-]*$ and be at most ${MAX_PROVIDER_ID_CHARS} characters`)
   }
   return id
 }
 
-function identifierValue(value: unknown, path: string, fallback: string, maxChars: number): string {
-  const id = nonEmptyString(value, path, fallback)
-  if (id.length > maxChars) throw new Error(`${path} must be at most ${maxChars} characters`)
-  // Keep ids safe for logs, state files, and credential-map keys.
-  if (hasWhitespaceOrControlCharacter(id)) {
-    throw new Error(`${path} must not contain whitespace or control characters`)
-  }
-  return id
+/**
+ * Apply a shared endpoint rule and turn its message into a loud load error.
+ *
+ * @param value - untrusted value for a present field.
+ * @param path - dotted field path used in the error message.
+ * @param parse - rule from `src/endpoint-rules.ts`.
+ */
+function ruleValue<T>(value: unknown, path: string, parse: (value: unknown) => RuleResult<T>): T {
+  const result = parse(value)
+  if (!result.ok) throw new Error(`${path} ${result.message}`)
+  return result.value
+}
+
+/**
+ * Apply a shared endpoint rule, keeping the documented fallback for an omitted field.
+ *
+ * @param value - untrusted value.
+ * @param path - dotted field path used in the error message.
+ * @param fallback - value used when the field is absent.
+ * @param parse - rule from `src/endpoint-rules.ts`.
+ */
+function ruleValueOrDefault<T>(
+  value: unknown,
+  path: string,
+  fallback: T,
+  parse: (value: unknown) => RuleResult<T>,
+): T {
+  if (value === undefined || value === null) return fallback
+  return ruleValue(value, path, parse)
+}
+
+/**
+ * Normalize a base URL through the shared rule.
+ *
+ * @param value - untrusted URL.
+ * @param path - dotted field path used in the error message.
+ */
+function baseURLValue(value: unknown, path: string): string {
+  return ruleValue(value, path, normalizeBaseURL)
 }
 
 function integerValue(value: unknown, path: string, fallback: number, min: number, max: number): number {
@@ -627,29 +660,6 @@ function enumValue<const T extends readonly string[]>(value: unknown, path: stri
     throw new Error(`${path} must be one of: ${allowed.join(', ')}`)
   }
   return value as T[number]
-}
-
-function normalizeBaseURL(value: unknown, path: string): string {
-  if (value === undefined || value === null) throw new Error(`${path} must be an absolute HTTP(S) URL`)
-  if (typeof value !== 'string') throw new Error(`${path} must be a string`)
-  const raw = value.trim()
-  if (raw.length === 0) throw new Error(`${path} must be a non-empty absolute HTTP(S) URL`)
-  let url: URL
-  try {
-    url = new URL(raw)
-  } catch {
-    throw new Error(`${path} must be an absolute HTTP(S) URL`)
-  }
-  if (url.protocol !== 'http:' && url.protocol !== 'https:') {
-    throw new Error(`${path} must use HTTP or HTTPS`)
-  }
-  if (url.username.length > 0 || url.password.length > 0) {
-    throw new Error(`${path} must not contain credentials`)
-  }
-  if (url.search.length > 0) throw new Error(`${path} must not contain a query string`)
-  if (url.hash.length > 0) throw new Error(`${path} must not contain a fragment`)
-  const pathname = url.pathname.replace(/\/+$/u, '')
-  return `${url.origin}${pathname}`
 }
 
 function absolutePathValue(value: unknown, path: string): string {

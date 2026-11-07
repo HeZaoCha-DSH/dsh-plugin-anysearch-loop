@@ -29,16 +29,38 @@ import {
   type TelemetryStore,
 } from './telemetry.js'
 
+/**
+ * Failure reported by an observability hook.
+ *
+ * Only safe fields: the event name, a stable code and a bounded message. Query
+ * text, URLs, credentials and response bodies never enter this record.
+ */
+export interface ObservableEngineFailure {
+  /** Hook that failed. */
+  event: 'flush' | 'record'
+  /** Normalized error code when the hook raised an `AnySearchError`, else `internal`. */
+  code: string
+  /** Bounded, control-character-free message suitable for a log line. */
+  message: string
+}
+
 /** Options for {@link ObservableEngine}. */
 export interface ObservableEngineOptions {
   inner: Engine
   telemetry: TelemetryStore
   /** Millisecond clock, injectable for tests. */
   now?: () => number
-  /** Called before flush/shutdown settles, so counters can be persisted. */
-  onFlush?: () => void
+  /**
+   * Called before flush/shutdown settles, so counters can be persisted.
+   *
+   * Returning a Promise is supported and awaited: the shutdown path must not
+   * finish before the final snapshot is on disk.
+   */
+  onFlush?: () => void | Promise<void>
   /** Called after each recorded entry; lets the host persist periodically. */
   onRecord?: () => void
+  /** Observability hook for a failed flush/record; never fails a request. */
+  onFailure?: (failure: ObservableEngineFailure) => void
 }
 
 /** Wraps an engine and records one telemetry entry per completed call. */
@@ -46,8 +68,9 @@ export class ObservableEngine implements Engine {
   private readonly inner: Engine
   private readonly telemetry: TelemetryStore
   private readonly now: () => number
-  private readonly onFlush: (() => void) | undefined
+  private readonly onFlush: (() => void | Promise<void>) | undefined
   private readonly onRecord: (() => void) | undefined
+  private readonly onFailure: ((failure: ObservableEngineFailure) => void) | undefined
 
   constructor(options: ObservableEngineOptions) {
     this.inner = options.inner
@@ -55,6 +78,7 @@ export class ObservableEngine implements Engine {
     this.now = options.now ?? ((): number => Date.now())
     this.onFlush = options.onFlush
     this.onRecord = options.onRecord
+    this.onFailure = options.onFailure
   }
 
   /** Endpoint-count hint used by the multi-endpoint renderer. */
@@ -155,19 +179,40 @@ export class ObservableEngine implements Engine {
 
   async flush(): Promise<void> {
     await this.inner.flush()
-    this.optionsOnFlush()
+    await this.optionsOnFlush()
   }
 
   async shutdown(): Promise<void> {
     await this.inner.shutdown()
-    this.optionsOnFlush()
+    await this.optionsOnFlush()
   }
 
-  private optionsOnFlush(): void {
+  /**
+   * Run the persistence hook and await it.
+   *
+   * A failing snapshot must not fail shutdown or leak the original error to the
+   * caller: it is reported through {@link ObservableEngineFailure} so the host can
+   * log one safe line.
+   */
+  private async optionsOnFlush(): Promise<void> {
     try {
-      this.onFlush?.()
+      await this.onFlush?.()
+    } catch (error) {
+      this.reportFailure('flush', error)
+    }
+  }
+
+  /** Publish one sanitized hook failure; the failure hook itself cannot throw. */
+  private reportFailure(event: ObservableEngineFailure['event'], error: unknown): void {
+    const failure: ObservableEngineFailure = {
+      event,
+      code: error instanceof AnySearchError && error.code !== undefined ? error.code : 'internal',
+      message: safeMessage(error),
+    }
+    try {
+      this.onFailure?.(failure)
     } catch {
-      // Persistence is best effort; a failed snapshot must not fail shutdown.
+      // An observability hook must never fail the operation that reported it.
     }
   }
 
@@ -204,8 +249,27 @@ export class ObservableEngine implements Engine {
     })
     try {
       this.onRecord?.()
-    } catch {
+    } catch (error) {
       // Observability hooks are best effort; they never fail a request.
+      this.reportFailure('record', error)
     }
   }
+}
+
+/** Longest message copied into an {@link ObservableEngineFailure}. */
+const MAX_FAILURE_MESSAGE_CHARS = 200
+
+/**
+ * Bound and strip one hook error message for the logs.
+ *
+ * Hook errors are local (filesystem, programmer error); the allow-list shape
+ * keeps them from ever carrying a request payload even if a future hook includes
+ * one in its message.
+ */
+function safeMessage(error: unknown): string {
+  const raw = error instanceof Error ? error.message : String(error)
+  const singleLine = raw.replace(/[\r\n\t]+/gu, ' ').replace(/[^\x20-\x7e]/gu, '?')
+  return singleLine.length > MAX_FAILURE_MESSAGE_CHARS
+    ? singleLine.slice(0, MAX_FAILURE_MESSAGE_CHARS)
+    : singleLine
 }

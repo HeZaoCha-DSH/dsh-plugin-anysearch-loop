@@ -66,7 +66,17 @@ export interface NativeEngineImplOptions {
   resolveCredentials: () => Promise<Record<string, string | undefined>>
   /** Number of enabled endpoints (renderer hint only). */
   endpointCount?: number
+  /**
+   * Bounded wait for in-flight operations during `shutdown()`.
+   *
+   * The core cancels its cancellation registry first, so this only bounds how
+   * long a stuck call may delay release of the native core. Defaults to 2 s.
+   */
+  drainTimeoutMs?: number
 }
+
+/** Default bounded wait for in-flight calls while shutting down. */
+export const DEFAULT_SHUTDOWN_DRAIN_TIMEOUT_MS = 2_000
 
 /** Engine implementation backed by the Rust N-API core. */
 export class NativeEngineImpl implements Engine {
@@ -75,12 +85,19 @@ export class NativeEngineImpl implements Engine {
 
   private readonly core: NativeCore
   private readonly resolveCredentials: () => Promise<Record<string, string | undefined>>
+  private readonly drainTimeoutMs: number
+  /** Request ids accepted but not settled yet; cancelled on shutdown. */
+  private readonly inFlight = new Set<string>()
+  private readonly settleWaiters = new Set<() => void>()
+  private shutdownTask: Promise<void> | undefined
+  private stopping = false
   private closed = false
 
   constructor(options: NativeEngineImplOptions) {
     this.core = options.core
     this.resolveCredentials = options.resolveCredentials
     this.endpointCount = Number.isSafeInteger(options.endpointCount) && (options.endpointCount ?? 0) > 0 ? (options.endpointCount as number) : 1
+    this.drainTimeoutMs = options.drainTimeoutMs ?? DEFAULT_SHUTDOWN_DRAIN_TIMEOUT_MS
   }
 
   async search(request: SearchRequest, context: EngineCallContext): Promise<SearchResult> {
@@ -144,7 +161,30 @@ export class NativeEngineImpl implements Engine {
   }
 
   async shutdown(): Promise<void> {
+    this.shutdownTask ??= this.performShutdown()
+    return this.shutdownTask
+  }
+
+  /**
+   * Stop accepting calls, cancel the accepted ones, then close the native core.
+   *
+   * Cancellation goes through the core registry so every in-flight operation
+   * settles through its normal completion path (`aborted`); the bounded wait only
+   * protects disposal latency, after which the core is closed regardless.
+   */
+  private async performShutdown(): Promise<void> {
     if (this.closed) return
+    this.stopping = true
+    // Snapshot is implicit: deleting the current entry during Set iteration is safe.
+    for (const requestId of this.inFlight) {
+      try {
+        this.core.cancel(requestId)
+      } catch {
+        // Best effort: the core shutdown below still cancels its registry.
+      }
+    }
+    await this.waitForInFlight(this.drainTimeoutMs)
+    this.stopping = false
     this.closed = true
     const shutdown = this.core.shutdown
     if (typeof shutdown !== 'function') return
@@ -155,6 +195,31 @@ export class NativeEngineImpl implements Engine {
     }
   }
 
+  /** Resolve once every accepted call settled, or after the bound elapses. */
+  private waitForInFlight(timeoutMs: number): Promise<void> {
+    if (this.inFlight.size === 0) return Promise.resolve()
+    if (!Number.isFinite(timeoutMs) || timeoutMs <= 0) return Promise.resolve()
+    return new Promise<void>((resolve) => {
+      let settled = false
+      const finish = (): void => {
+        if (settled) return
+        settled = true
+        this.settleWaiters.delete(waiter)
+        clearTimeout(timer)
+        resolve()
+      }
+      const waiter = (): void => finish()
+      const timer = setTimeout(finish, timeoutMs)
+      timer.unref?.()
+      this.settleWaiters.add(waiter)
+      if (this.inFlight.size === 0) finish()
+    })
+  }
+
+  private releaseSettleWaiters(): void {
+    for (const waiter of this.settleWaiters) waiter()
+  }
+
   private async invoke<T>(
     operation: string,
     context: EngineCallContext,
@@ -162,6 +227,9 @@ export class NativeEngineImpl implements Engine {
   ): Promise<T> {
     if (this.closed) {
       throw new AnySearchError('AnySearch engine is shut down', { code: 'internal' })
+    }
+    if (this.stopping) {
+      throw new AnySearchError('AnySearch engine is shutting down', { code: 'internal' })
     }
     const requestId = normalizeRequestId(context.requestId)
     const signal = context.signal
@@ -176,8 +244,12 @@ export class NativeEngineImpl implements Engine {
       }
     }
     if (signal !== undefined) signal.addEventListener('abort', onAbort, { once: true })
+    this.inFlight.add(requestId)
     try {
       const credentialsJson = JSON.stringify(await this.resolveCredentialMap())
+      // Shutdown may have started while the credential store was resolved: do not
+      // hand the id to the core after it was cancelled for shutdown.
+      this.assertRunning()
       if (isAborted(signal)) {
         throw new AnySearchError(`AnySearch ${operation} aborted`, { code: 'aborted', requestId })
       }
@@ -185,12 +257,23 @@ export class NativeEngineImpl implements Engine {
       if (isAborted(signal)) {
         throw new AnySearchError(`AnySearch ${operation} aborted`, { code: 'aborted', requestId })
       }
+      // The engine may have been closed while the call was in flight: never report
+      // a success that the host already gave up on (shutdown waits for this path).
+      this.assertRunning()
       return result
     } catch (error) {
       throw toAnySearchError(error)
     } finally {
       if (signal !== undefined) signal.removeEventListener('abort', onAbort)
+      this.inFlight.delete(requestId)
+      if (this.inFlight.size === 0) this.releaseSettleWaiters()
     }
+  }
+
+  /** Reject work that arrives while shutdown is in progress. */
+  private assertRunning(): void {
+    if (this.closed) throw new AnySearchError('AnySearch engine is shut down', { code: 'internal' })
+    if (this.stopping) throw new AnySearchError('AnySearch engine is shutting down', { code: 'internal' })
   }
 
   private async resolveCredentialMap(): Promise<Record<string, string>> {

@@ -12,21 +12,27 @@
  * endpoint only carries a credential reference (`apiKeyEnv`) that the plugin
  * resolves through `ctx.credentials`; the value stays in the DSH credential
  * store and never enters the composition, the settings document or a log line.
+ *
+ * Validation rules live in `src/endpoint-rules.ts` (one source for the
+ * composition config, the pool document and this surface); this module only
+ * decides what "invalid row" means for a settings document: drop the row, keep
+ * serving.
  */
 
 import { Service, type Context, type Volatile } from '@deepseek-ai/cordis'
 import z from '@deepseek-ai/schemastery'
-import type { PoolEndpoint } from './pool-schema.js'
+import {
+  ENDPOINT_LIMITS,
+  ENDPOINT_PRIORITY_RANGE,
+  parseEndpointRow,
+} from './endpoint-rules.js'
+import type { PoolEndpoint, PoolStrategy } from './pool-schema.js'
 
 /** Composition entry name used by the loader diagnostics. */
 export const name = 'anysearch-pool-settings'
 
 /** Selection strategy accepted by the pool. */
-export type PoolStrategySetting = 'round-robin' | 'least-used' | 'latency'
-
-const MAX_ENDPOINTS = 32
-const MAX_ID_CHARS = 64
-const MAX_ACCOUNT_CHARS = 128
+export type PoolStrategySetting = PoolStrategy
 
 const endpointSchema = z.object({
   id: z.string().description('端点 id；唯一，<=64 字符，不含空白。').default(''),
@@ -35,14 +41,25 @@ const endpointSchema = z.object({
     .role('credential-ref')
     .description('凭据引用名（例如 ANYSEARCH_API_KEY_1），不是密钥本身。')
     .default(''),
-  account: z.string().description('配额账号；同账号端点共享每日额度。留空则等于 id。').default(''),
+  baseURL: z.string().description('服务归属：该 API 的 AnySearch 兼容服务地址；省略则继承插件配置。').default(''),
+  account: z.string().description('配额归属：同账号端点共享每日额度。留空则等于 id。').default(''),
   dailyQuota: z
     .number()
     .step(1)
     .min(0)
-    .max(1_000_000)
+    .max(ENDPOINT_LIMITS.maxDailyQuota)
     .description('该账号的每日额度；留 0 表示沿用配置默认值。')
     .default(0),
+  priority: z
+    .number()
+    .step(1)
+    .min(ENDPOINT_PRIORITY_RANGE.min)
+    .max(ENDPOINT_PRIORITY_RANGE.max)
+    .description('选择优先级（0..100，越小越先）；0 为默认。')
+    .default(0),
+  label: z.string().description('来源归属：主邮箱/渠道/负责人等便于辨认的标注。').default(''),
+  note: z.string().description('备注；请勿填写密钥。').default(''),
+  enabled: z.boolean().description('是否参与轮询；关闭后该端点不参与选择。').default(true),
 })
 
 /** One editable endpoint entry (the pool document row). */
@@ -133,9 +150,14 @@ export default class AnySearchPoolSettings extends Service {
 /**
  * Validate and detach the user-editable pool document.
  *
- * Invalid rows are dropped instead of thrown: a half-edited settings document
- * must never stop the plugin from serving requests. Order is preserved so the
- * rotation order matches what the user sees in the editor.
+ * A row is kept only when every field passes the shared endpoint rules; a row
+ * that is still being typed (blank id or reference) is dropped instead of
+ * failing the whole surface. Order is preserved so the rotation order matches
+ * what the user sees in the editor.
+ *
+ * The optional attribution fields (`account`, `baseURL`, `label`, `note`),
+ * `dailyQuota`, `priority` and `enabled` are preserved: dropping them here used
+ * to silently strip the user's ownership metadata before the engine was built.
  *
  * @param strategy - configured selection strategy.
  * @param entries - raw endpoint rows from the settings document.
@@ -148,33 +170,28 @@ export function normalizePoolSettings(
   const seen = new Set<string>()
   const endpoints: PoolEndpointSetting[] = []
   for (const raw of entries) {
-    const id = (raw.id ?? '').trim()
-    const apiKeyEnv = (raw.apiKeyEnv ?? '').trim()
-    if (id.length === 0 || id.length > MAX_ID_CHARS) continue
-    if (apiKeyEnv.length === 0) continue
-    // Same rule the host applies, so an unusable reference never reaches a request.
-    if (!/^[A-Za-z_][A-Za-z0-9_]*$/u.test(apiKeyEnv)) continue
-    if (hasWhitespaceOrControl(id)) continue
-    if (seen.has(id)) continue
-    const account = (raw.account ?? '').trim()
-    if (account.length > MAX_ACCOUNT_CHARS || hasWhitespaceOrControl(account)) continue
-    if (endpoints.length >= MAX_ENDPOINTS) break
-    seen.add(id)
-    endpoints.push({
-      id,
-      apiKeyEnv,
-      ...account.length === 0 ? {} : { account },
-      ...(raw.dailyQuota ?? 0) > 0 ? { dailyQuota: raw.dailyQuota } : {},
-    })
+    if (endpoints.length >= ENDPOINT_LIMITS.maxEndpoints) break
+    // The settings document can contain half-typed rows; the shared parser
+    // reports them as errors, and this surface drops them instead of throwing.
+    const result = parseEndpointRow(raw)
+    if (!result.ok) continue
+    if (seen.has(result.endpoint.id)) continue
+    seen.add(result.endpoint.id)
+    endpoints.push(withoutDefaultPriority(result.endpoint))
   }
   return { strategy, endpoints }
 }
 
-function hasWhitespaceOrControl(value: string): boolean {
-  for (const character of value) {
-    const code = character.codePointAt(0) ?? 0
-    if (code <= 0x1f || code === 0x7f) return true
-    if (/\s/u.test(character)) return true
-  }
-  return false
+/**
+ * Drop the explicit default priority so a settings snapshot only carries real
+ * choices; `0` is the documented default and is applied during engine build.
+ *
+ * @param endpoint - parsed endpoint row.
+ * @returns the row without a redundant `priority: 0`.
+ */
+function withoutDefaultPriority(endpoint: PoolEndpoint): PoolEndpoint {
+  if (endpoint.priority !== ENDPOINT_PRIORITY_RANGE.min) return endpoint
+  const copy: PoolEndpoint = { ...endpoint }
+  delete copy.priority
+  return copy
 }

@@ -1,20 +1,20 @@
 # 验收记录（ACCEPTANCE）
 
-版本：v0.1.0
-状态：**通过（自动化门禁全绿；1h soak 与 live E2E 作为验收执行项单独记录）**
+版本：v0.2.0
+状态：**通过（`node scripts/quality.mjs` 18/18 PASS；1h soak 与 live E2E 作为验收执行项单独记录）**
 日期：2026-11-07
 验收人：Lead
 环境：Windows 11 x64；Node 24.20.0；pnpm 11.28.5；Rust 1.98.0；DSH 0.2.2-rc.1；N-API 10
 
-> **配额诚实性**：本验收不承认任何“权威每日用量”能力。验收标准是：本地估算标注清晰、402 权威耗尽、`X-Ratelimit-*` 权威 QPS、探测成本可见。
+> **配额诚实性**：本验收不承认任何“权威每日用量”能力。验收标准是：本地估算标注清晰、402 权威耗尽、`X-Ratelimit-*` 仅在采样时刻权威且派生的 QPS 余量不冒充权威、探测成本可见。
 
 ## 1. 验收对象
 
 | 项 | 值 |
 |---|---|
 | 仓库 | anysearch-loop |
-| 分支/工作树 | `develop`（`.worktrees/develop`） |
-| 版本 | 0.1.0 |
+| 分支/工作树 | `dsh-4654ec3d-c212`（`.agents/worktrees/dsh-4654ec3d-c212`） |
+| 版本 | 0.2.0 |
 | 上游基线 | `@anysearch/anysearch-dsh@0.1.8`（MIT，commit d20ab97） |
 | DSH | 0.2.2-rc.1（锁定） |
 | Node | 22.19+ / 24.x（矩阵） |
@@ -27,6 +27,24 @@
 2. 检查证据：命令、环境、退出码、覆盖率、性能原始数据、soak 日志。
 3. 人工抽查：README/工具渲染/任意输出的配额表述；日志与状态文件扫描。
 4. 对照 `docs/PLAN.md` 阶段退出条件与 `docs/QUALITY-REPORT.md` 结论。
+
+## 2.1 Phase 1（ARCH-001）复核（2026-11-07；**最终门禁 19:39–19:41 已复跑**）
+
+> v0.2.0 架构收敛与设置页验收的**最终证据**；最终门禁由 Lead 于 2026-11-07 19:39–19:41 实跑（src 已冻结）。
+> 相关证据：`test-output/team-reviews/quality/{test-plan.md,report.md,logs/}`、`test-output/team-reviews/host/report.md`、`settings/report.md`、`core/report.md`。
+
+| ID | 验收项 | 通过标准 | 结果 |
+|---|---|---|---|
+| A1-01 | 设置页多 API（增删/启停） | 页面保存 `pool.json` v2，增删/启停往返一致 | PASS（`settings-acceptance.test.ts` 14/14） |
+| A1-02 | 六字段归属 | `account`/`baseURL`/`label`/`dailyQuota`/`priority`/`enabled` 在 schema、pool.json、client、投影五处往返 | PASS |
+| A1-03 | 保存生效与重启保留 | 保存后下一次搜索单次 rebuild；新实例读同一文件一致 | PASS |
+| A1-04 | 来源优先级 | `pool.json` > `ctx.anysearchPool` > 组合 `endpoints` > 顶层默认端点 | PASS（`pool-service.test.ts` 24/24） |
+| A1-05 | 并发/外部写入 | 同 revision 后到者 409；CLI 外部写入按 TTL 生效；损坏/version>2 保留 last good；rename 前后冲突不覆盖 | PASS |
+| A1-06 | 密钥安全 | 只写不回显；pool/telemetry/日志不含明文；key-before-save 400 | PASS |
+| A1-07 | 架构收敛 | `src/index.ts` 32 行且只 re-export；请求路径零同步 FS；client.js ≤64KB 且受 package check 校验；端点规则单一事实源 | PASS（architecture guard 28/28；`package:check`/`test:dsh` exit 0） |
+| A1-08 | 质量门禁 | typecheck/lint/test/coverage/package:check/test:dsh 全绿；覆盖率不降 | **PASS（最终门禁 19:39–19:41）**：`node scripts/quality.mjs` **18/18 PASS**（19:46–19:47，日志 `test-output/quality/2026-11-07T11-46-11-782Z/`）；typecheck/lint exit 0（lint 0 warnings/0 errors，85 files）；`pnpm test` **474 passed/8 skipped**（33+2 files）；`test:native` 49、`test:contract` 24、`test:dsh` 22/0、`test:e2e` 12+1 skip；coverage **93.7/84.41/91.19/90.9**（≥ 阈值）；`package:check` exit 0（32 sources / 64 artifacts / client.js 57,374 B）；`pnpm build` 成功；scan-secrets 0 findings（164 files）；Rust fmt/check/clippy/doc/deny/audit exit 0、`cargo test` 176 passed |
+| A1-09 | 性能/soak 不回退 | 文档阈值与测试断言一致 | **部分**：实测 perf 19:32 quota p95 0.081ms、search/bare-HTTP 0.04、100k heap growth 3,219KiB；soak 19:40（15s）18,754 ops/0 failures/p95 0.47ms/88 B/op。现有断言仍含 5×/4×/5% 容差，已由守卫锁定，Phase 2 收紧 |
+| A1-10 | 模块/D6 证据 | host/settings/core 模块评审与修复证据归档 | PASS：`test-output/team-reviews/{host,settings,core}/report.md` |
 
 ## 3. 功能验收
 

@@ -2,7 +2,7 @@
 
 ## Why it is estimated
 
-AnySearch's public API exposes no account-usage endpoint. Observed successful responses include only `X-Ratelimit-Limit`, `X-Ratelimit-Remaining` and `X-Ratelimit-Reset` (QPS window), not a daily quota header. The console requires sign-in.
+AnySearch's public API exposes no account-usage endpoint. Observed successful responses include only `X-Ratelimit-Limit`, `X-Ratelimit-Remaining` and `X-Ratelimit-Reset` (QPS window), not a daily quota header. The console requires sign-in. The QPS window the plugin reports is derived from the last such sample (see "Confidence and UI"); it is not authoritative live QPS.
 
 Therefore daily remaining is a local estimate. It becomes authoritative only when the API answers HTTP 402 for that account.
 
@@ -34,12 +34,12 @@ Therefore daily remaining is a local estimate. It becomes authoritative only whe
 
 ## Persistence
 
-`state.json` v1 stores `version`, `day`, `updatedAt`, `accounts` and endpoint health hints. It contains no keys, queries, response bodies or full URLs. Writes are atomic (temp + rename) and debounced by `state.flushIntervalMs`; 402 triggers an immediate flush. A per-state lock file prevents two processes from clobbering each other; if the lock is unavailable, the core logs a warning and runs in memory-only mode.
+`state.json` v1 stores `version`, `day`, `updatedAt`, `accounts` and endpoint health hints. It contains no keys, queries, response bodies or full URLs. Writes are atomic (temp + rename) and debounced by `state.flushIntervalMs`; 402 triggers an immediate flush. A per-state lock file prevents two processes from clobbering each other; if the lock is unavailable, the core surfaces a warning through `warnings()` (the host logs it) and runs in memory-only mode.
 
 ## Confidence and UI
 
 - `estimated`: normal local metering.
 - `authoritative`: after a 402 for the account; remaining is 0 until reset or successful recovery.
-- QPS remaining is separate and always authoritative (from the last response header).
+- QPS remaining is separate. It is **derived from the last `X-Ratelimit-*` sample**: the sample's `remaining` minus the calls the plugin issued after that sample, saturating at zero (reset follows the sampled reset instant while it is in the future, otherwise a local estimate). It is a derived observation and **must never be described as authoritative live QPS**; before any sample the snapshot omits `rateLimit` rather than presenting a configured-bucket value. `X-Ratelimit-*` values themselves are authoritative only at sampling time.
 - `warnings`: optional strings for normalized configuration (for example, same-account daily quota mismatch reduced to the minimum). Never contains secrets or query text.
 - The `anysearch_quota` renderer must explain this distinction; never claim exact account usage.

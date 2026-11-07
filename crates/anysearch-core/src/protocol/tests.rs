@@ -107,10 +107,10 @@ fn invalid_envelopes_are_rejected() {
 }
 
 #[test]
-fn non_zero_code_is_an_upstream_error_without_body_text() {
+fn business_error_never_echoes_upstream_message() {
     let body = serde_json::to_vec(&json!({
         "code": 1001,
-        "message": "vertical tag unknown",
+        "message": "password=must-not-leak query=secret",
         "request_id": "req_x",
         "error_code": "invalid_tag",
         "data": {}
@@ -118,9 +118,44 @@ fn non_zero_code_is_an_upstream_error_without_body_text() {
     .expect("json");
     let error = parse_search(&body).expect_err("business error");
     assert_eq!(error.code, ErrorCode::UpstreamError);
-    assert!(error.message.contains("vertical tag unknown"));
+    let message = error.message.to_string();
+    let detail = error.detail().to_string();
+    assert!(!message.contains("must-not-leak"), "{message}");
+    assert!(!message.contains("password"), "{message}");
+    assert!(!detail.contains("must-not-leak"), "{detail}");
+    assert!(message.contains("code 1001"), "{message}");
     assert_eq!(error.request_id.as_deref(), Some("req_x"));
     assert_eq!(error.upstream_code.as_deref(), Some("invalid_tag"));
+}
+
+#[test]
+fn every_business_error_operation_redacts_upstream_message() {
+    // Every operation shares `parse_envelope`: the redaction must not be a
+    // search-only property.
+    let body = serde_json::to_vec(&json!({
+        "code": 9,
+        "message": "password=must-not-leak",
+        "data": {}
+    }))
+    .expect("json");
+    let errors = [
+        parse_extract(&body, 10).expect_err("extract"),
+        parse_domains(&body).expect_err("domains"),
+        parse_sub_domains(&body).expect_err("sub domains"),
+    ];
+    for error in errors {
+        assert_eq!(error.code, ErrorCode::UpstreamError);
+        assert!(
+            !error.message.contains("must-not-leak"),
+            "{}",
+            error.message
+        );
+        assert!(
+            !error.detail().to_string().contains("must-not-leak"),
+            "{}",
+            error.detail()
+        );
+    }
 }
 
 #[test]

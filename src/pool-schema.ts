@@ -6,7 +6,25 @@
  *
  * The document only ever carries credential *references*; key material lives in
  * the DSH credential store and never enters this file, the page or the logs.
+ *
+ * Versioning: the on-disk document is v2. A missing `version` or `version: 1` is
+ * the legacy shape and is still accepted; it is normalized to the current version
+ * in memory, so every consumer works with one shape and the next save writes v2.
+ * A document declaring a version newer than this plugin supports is rejected
+ * instead of being silently mangled.
+ *
+ * Endpoint field rules (id, credential reference, account, base URL, priority,
+ * label/note) live in `src/endpoint-rules.ts`; this module only maps them onto
+ * field errors for the settings page.
  */
+
+import {
+  ENDPOINT_LIMITS,
+  ENDPOINT_PRIORITY_RANGE,
+  hasControlCharacter as ruleHasControlCharacter,
+  parseEndpointRow,
+  type EndpointRow,
+} from './endpoint-rules.js'
 
 /** Selection strategies accepted by the pool. */
 export const POOL_STRATEGIES = ['round-robin', 'least-used', 'latency'] as const
@@ -14,31 +32,32 @@ export const POOL_STRATEGIES = ['round-robin', 'least-used', 'latency'] as const
 /** One strategy from {@link POOL_STRATEGIES}. */
 export type PoolStrategy = (typeof POOL_STRATEGIES)[number]
 
-/** Hard limits mirrored from docs/contracts/config.md. */
+/**
+ * Current on-disk pool document version.
+ *
+ * Absent or `1` is the legacy shape (accepted and normalized); `2` is current.
+ */
+export const POOL_DOCUMENT_VERSION = 2
+
+/** Hard limits mirrored from docs/contracts/config.md, derived from the rule module. */
 export const POOL_LIMITS = {
-  maxEndpoints: 32,
-  maxIdChars: 64,
-  maxAccountChars: 128,
-  maxDailyLimit: 1_000_000,
+  maxEndpoints: ENDPOINT_LIMITS.maxEndpoints,
+  maxIdChars: ENDPOINT_LIMITS.maxIdChars,
+  maxAccountChars: ENDPOINT_LIMITS.maxAccountChars,
+  maxBaseURLChars: ENDPOINT_LIMITS.maxBaseURLChars,
+  maxDailyLimit: ENDPOINT_LIMITS.maxDailyQuota,
   /** Operator-facing label length bound. */
-  maxLabelChars: 64,
+  maxLabelChars: ENDPOINT_LIMITS.maxLabelChars,
   /** Free-form note length bound. */
-  maxNoteChars: 200,
+  maxNoteChars: ENDPOINT_LIMITS.maxNoteChars,
+  /** Lowest selection priority (preferred). */
+  minPriority: ENDPOINT_PRIORITY_RANGE.min,
+  /** Highest selection priority (last resort). */
+  maxPriority: ENDPOINT_PRIORITY_RANGE.max,
 } as const
 
 /** One endpoint row. */
-export interface PoolEndpoint {
-  id: string
-  apiKeyEnv: string
-  account?: string
-  dailyQuota?: number
-  /** Operator-facing source label, e.g. the email or channel the key came from. */
-  label?: string
-  /** Free-form operator note. Never a place for the secret itself. */
-  note?: string
-  /** Disabled endpoints stay configured but are never selected. */
-  enabled?: boolean
-}
+export type PoolEndpoint = EndpointRow
 
 /** One credential reference plus whether a value is stored (never the value). */
 export interface PoolReferenceState {
@@ -48,6 +67,8 @@ export interface PoolReferenceState {
 
 /** Persisted pool document. */
 export interface PoolDocument {
+  /** Document version; {@link POOL_DOCUMENT_VERSION} after validation/save. */
+  version: number
   revision: number
   strategy: PoolStrategy
   endpoints: PoolEndpoint[]
@@ -59,10 +80,10 @@ export interface PoolFieldError {
   message: string
 }
 
-
-
 /** Response body of both pool routes. */
 export interface PoolView {
+  /** Document version the view was built from ({@link POOL_DOCUMENT_VERSION}). */
+  version: number
   revision: number
   strategy: PoolStrategy
   endpoints: PoolEndpoint[]
@@ -73,7 +94,7 @@ export interface PoolView {
 
 /** Empty document used when nothing has been saved yet. */
 export function emptyPoolDocument(): PoolDocument {
-  return { revision: 0, strategy: 'round-robin', endpoints: [] }
+  return { version: POOL_DOCUMENT_VERSION, revision: 0, strategy: 'round-robin', endpoints: [] }
 }
 
 /** Whether a value is an accepted strategy. */
@@ -81,22 +102,16 @@ export function isPoolStrategy(value: unknown): value is PoolStrategy {
   return typeof value === 'string' && (POOL_STRATEGIES as readonly string[]).includes(value)
 }
 
-/** Whether a value carries a C0/C1 control character. */
+/**
+ * Whether a value carries a C0 control character or DEL.
+ *
+ * A thin wrapper keeps this historical export working while the implementation
+ * stays in `src/endpoint-rules.ts`. It is a function (not a re-export statement)
+ * on purpose: `scripts/build-client.mjs` concatenates plain declarations and
+ * cannot strip a runtime `export ... from` line.
+ */
 export function hasControlCharacter(value: string): boolean {
-  for (const character of value) {
-    const code = character.codePointAt(0) ?? 0
-    if (code <= 0x1f || code === 0x7f) return true
-  }
-  return false
-}
-
-function hasWhitespaceOrControl(value: string): boolean {
-  for (const character of value) {
-    const code = character.codePointAt(0) ?? 0
-    if (code <= 0x1f || code === 0x7f) return true
-    if (/\s/u.test(character)) return true
-  }
-  return false
+  return ruleHasControlCharacter(value)
 }
 
 /**
@@ -107,7 +122,7 @@ function hasWhitespaceOrControl(value: string): boolean {
  * anything is persisted.
  *
  * @param input - parsed JSON body or an on-disk document.
- * @returns the normalized document, or the field errors that rejected it.
+ * @returns the normalized document (version = current), or the field errors that rejected it.
  */
 export function validatePoolDocument(
   input: unknown,
@@ -117,6 +132,10 @@ export function validatePoolDocument(
     return { ok: false, fields: [{ path: '', message: 'document must be an object' }] }
   }
   const root = input as Record<string, unknown>
+
+  const version = validateDocumentVersion(root.version)
+  if (!version.ok) fields.push({ path: 'version', message: version.message })
+
   const strategy = root.strategy
   if (!isPoolStrategy(strategy)) {
     fields.push({ path: 'strategy', message: `must be one of: ${POOL_STRATEGIES.join(', ')}` })
@@ -140,85 +159,19 @@ export function validatePoolDocument(
   const seen = new Set<string>()
   for (const [index, raw] of rawEndpoints.entries()) {
     const path = `endpoints[${index}]`
-    if (typeof raw !== 'object' || raw === null || Array.isArray(raw)) {
-      fields.push({ path, message: 'must be an object' })
+    const result = parseEndpointRow(raw)
+    if (!result.ok) {
+      for (const issue of result.errors) {
+        fields.push({ path: issue.field.length === 0 ? path : `${path}.${issue.field}`, message: issue.message })
+      }
       continue
     }
-    const row = raw as Record<string, unknown>
-    const id = typeof row.id === 'string' ? row.id.trim() : ''
-    const apiKeyEnv = typeof row.apiKeyEnv === 'string' ? row.apiKeyEnv.trim() : ''
-    if (id.length === 0) fields.push({ path: `${path}.id`, message: 'must be a non-empty string' })
-    else if (id.length > POOL_LIMITS.maxIdChars) {
-      fields.push({ path: `${path}.id`, message: `must be at most ${POOL_LIMITS.maxIdChars} characters` })
-    } else if (hasWhitespaceOrControl(id)) {
-      fields.push({ path: `${path}.id`, message: 'must not contain whitespace or control characters' })
-    } else if (seen.has(id)) {
-      fields.push({ path: `${path}.id`, message: `duplicate endpoint id "${id}"` })
-    } else {
-      seen.add(id)
+    if (seen.has(result.endpoint.id)) {
+      fields.push({ path: `${path}.id`, message: `duplicate endpoint id "${result.endpoint.id}"` })
+      continue
     }
-    if (apiKeyEnv.length === 0) {
-      fields.push({ path: `${path}.apiKeyEnv`, message: 'must be a non-empty credential reference' })
-    } else if (!/^[A-Za-z_][A-Za-z0-9_]*$/u.test(apiKeyEnv)) {
-      fields.push({
-        path: `${path}.apiKeyEnv`,
-        message: 'must be a POSIX-style reference: letters, digits and underscores, not starting with a digit',
-      })
-    }
-    const accountRaw = row.account
-    const account = typeof accountRaw === 'string' ? accountRaw.trim() : ''
-    if (account.length > POOL_LIMITS.maxAccountChars) {
-      fields.push({ path: `${path}.account`, message: `must be at most ${POOL_LIMITS.maxAccountChars} characters` })
-    } else if (account.length > 0 && hasWhitespaceOrControl(account)) {
-      fields.push({ path: `${path}.account`, message: 'must not contain whitespace or control characters' })
-    }
-    const quotaRaw = row.dailyQuota
-    let dailyQuota: number | undefined
-    if (quotaRaw !== undefined && quotaRaw !== null && quotaRaw !== 0) {
-      if (typeof quotaRaw !== 'number' || !Number.isSafeInteger(quotaRaw)) {
-        fields.push({ path: `${path}.dailyQuota`, message: 'must be an integer' })
-      } else if (quotaRaw < 1 || quotaRaw > POOL_LIMITS.maxDailyLimit) {
-        fields.push({
-          path: `${path}.dailyQuota`,
-          message: `must be between 1 and ${POOL_LIMITS.maxDailyLimit}`,
-        })
-      } else {
-        dailyQuota = quotaRaw
-      }
-    }
-    const labelRaw = row.label
-    const label = typeof labelRaw === 'string' ? labelRaw.trim() : ''
-    if (label.length > POOL_LIMITS.maxLabelChars) {
-      fields.push({ path: `${path}.label`, message: `must be at most ${POOL_LIMITS.maxLabelChars} characters` })
-    } else if (label.length > 0 && hasControlCharacter(label)) {
-      fields.push({ path: `${path}.label`, message: 'must not contain control characters' })
-    }
-    const noteRaw = row.note
-    const note = typeof noteRaw === 'string' ? noteRaw.trim() : ''
-    if (note.length > POOL_LIMITS.maxNoteChars) {
-      fields.push({ path: `${path}.note`, message: `must be at most ${POOL_LIMITS.maxNoteChars} characters` })
-    } else if (note.length > 0 && hasControlCharacter(note)) {
-      fields.push({ path: `${path}.note`, message: 'must not contain control characters' })
-    }
-    if (label.includes('as_sk_')) {
-      fields.push({ path: `${path}.label`, message: 'must not contain key material' })
-    }
-    if (note.includes('as_sk_')) {
-      fields.push({ path: `${path}.note`, message: 'must not contain key material' })
-    }
-    const enabledRaw = row.enabled
-    if (enabledRaw !== undefined && typeof enabledRaw !== 'boolean') {
-      fields.push({ path: `${path}.enabled`, message: 'must be a boolean' })
-    }
-    endpoints.push({
-      id,
-      apiKeyEnv,
-      ...account.length === 0 ? {} : { account },
-      ...dailyQuota === undefined ? {} : { dailyQuota },
-      ...label.length === 0 ? {} : { label },
-      ...note.length === 0 ? {} : { note },
-      ...enabledRaw === false ? { enabled: false } : {},
-    })
+    seen.add(result.endpoint.id)
+    endpoints.push(result.endpoint)
   }
   const enabledCount = endpoints.filter((endpoint) => endpoint.enabled !== false).length
   if (endpoints.length > 0 && enabledCount === 0) {
@@ -231,9 +184,30 @@ export function validatePoolDocument(
   return {
     ok: true,
     document: {
+      version: POOL_DOCUMENT_VERSION,
       revision: revision as number,
       strategy: strategy as PoolStrategy,
       endpoints,
     },
   }
+}
+
+/**
+ * Accept legacy documents (missing/1) and the current version; reject newer ones.
+ *
+ * @param raw - untrusted `version` field.
+ * @returns the current version, or why the document cannot be read.
+ */
+function validateDocumentVersion(raw: unknown): { ok: true; version: number } | { ok: false; message: string } {
+  if (raw === undefined || raw === null) return { ok: true, version: POOL_DOCUMENT_VERSION }
+  if (typeof raw !== 'number' || !Number.isSafeInteger(raw) || raw < 1) {
+    return { ok: false, message: `must be 1 or ${POOL_DOCUMENT_VERSION}` }
+  }
+  if (raw > POOL_DOCUMENT_VERSION) {
+    return {
+      ok: false,
+      message: `document version ${raw} is newer than this plugin supports (max ${POOL_DOCUMENT_VERSION})`,
+    }
+  }
+  return { ok: true, version: POOL_DOCUMENT_VERSION }
 }

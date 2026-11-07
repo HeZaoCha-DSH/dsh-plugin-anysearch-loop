@@ -1,11 +1,38 @@
 # 质量报告（QUALITY-REPORT）
 
-版本：v0.1.0
-状态：**最终版（自动化门禁全绿；1h soak 与 live E2E 见验收记录）**
+版本：v0.2.0
+状态：**最终版（`node scripts/quality.mjs` 18/18 PASS；1h soak 与 live E2E 见验收记录）**
 日期：2026-11-07
 负责人：docs-quality（文档与质量评审）；最终结论由 Lead 确认
 
-> **配额诚实性**：AnySearch 不暴露账号每日用量。每日剩余是本地估算；只有 HTTP 402 是权威耗尽，`X-Ratelimit-*` 是权威 QPS。本报告与实现、测试、文档保持该语义。
+> **配额诚实性**：AnySearch 不暴露账号每日用量。每日剩余是本地估算；只有 HTTP 402 是权威耗尽，`X-Ratelimit-*` 仅在采样时刻权威，派生的 QPS 余量不是权威实时值。本报告与实现、测试、文档保持该语义。
+
+## 0. Phase 1（ARCH-001）复核记录（2026-11-07；**最终门禁 19:39–19:41 已复跑**）
+
+> 本节记录 v0.2.0 架构收敛（ARCH-7/ARCH-8）与设置页验收的**最终证据**；§1–§9 为 v0.1.0 历史记录。
+> 最终门禁由 Lead 于 2026-11-07 19:39–19:41 实跑（src 已冻结），下表均为实测值。
+
+| 项目 | 结果 | 证据/备注 |
+|---|---|---|
+| `node scripts/quality.mjs` | **18/18 PASS** | 2026-11-07 19:46–19:47 聚合门禁；日志 `test-output/quality/2026-11-07T11-46-11-782Z/` |
+| `pnpm typecheck` / `pnpm lint` | 均 exit 0；lint **0 warnings / 0 errors（85 files）** | 最终门禁 19:39–19:41（Lead 实跑） |
+| `pnpm test` | **474 passed / 8 skipped（33 passed + 2 skipped files）**，exit 0 | 含新增 settings-acceptance 14、architecture 守卫 28、bootstrap-* 14、pool-service 24、pool-store 19、pool-api 18、telemetry-persister 11 等用例 |
+| `pnpm test:native` / `test:contract` | **49 passed / 24 passed** | 原生 addon 与真实 Cordis 契约（含 20 次 HMR） |
+| `pnpm test:dsh` / `test:e2e` | **22 passed / 0 failed**；**12 passed / 1 skipped** | e2e 使用隔离 `DSH_HOME`，live 默认关闭，未修改 desktop profile |
+| `pnpm coverage` | exit 0；**lines 93.7% / branches 84.41% / functions 91.19% / statements 90.9%** | 均 ≥ 阈值（85/80/85/85）；历史基线 91.01/81.95 见 §3 |
+| `pnpm package:check -- --require-native` | exit 0（0 warnings） | 32 sources / 64 artifacts / native addon / client.js **57,374 B** |
+| `pnpm build` | 成功（TS + client + native） | native 4,558,848 B；client.js 57,374 B ≤ 64,000 |
+| `node scripts/scan-secrets.mjs` | **0 findings（164 files）** | 密钥扫描 |
+| Rust 门禁 | `fmt`/`check`/`clippy -D warnings`/`doc`/`deny`/`audit` 全 exit 0；`cargo test --workspace --locked` **176 passed** | 最终门禁同批 |
+| 性能（19:32 实测） | quotaSnapshot p95 **0.081ms**；search/bare-HTTP ratio **0.04**；100k heap growth **3,219KiB**；RSS observation **20,688KiB** | 见 docs/ARCHITECTURE.md 与 TEST-PLAN §8；perf 断言容差仍待 Phase 2 收紧 |
+| soak（19:40，15s） | **18,754 ops / 0 failures / p95 0.47ms / 88 B/op** | mock recording=off；1h 验收运行仍单独执行 |
+| ARCH-7 文档 | 完成 | `docs/contracts/pool-document.md` 新增；`module-surface.md`/`config.md`/`ARCHITECTURE.md` 同步 |
+| ARCH-8 架构守卫 | **28 tests 全绿** | `test/unit/architecture.test.ts`：请求路径零同步 FS（`telemetry-file.ts` 唯一 load-time allowlist）、index ≤120 行 re-export、client 预算/构建清单、单一事实源、覆盖率阈值不降、文档阈值 vs perf 断言倍率 |
+| 设置页验收 | **14 tests 全绿** | `test/integration/settings-acceptance.test.ts`：六字段 v2 往返、非法字段 400、key-before-save、只写不回显、CAS 409、v1→v2、损坏/future 保留 last-good、重启保留、下一次搜索单次 rebuild |
+| D6/ARCH-2/Rust 证据 | 已归档 | `test-output/team-reviews/host/report.md`、`settings/report.md`、`core/report.md` |
+| 性能/soak 阈值 | **待收紧（P2 已知）** | 现 perf 断言为文档阈值 5×/4× 容差、soak 允许 5% 失败；已由架构守卫锁定并记录，Phase 2 按基线收紧 |
+
+**门禁结论**：最终门禁 **19:39–19:41 已复跑，全部 exit 0**；Phase 1（ARCH-001）质量门禁通过。剩余项仅 Phase 2 的 perf/soak 阈值收紧与 ARCH-6 检查器负例/CI 扩展。
 
 ## 1. 评审范围与方法
 

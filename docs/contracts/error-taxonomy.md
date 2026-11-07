@@ -16,6 +16,7 @@ Rules:
 
 - 402 bodies are never parsed, logged or surfaced. Only status, request id and retry-after are retained.
 - Upstream error bodies are not echoed into messages: keep the HTTP status, request id and upstream code only. A 400 body may repeat the user's query and must not reach logs, tool output or model context.
+- HTTP 200 with `code != 0` is still an upstream error: its free-form `message` is discarded (it may repeat the caller's query or other sensitive text); only the HTTP status, `request_id` and `error_code` are retained.
 - 401/403 mark the endpoint auth-failed for the process lifetime unless credentials are rotated and the config is reloaded.
 - 429 respects `Retry-After` (seconds or HTTP-date) and `X-Ratelimit-Reset`. If the wait exceeds the remaining operation budget, rotate instead of sleeping.
 - 5xx/network/timeout retries use exponential backoff with full jitter, bounded by `retryMaxDelayMs` and `operationBudgetMs`.

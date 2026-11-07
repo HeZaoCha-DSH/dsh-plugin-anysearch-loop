@@ -153,4 +153,68 @@ describe('key-pool settings overlay', () => {
     const effective = withPoolSettings(live.ctx.anysearchPool.current(), resolved)
     expect(effective.endpoints).toEqual(resolved.endpoints)
   })
+
+  it('applies per-endpoint baseURL and priority from the v2 pool row', () => {
+    const resolved = resolvedConfigFixture()
+    const effective = withPoolSettings(
+      {
+        strategy: 'round-robin',
+        endpoints: [
+          { id: 'eu', apiKeyEnv: 'KEY_EU', baseURL: 'https://eu.example.com', priority: 4 },
+          { id: 'default', apiKeyEnv: 'KEY_DEFAULT' },
+        ],
+      },
+      resolved,
+    )
+    const byId = new Map(effective.endpoints.map((endpoint) => [endpoint.id, endpoint]))
+    // An explicit row value wins; an omitted one inherits the composition default.
+    expect(byId.get('eu')).toMatchObject({ baseURL: 'https://eu.example.com', priority: 4 })
+    expect(byId.get('default')).toMatchObject({ baseURL: 'https://api.anysearch.com', priority: 0 })
+    // Composition-owned transport values are unchanged for every row.
+    expect(byId.get('eu')?.requestsPerSecond).toBe(resolved.endpoints[0]?.requestsPerSecond)
+    expect(byId.get('eu')?.weight).toBe(1)
+  })
+
+  it('forwards the attribution fields of a settings row unchanged', async () => {
+    const live = await mountSettings({
+      strategy: 'latency',
+      endpoints: [
+        {
+          id: 'k1',
+          apiKeyEnv: 'ANYSEARCH_KEY_1',
+          account: 'acct-1',
+          baseURL: 'https://eu.example.com',
+          priority: 9,
+          label: 'main mailbox',
+          note: 'rotated monthly',
+          dailyQuota: 250,
+        },
+      ],
+    })
+    const effective = withPoolSettings(live.ctx.anysearchPool.current(), resolvedConfigFixture())
+    expect(effective.endpoints[0]).toMatchObject({
+      id: 'k1',
+      account: 'acct-1',
+      baseURL: 'https://eu.example.com',
+      priority: 9,
+      dailyQuota: 250,
+    })
+  })
+
+  it('changes the settings signature when a v2 attribution field changes', () => {
+    const resolved = resolvedConfigFixture()
+    const base = { strategy: 'round-robin' as const, endpoints: [{ id: 'k1', apiKeyEnv: 'K1' }] }
+    const withBaseURL = {
+      strategy: 'round-robin' as const,
+      endpoints: [{ id: 'k1', apiKeyEnv: 'K1', baseURL: 'https://eu.example.com' }],
+    }
+    const withPriority = {
+      strategy: 'round-robin' as const,
+      endpoints: [{ id: 'k1', apiKeyEnv: 'K1', priority: 7 }],
+    }
+    const signature = poolSettingsSignature(base)
+    expect(poolSettingsSignature(withBaseURL)).not.toBe(signature)
+    expect(poolSettingsSignature(withPriority)).not.toBe(signature)
+    expect(withPoolSettings(base, resolved).endpoints[0]?.baseURL).toBe('https://api.anysearch.com')
+  })
 })

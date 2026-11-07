@@ -1,10 +1,13 @@
-//! Authoritative QPS state: `X-Ratelimit-*` parsing, `Retry-After` parsing and
-//! a token bucket.
+//! QPS observation state: `X-Ratelimit-*` parsing, `Retry-After` parsing and a
+//! pacing token bucket.
 //!
-//! AnySearch exposes only a per-second window through response headers; the
-//! bucket is seeded from `requestsPerSecond` and re-synchronized from every
-//! response. Header values are authoritative, the local bucket only fills the
-//! gap between responses.
+//! AnySearch exposes only a per-second window through response headers. The last
+//! `X-Ratelimit-*` sample is retained and reported as the QPS window: the
+//! displayed `remaining` is that sample minus the requests issued after it. It is
+//! **derived from the sample, not authoritative**: the upstream value is only an
+//! observation at sampling time, and locally issued calls are a local count. The
+//! token bucket (seeded from configuration, tightened by every sample) exists
+//! only for local pacing.
 
 use time::{Duration, OffsetDateTime};
 
@@ -19,12 +22,15 @@ pub struct RateLimitSample {
     pub reset_at: Option<OffsetDateTime>,
 }
 
-/// Authoritative rate-limit view attached to a snapshot.
+/// QPS window view derived from the last response header sample.
+///
+/// `remaining` is the sample value minus locally issued calls, saturated at zero;
+/// it is a derived observation, not an authoritative live value.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct RateLimitState {
     /// Window capacity.
     pub limit: u32,
-    /// Remaining calls in the current window.
+    /// Remaining calls derived from the last sample.
     pub remaining: u32,
     /// Instant the window resets.
     pub reset_at: OffsetDateTime,
@@ -105,15 +111,17 @@ fn normalize_reset(raw: i64, now: OffsetDateTime) -> OffsetDateTime {
     }
 }
 
-/// Token bucket seeded from configuration and synchronized from header samples.
+/// Pacing token bucket plus the last `X-Ratelimit-*` observation.
 #[derive(Debug, Clone)]
 pub struct TokenBucket {
     capacity: f64,
     tokens: f64,
     refill_per_second: f64,
     last_refill: OffsetDateTime,
-    header_reset: Option<OffsetDateTime>,
-    authoritative: bool,
+    /// Last response-header sample; the only QPS observation upstream provides.
+    last_sample: Option<RateLimitSample>,
+    /// Calls issued after `last_sample`, used to derive the displayed remaining.
+    sent_since_sample: u64,
 }
 
 impl TokenBucket {
@@ -125,8 +133,8 @@ impl TokenBucket {
             tokens: rate,
             refill_per_second: rate,
             last_refill: now,
-            header_reset: None,
-            authoritative: false,
+            last_sample: None,
+            sent_since_sample: 0,
         }
     }
 
@@ -138,10 +146,10 @@ impl TokenBucket {
 
     /// Whether at least one response header sample has been applied.
     ///
-    /// Before that, the bucket is only a local estimate and must not be
-    /// presented as authoritative QPS state.
-    pub fn has_authoritative_sample(&self) -> bool {
-        self.authoritative
+    /// Before that, there is no QPS observation to report and the snapshot
+    /// omits `rateLimit` instead of presenting the local bucket as QPS state.
+    pub fn has_sample(&self) -> bool {
+        self.last_sample.is_some()
     }
 
     /// Refill tokens up to the elapsed time. Never exceeds the capacity.
@@ -176,13 +184,14 @@ impl TokenBucket {
         self.refill(now);
         if self.tokens >= 1.0 {
             self.tokens -= 1.0;
+            self.sent_since_sample = self.sent_since_sample.saturating_add(1);
             true
         } else {
             false
         }
     }
 
-    /// Re-synchronize from an authoritative response sample.
+    /// Retain the last response sample and tighten the pacing bucket with it.
     pub fn sync(&mut self, sample: Option<RateLimitSample>, now: OffsetDateTime) {
         let Some(sample) = sample else {
             return;
@@ -190,38 +199,62 @@ impl TokenBucket {
         self.refill(now);
         self.capacity = f64::from(sample.limit.max(1));
         self.refill_per_second = self.capacity;
-        self.authoritative = true;
+        // The bucket only paces local calls; it never raises itself to the
+        // header value (that would fake capacity after a client-side drain).
         self.tokens = self
             .tokens
             .min(self.capacity)
             .min(f64::from(sample.remaining));
-        if sample.reset_at.is_some() {
-            self.header_reset = sample.reset_at;
-        }
+        self.last_sample = Some(sample);
+        // The sample already accounts for the request that produced it (and any
+        // earlier request the upstream has processed), so the local counter
+        // restarts here. Concurrent in-flight calls can make this derivation
+        // briefly optimistic; the next sample corrects it.
+        self.sent_since_sample = 0;
         self.last_refill = now;
     }
 
-    /// Authoritative/estimated snapshot of the current window.
+    /// QPS window view derived from the last response-header sample.
+    ///
+    /// Without a sample the legacy local derivation is returned (the snapshot
+    /// omits the field in that case). With a sample, `remaining` is the sample
+    /// minus calls issued since then, saturating at zero and capped at the
+    /// window capacity: it is a derived value, never an authoritative live QPS.
     pub fn snapshot(&mut self, now: OffsetDateTime) -> RateLimitState {
         self.refill(now);
         let limit = self.capacity();
-        let remaining = u32::try_from(self.tokens.floor().clamp(0.0, self.capacity) as u64)
-            .unwrap_or(limit)
-            .min(limit);
-        let reset_at = match self.header_reset {
-            Some(reset) if reset > now => reset,
-            _ => {
-                let missing = (self.capacity - self.tokens).max(0.0);
-                let seconds = (missing / self.refill_per_second.max(1.0)).max(0.001);
-                let bounded = seconds.clamp(0.001, 3_600.0);
-                now + Duration::seconds_f64(bounded)
+        match self.last_sample {
+            Some(sample) => {
+                let sent = u32::try_from(self.sent_since_sample).unwrap_or(u32::MAX);
+                let remaining = sample.remaining.saturating_sub(sent).min(limit);
+                let reset_at = sample
+                    .reset_at
+                    .filter(|reset| *reset > now)
+                    .unwrap_or_else(|| self.estimated_reset_at(now));
+                RateLimitState {
+                    limit,
+                    remaining,
+                    reset_at,
+                }
             }
-        };
-        RateLimitState {
-            limit,
-            remaining,
-            reset_at,
+            None => {
+                let remaining = u32::try_from(self.tokens.floor().clamp(0.0, self.capacity) as u64)
+                    .unwrap_or(limit)
+                    .min(limit);
+                RateLimitState {
+                    limit,
+                    remaining,
+                    reset_at: self.estimated_reset_at(now),
+                }
+            }
         }
+    }
+
+    /// Locally estimated instant at which the pacing bucket is full again.
+    fn estimated_reset_at(&self, now: OffsetDateTime) -> OffsetDateTime {
+        let missing = (self.capacity - self.tokens).max(0.0);
+        let seconds = (missing / self.refill_per_second.max(1.0)).max(0.001);
+        now + Duration::seconds_f64(seconds.clamp(0.001, 3_600.0))
     }
 }
 
@@ -356,7 +389,7 @@ mod tests {
     }
 
     #[test]
-    fn bucket_syncs_from_authoritative_headers() {
+    fn bucket_syncs_from_response_headers() {
         let now = datetime!(2026-11-07 00:00:00 UTC);
         let mut bucket = TokenBucket::new(10, now);
         let sample = RateLimitSample {
@@ -388,5 +421,97 @@ mod tests {
         let state = bucket.snapshot(now);
         assert_eq!(state.limit, 2);
         assert!(state.remaining <= 2);
+    }
+
+    #[test]
+    fn snapshot_reports_the_last_sample_not_the_drained_local_bucket() {
+        let now = datetime!(2026-11-07 00:00:00 UTC);
+        let mut bucket = TokenBucket::new(10, now);
+        for _ in 0..10 {
+            assert!(bucket.try_acquire(now));
+        }
+        // The upstream window has just reset: its header says ten calls remain
+        // while the local pacing bucket is empty. The snapshot must report the
+        // sample (10), not the local bucket (0).
+        bucket.sync(
+            Some(RateLimitSample {
+                limit: 10,
+                remaining: 10,
+                reset_at: Some(now + Duration::seconds(1)),
+            }),
+            now,
+        );
+        let state = bucket.snapshot(now);
+        assert_eq!(state.limit, 10);
+        assert_eq!(state.remaining, 10);
+        assert_eq!(state.reset_at, now + Duration::seconds(1));
+    }
+
+    #[test]
+    fn snapshot_subtracts_calls_issued_after_the_sample() {
+        let now = datetime!(2026-11-07 00:00:00 UTC);
+        let mut bucket = TokenBucket::new(10, now);
+        bucket.sync(
+            Some(RateLimitSample {
+                limit: 10,
+                remaining: 10,
+                reset_at: Some(now + Duration::seconds(1)),
+            }),
+            now,
+        );
+        for _ in 0..3 {
+            assert!(bucket.try_acquire(now));
+        }
+        assert_eq!(bucket.snapshot(now).remaining, 7);
+        // A fresh sample re-bases the local counter: the upstream value already
+        // accounts for those three calls.
+        bucket.sync(
+            Some(RateLimitSample {
+                limit: 10,
+                remaining: 7,
+                reset_at: Some(now + Duration::seconds(1)),
+            }),
+            now,
+        );
+        assert_eq!(bucket.snapshot(now).remaining, 7);
+    }
+
+    #[test]
+    fn snapshot_saturates_and_caps_at_the_window_limit() {
+        let now = datetime!(2026-11-07 00:00:00 UTC);
+        let mut bucket = TokenBucket::new(10, now);
+        bucket.sync(
+            Some(RateLimitSample {
+                limit: 10,
+                remaining: 1,
+                reset_at: None,
+            }),
+            now,
+        );
+        // Refill lets the local pacing bucket issue more calls than the sample
+        // claimed; the derived remaining must saturate at zero, never underflow.
+        let later = now + Duration::seconds(1);
+        for _ in 0..3 {
+            assert!(bucket.try_acquire(later));
+        }
+        assert_eq!(bucket.snapshot(later).remaining, 0);
+    }
+
+    #[test]
+    fn snapshot_uses_a_local_reset_estimate_when_the_sample_window_passed() {
+        let now = datetime!(2026-11-07 00:00:00 UTC);
+        let mut bucket = TokenBucket::new(10, now);
+        bucket.sync(
+            Some(RateLimitSample {
+                limit: 10,
+                remaining: 8,
+                reset_at: Some(now + Duration::seconds(1)),
+            }),
+            now,
+        );
+        let later = now + Duration::seconds(2);
+        let state = bucket.snapshot(later);
+        assert!(state.reset_at > later, "{:?}", state.reset_at);
+        assert_eq!(state.remaining, 8);
     }
 }

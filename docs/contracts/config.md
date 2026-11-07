@@ -28,6 +28,38 @@ The plugin uses Schemastery in `src/config.ts` and a second validation pass in `
 
 Omitted or empty `endpoints` resolves to one endpoint that inherits `apiKeyEnv`, `baseURL` and `quota.defaultDailyLimit` (the DSH loader materializes an omitted array as `[]` before `apply` runs). At most 32 entries; duplicate ids are rejected.
 
+## Attribution fields (key pool / settings page)
+
+The composition above is the deployment baseline. The user-editable key pool is a
+separate document (`$DSH_HOME/storages/anysearch-loop/pool.json`, v2) whose full
+contract is [pool-document.md](pool-document.md). It owns the same selection
+fields plus operator metadata, and is computed into the effective configuration
+by `PoolService` — never by reading `process.env` or YAML in the request path.
+
+| Field | Composition (`endpoints[]`) | Pool document v2 | Meaning |
+|---|---|---|---|
+| `id` | required | required | unique endpoint id; also the default `account` |
+| `apiKeyEnv` | optional (inherits top-level) | required | credential reference, never the value |
+| `baseURL` | optional (inherits top-level) | optional (inherits plugin `baseURL`) | AnySearch-compatible service the key belongs to (服务归属) |
+| `account` | optional (defaults to id) | optional (defaults to id) | quota ownership; same account shares the daily ledger |
+| `dailyQuota` | optional (inherits `quota.defaultDailyLimit`) | optional (same default) | per-account daily limit for the local estimate |
+| `priority` | 0..100, default 0 | 0..100, default 0 | selection order, lower first |
+| `enabled` | boolean, default true | boolean, default true | `false` removes the endpoint from selection |
+| `label` | — | optional ≤64 chars | operator-facing source label (主邮箱/渠道/负责人) |
+| `note` | — | optional ≤200 chars | free-form note; must not contain key material |
+
+Rules:
+
+- Field bounds/regexes come from `src/endpoint-rules.ts` and are shared by
+  `config.ts`, `pool-schema.ts` and `settings.ts`; do not duplicate them here or
+  in the code.
+- `label`/`note` are pool-only operator metadata; the composition schema does
+  not accept them (fail loud on unknown fields).
+- The pool document wins over the composition when it contains endpoints; other
+  composition-owned budgets/timeouts/state paths can never be changed from the
+  page (see [pool-document.md](pool-document.md) §4/§5).
+- Saving the pool must not modify the DSH profile and must not store key values.
+
 ## Pool
 
 | Field | Default | Rules |

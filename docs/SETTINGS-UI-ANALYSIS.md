@@ -1,5 +1,12 @@
 # 第三方插件如何做出 DSH 图形设置页
 
+> **状态（2026-11-07，Phase 1；最终门禁 19:39–19:41 已复跑）**：本文已从"实施前分析"变为**已落地实现的记录**。
+> `src/client/**` 浏览器半身（`client.js`，57,374 B）、`settings.section` 注册、
+> `/api/anysearch-loop` 路由、`pool.json` v2 与"保存后下一次搜索生效"均已实现并通过最终门禁；
+> 契约见 [contracts/pool-document.md](contracts/pool-document.md)，验收见
+> `test/integration/settings-acceptance.test.ts`（14 用例）与
+> `test/unit/client-fields.test.ts`。下文保留原始分析作为设计依据。
+
 > 分析对象：`dsh-our-free-model@2.5.9`（已安装于 `~/.dsh/profiles/desktop/node_modules/`）。
 > 结论可直接用于 anysearch-loop 的密钥池页面。
 

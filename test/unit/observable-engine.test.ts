@@ -7,7 +7,7 @@
 
 import { describe, expect, it, vi } from 'vitest'
 import { AnySearchError, type Engine } from '../../src/engine.js'
-import { ObservableEngine } from '../../src/observable-engine.js'
+import { ObservableEngine, type ObservableEngineFailure } from '../../src/observable-engine.js'
 import { TelemetryStore } from '../../src/telemetry.js'
 
 const CALL = { requestId: 'req-1', signal: new AbortController().signal }
@@ -174,5 +174,116 @@ describe('ObservableEngine', () => {
     await engine.flush()
     await engine.shutdown()
     engine.cancel('req-1')
+  })
+
+  it('awaits an asynchronous flush hook before settling', async () => {
+    const order: string[] = []
+    const engine = new ObservableEngine({
+      inner: fakeEngine({}),
+      telemetry: new TelemetryStore(),
+      onFlush: async () => {
+        order.push('persist-start')
+        await Promise.resolve()
+        order.push('persist-end')
+      },
+    })
+    await engine.flush()
+    expect(order).toEqual(['persist-start', 'persist-end'])
+  })
+
+  it('runs the flush hook on shutdown, synchronously or asynchronously', async () => {
+    const flushes: string[] = []
+    const asyncHook = new ObservableEngine({
+      inner: fakeEngine({}),
+      telemetry: new TelemetryStore(),
+      onFlush: async () => {
+        flushes.push('async')
+      },
+    })
+    await asyncHook.shutdown()
+    const syncHook = new ObservableEngine({
+      inner: fakeEngine({}),
+      telemetry: new TelemetryStore(),
+      onFlush: () => {
+        flushes.push('sync')
+      },
+    })
+    await syncHook.shutdown()
+    expect(flushes).toEqual(['async', 'sync'])
+  })
+
+  it('reports a failed flush through onFailure and never fails shutdown', async () => {
+    const failures: ObservableEngineFailure[] = []
+    const engine = new ObservableEngine({
+      inner: fakeEngine({}),
+      telemetry: new TelemetryStore(),
+      onFlush: async () => {
+        throw new Error('disk full')
+      },
+      onFailure: (failure) => failures.push(failure),
+    })
+    await expect(engine.shutdown()).resolves.toBeUndefined()
+    expect(failures).toEqual([{ event: 'flush', code: 'internal', message: 'disk full' }])
+  })
+
+  it('keeps the normalized error code of a failing flush hook', async () => {
+    const failures: ObservableEngineFailure[] = []
+    const engine = new ObservableEngine({
+      inner: fakeEngine({}),
+      telemetry: new TelemetryStore(),
+      onFlush: () => {
+        throw new AnySearchError('persist timed out', { code: 'timeout', attempts: 2 })
+      },
+      onFailure: (failure) => failures.push(failure),
+    })
+    await engine.flush()
+    expect(failures).toEqual([{ event: 'flush', code: 'timeout', message: 'persist timed out' }])
+  })
+
+  it('reports a failing record hook without failing the request', async () => {
+    const failures: ObservableEngineFailure[] = []
+    const engine = new ObservableEngine({
+      inner: fakeEngine({}),
+      telemetry: new TelemetryStore(),
+      onRecord: () => {
+        throw new Error('sink closed')
+      },
+      onFailure: (failure) => failures.push(failure),
+    })
+    const result = await engine.search({ query: 'q' }, CALL)
+    expect(result.endpointId).toBe('key-1')
+    expect(failures).toEqual([{ event: 'record', code: 'internal', message: 'sink closed' }])
+  })
+
+  it('bounds and sanitizes the failure message', async () => {
+    const failures: ObservableEngineFailure[] = []
+    const engine = new ObservableEngine({
+      inner: fakeEngine({}),
+      telemetry: new TelemetryStore(),
+      onFlush: async () => {
+        throw new Error(`line one\nline two\u0000${'z'.repeat(500)}`)
+      },
+      onFailure: (failure) => failures.push(failure),
+    })
+    await engine.flush()
+    const message = failures[0]?.message ?? ''
+    expect(message.length).toBe(200)
+    expect(message).not.toContain('\n')
+    expect(message).not.toContain('\u0000')
+    expect(message.startsWith('line one line two')).toBe(true)
+  })
+
+  it('survives a failure hook that itself throws', async () => {
+    const engine = new ObservableEngine({
+      inner: fakeEngine({}),
+      telemetry: new TelemetryStore(),
+      onFlush: async () => {
+        throw new Error('disk full')
+      },
+      onFailure: () => {
+        throw new Error('logger broken')
+      },
+    })
+    await expect(engine.shutdown()).resolves.toBeUndefined()
   })
 })

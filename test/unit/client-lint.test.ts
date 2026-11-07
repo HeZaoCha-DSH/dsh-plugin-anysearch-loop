@@ -41,6 +41,45 @@ describe('client.js bundle', () => {
     expect(source).toContain('order: 36')
   })
 
+  it('exposes the per-API ownership fields', () => {
+    const source = bundle()
+    // The acceptance criterion: each polling API carries an account (quota
+    // ownership), a service base URL and a rotation priority.
+    expect(source).toContain('归属账号（共享额度）')
+    expect(source).toContain('归属服务地址')
+    expect(source).toContain('轮询优先级')
+    expect(source).toContain("fieldError(index, 'baseURL')")
+    expect(source).toContain("fieldError(index, 'priority')")
+    // A newly added row must be persisted before its key can be written.
+    expect(source).toContain('persistDocument')
+    expect(source).toContain('/api/anysearch-loop/key')
+  })
+
+  it('edits and validates every v2 ownership field', () => {
+    const source = bundle()
+    // Each field is an editable cell with its own error slot, not a read-only
+    // badge: the acceptance list requires per-API account/baseURL/priority.
+    expect(source).toContain('来源标注')
+    expect(source).toContain("fieldError(index, 'account')")
+    expect(source).toContain("fieldError(index, 'label')")
+    expect(source).toContain('axl-base-')
+    expect(source).toContain('axl-account-')
+    expect(source).toContain('axl-priority-')
+    expect(source).toContain('axl-label-')
+  })
+
+  it('persists the pool before it writes a credential', () => {
+    const source = bundle()
+    // Static order in saveKey: the pool POST awaits inside persistDocument
+    // before the key route is called. The behavioural proof is in
+    // test/unit/client-page.test.ts; this guard keeps the bundle from drifting
+    // back to the key-first flow that the server rejects.
+    const persist = source.indexOf('await persistDocument(')
+    const keyWrite = source.indexOf("fetch('/api/anysearch-loop/key'")
+    expect(persist).toBeGreaterThanOrEqual(0)
+    expect(keyWrite).toBeGreaterThan(persist)
+  })
+
   it('has no recurring timers or event streams', () => {
     const source = bundle()
     expect(source).not.toMatch(/setInterval\s*\(/)

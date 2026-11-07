@@ -60,18 +60,21 @@ flowchart TD
 | 套件 | 命令 | 用例数 | 当前状态 |
 |---|---|---|---|
 | 全量默认 | `pnpm test` | 228（220 pass / 8 skip） | **PASS**，2026-11-07 08:23（perf/soak 默认 skip） |
-| 单元 | `pnpm test:unit` | 105 | 通过（含 config/errors/tools/native-loader/tool-surface） |
+| 全量默认（Phase 1 / ARCH-001） | `pnpm test` | **482（474 pass / 8 skip）** | **PASS**，最终门禁 2026-11-07 19:39–19:41（33 passed + 2 skipped files）；新增 settings-acceptance、architecture 守卫、bootstrap-*、pool-service/pool-store/pool-api、telemetry-persister 等；perf/soak 仍默认 skip |
+| 单元 | `pnpm test:unit` | 见全量 474 | 通过（含 config/errors/tools/native-loader/tool-surface/settings/pool/telemetry/bootstrap/architecture） |
 | 契约 | `pnpm test:contract` | 24 | 通过（含 20 次 HMR、dispose、Provider/工具契约） |
 | 集成 / 原生 | `pnpm test:native` | 49 | **通过（49/49）**（含并发排队、QPS 等待、402 reset 提示） |
 | 故障注入 | `pnpm exec vitest run test/fault` | 11 | 通过 |
-| 性能 | `ANYSEARCH_PERF=1 pnpm test:perf` | 3 | **通过（3/3）**：quotaSnapshot p95 **0.078–0.136ms**；search/bare-HTTP ratio **0.04–0.07**；5k RSS 2,064KiB |
-| 性能 100k 全量 | `ANYSEARCH_PERF=1 ANYSEARCH_PERF_FULL=1 pnpm test:perf` | 3 | **通过（3/3）**：100k ops heap growth **34KiB**；RSS observation 15,004KiB（V8/allocator 保留，4× allowance） |
-| Soak | `ANYSEARCH_SOAK=1 ANYSEARCH_SOAK_SECONDS=<n> pnpm test:soak` | 1 | **通过（15s + 1h）**：15s 18,765 ops / 0 failures / p95 0.47ms；**1h 4,500,009 ops / 0 failures / p95 0.61ms / 22 B/op（预算 105 B/op）**；mock recording=off |
-| DSH 契约脚本 | `pnpm test:dsh` | 20 checks | **PASS（20/0/0）** |
-| E2E profile 脚本 | `pnpm test:e2e` | 13 steps | **PASS（12 passed / 1 skipped），隔离 `DSH_HOME`；live 步骤默认 skip** |
-| 密钥扫描 | `node scripts/scan-secrets.mjs` | 8 patterns | **PASS**（114 files，0 findings） |
-| 类型/静态/打包 | `pnpm typecheck` / `pnpm lint` / `pnpm package:check -- --require-native` | — | **PASS**（0 lint warnings；package 0 warnings） |
-| 聚合门禁 | `node scripts/quality.mjs` | 18 steps | **PASS 18/18**（2026-11-07 08:23；日志 test-output/quality/2026-11-07T00-23-31-113Z） |
+| 性能 | `ANYSEARCH_PERF=1 pnpm test:perf` | 3 | **通过（3/3）**：quotaSnapshot p95 **0.081ms**；search/bare-HTTP ratio **0.04**；100k heap growth **3,219KiB**、RSS observation **20,688KiB**（最终门禁 19:32） |
+| 性能 100k 全量 | `ANYSEARCH_PERF=1 ANYSEARCH_PERF_FULL=1 pnpm test:perf` | 3 | **通过（3/3）**：100k ops heap growth **3,219KiB**；RSS observation **20,688KiB**（V8/allocator 保留，4× allowance） |
+| Soak | `ANYSEARCH_SOAK=1 ANYSEARCH_SOAK_SECONDS=<n> pnpm test:soak` | 1 | **通过（15s + 1h）**：15s（19:40）**18,754 ops / 0 failures / p95 0.47ms / 88 B/op**；1h 历史记录 4,500,009 ops / 0 failures / p95 0.61ms / 22 B/op（预算 105 B/op）；mock recording=off |
+| DSH 契约脚本 | `pnpm test:dsh` | 22 checks | **PASS（22/0/0）** |
+| E2E profile 脚本 | `pnpm test:e2e` | 13 steps | **PASS（12 passed / 1 skipped），隔离 `DSH_HOME`；live 步骤默认 skip；未修改 desktop profile** |
+| 密钥扫描 | `node scripts/scan-secrets.mjs` | 8 patterns | **PASS**（164 files，0 findings） |
+| 类型/静态/打包 | `pnpm typecheck` / `pnpm lint` / `pnpm package:check -- --require-native` | — | **PASS**（85 files，0 lint warnings；package 0 warnings；client.js 57,374 B） |
+| 构建 | `pnpm build` | — | **PASS**（TS + client + native；native 4,558,848 B） |
+| Rust 门禁 | fmt/check/clippy/doc/deny/audit + `cargo test --locked` | 176 | 全部 exit 0；cargo test **176 passed** |
+| 聚合门禁 | `node scripts/quality.mjs` | 18 steps | 历史 PASS 18/18（2026-11-07 08:23）；Phase 1 最终门禁由 Lead 于 19:39–19:41 分项复跑（见 docs/QUALITY-REPORT.md §0） |
 
 环境开关：
 
@@ -295,6 +298,8 @@ flowchart TD
 
 实测（2026-11-07，Lead 最终数据）：Rust core lines **93.64%** / functions **93.46%** / regions **94.48%**（`cargo llvm-cov -p anysearch-core`；N-API FFI 不纳入）；TypeScript lines **91.01%** / branches **81.95%** / functions **90.51%** / statements **87.29%**（vitest 阈值 lines 85/branches 80/functions 85/statements 85 全部通过）。Windows MSVC 上 llvm-cov 不报告 branch 覆盖率，Rust 分支指标在 Linux CI 测量。
 
+Phase 1（ARCH-001）最终门禁（2026-11-07 19:39–19:41，Lead 实跑，src 已冻结）：TypeScript **lines 93.7% / branches 84.41% / functions 91.19% / statements 90.9%**（均 ≥ 阈值，exclusion 与阈值未变）；`pnpm test` **474 passed / 8 skipped（33+2 files）**；`test:native` 49、`test:contract` 24、`test:dsh` 22/0、`test:e2e` 12+1 skip（隔离 profile）；`package:check --require-native` exit 0（32 sources / 64 artifacts / client.js 57,374 B）；`pnpm build` 成功；scan-secrets 0 findings（164 files）；Rust fmt/check/clippy/doc/deny/audit exit 0、`cargo test` 176 passed。阈值与 exclusion 保持不变（architecture guard ARCH-G-07 静态锁定）。Rust 覆盖率本节第一段为 v0.1.0 历史记录，本轮未重跑 `cargo llvm-cov`。
+
 覆盖率不得通过排除文件、删断言或放宽阈值达标；排除项必须写入本文件与质量报告。
 
 ## 8. 性能与稳定性门槛
@@ -360,6 +365,13 @@ $env:ANYSEARCH_E2E=1; pnpm test   # live AnySearch，显式 opt-in
 4. soak 的 RSS 增长包含 mock 服务器对每个请求的记录（`records[]`，含 body）；已为 soak/perf 提供 `recordRequests: false` 模式（Q-28）。15s 预跑与 1h 验收均通过：1h 4,500,009 ops / 0 failures / p95 0.61ms / 22 B/op（预算 105 B/op）。
 5. 覆盖率已达标：Rust core 93.64% lines；TS 91.01%/81.95%（Q-29 关闭）。Windows MSVC 不报告 Rust branch，需在 Linux CI 测量。
 6. 依赖审计通过：time 已升级到 0.3.55；`cargo audit` 0 vulnerabilities；`cargo deny` advisories/bans/licenses/sources 全部 ok（Q-30 关闭）。
+
+Phase 1（ARCH-001）新增缺口/后续项（2026-11-07）：
+
+7. **性能/soak 阈值与断言不一致（P2，Phase 2 收紧）**：`test/perf` 的 quotaSnapshot 断言为文档 1 ms 的 5×（`BUDGETS.quotaSnapshotP95Ms * 5`）、search overhead 为文档 1.1 的 4×（`BUDGETS.searchOverheadRatio * 4`）、重试循环容忍 20% transient `internal`；`test/soak` 允许 5% 失败（验收要求 0）。`test/unit/architecture.test.ts` 的 ARCH-G-06 已静态锁定"文档阈值 vs 断言倍率"，收紧时必须同步本节与 `AI-DEVELOPMENT.md` §8.2。
+8. **ARCH-6 检查器缺负例测试**：`scripts/check-package.mjs` / `scripts/test-dsh-contract.mjs` 的正向校验已通过（client.js 存在/≤64,000 B/可解析/标记、`exports['./client']`、`dsh.client`、`files`）；但缺"缺 client.js/超预算/缺 marker/语法错误应失败"的变异测试，且未校验 `client.js` 与 `src/client/**` 的新鲜度（stale bundle 可通过）。建议 Phase 2 用临时 `--root` fixture 补充。
+9. **HMR/CI 扩展**：现有契约测试覆盖 20 次 reload 的工具/provider 清理；settings 服务挂载、PoolService 订阅释放、telemetry flush 联动 HMR 未覆盖。`.github/workflows/ci.yml` 尚未包含 `test:dsh`/`test:contract`/`test:native`/`scan-secrets`，`quality.yml` 仅每周跑 coverage。
+10. **交叉引用**：Phase 1 详细证据见 `test-output/team-reviews/quality/{test-plan.md,report.md}` 与 `logs/`；本文件 §3.1/§7 已更新 Phase 1 实测数字。
 
 - 真实 AnySearch API 的行为漂移（默认不跑 live E2E）。
 - 多进程真实锁竞争（以模拟与两进程测试近似）。

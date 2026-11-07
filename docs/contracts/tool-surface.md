@@ -38,7 +38,7 @@ Rendering requirements:
 
 1. First line states the primary confidence (`estimated` or `authoritative`) unambiguously and the UTC reset time.
 2. Per account: `used/limit`, estimated remaining, confidence.
-3. Per endpoint: health, QPS remaining, cooldown, last error (code only).
+3. Per endpoint: health, QPS remaining (derived from the last `X-Ratelimit-*` sample, never presented as authoritative live QPS), cooldown, last error (code only).
 4. A final note: “AnySearch does not expose account usage; this is local metering. HTTP 402 is authoritative exhaustion.”
 5. Never print keys, query text, response bodies or full URLs; show host only.
 

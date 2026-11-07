@@ -230,6 +230,51 @@ describe('config validation', () => {
   })
 })
 
+describe('endpoint rules reuse the shared module', () => {
+  it('normalizes a per-endpoint base URL and rejects unsafe ones', () => {
+    const resolved = resolve({ endpoints: [{ id: 'a', baseURL: 'https://api.example.com/v1/' }] })
+    expect(resolved.endpoints[0]?.baseURL).toBe('https://api.example.com/v1')
+    expect(() => resolve({ endpoints: [{ id: 'a', baseURL: 'https://user:pass@api.example.com' }] })).toThrow(
+      /endpoints\[0\]\.baseURL must not contain credentials/u,
+    )
+    expect(() => resolve({ endpoints: [{ id: 'a', baseURL: 'https://api.example.com?x=1' }] })).toThrow(
+      /endpoints\[0\]\.baseURL must not contain a query string/u,
+    )
+    expect(() => resolve({ endpoints: [{ id: 'a', baseURL: 'https://api.example.com#f' }] })).toThrow(
+      /endpoints\[0\]\.baseURL must not contain a fragment/u,
+    )
+    expect(() => resolve({ endpoints: [{ id: 'a', baseURL: '/v1' }] })).toThrow(/endpoints\[0\]\.baseURL/u)
+  })
+
+  it('caps base URLs at the documented shared length', () => {
+    const tooLong = 'https://api.example.com/' + 'x'.repeat(2_048)
+    expect(() => resolve({ baseURL: tooLong })).toThrow(/baseURL must be at most 2048 characters/u)
+    expect(() => resolve({ endpoints: [{ id: 'a', baseURL: tooLong }] })).toThrow(/endpoints\[0\]\.baseURL/u)
+  })
+
+  it('keeps the documented error messages for endpoint fields', () => {
+    expect(() => resolve({ endpoints: [{ id: 'a', priority: 101 }] })).toThrow(
+      /endpoints\[0\]\.priority must be between 0 and 100 \(got 101\)/u,
+    )
+    expect(() => resolve({ endpoints: [{ id: 'a', priority: 1.5 }] })).toThrow(/endpoints\[0\]\.priority must be an integer/u)
+    expect(() => resolve({ endpoints: [{ id: 'a', dailyQuota: 0 }] })).toThrow(
+      /endpoints\[0\]\.dailyQuota must be between 1 and 1000000/u,
+    )
+    expect(() => resolve({ endpoints: [{ id: 'bad id' }] })).toThrow(
+      /endpoints\[0\]\.id must not contain whitespace or control characters/u,
+    )
+    expect(() => resolve({ endpoints: [{ id: 'a', apiKeyEnv: 'has-dash' }] })).toThrow(
+      /endpoints\[0\]\.apiKeyEnv must be a POSIX-style environment variable name/u,
+    )
+  })
+
+  it('does not accept ownership fields the composition config does not define', () => {
+    // label/note belong to the pool document and the settings surface; the
+    // composition entry rejects them loudly instead of ignoring a typo.
+    expect(() => resolve({ endpoints: [{ id: 'a', label: 'primary' }] })).toThrow(/unknown configuration field/u)
+  })
+})
+
 describe('same-account daily quota', () => {
   it('normalizes a mismatch to the minimum and warns once', () => {
     const warnings: string[] = []

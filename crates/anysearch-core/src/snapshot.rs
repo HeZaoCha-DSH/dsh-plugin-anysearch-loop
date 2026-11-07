@@ -63,7 +63,10 @@ pub struct AccountQuotaView {
     pub reset_at: String,
 }
 
-/// Authoritative QPS window view.
+/// QPS window view derived from the last response header sample.
+///
+/// `remaining` is the sample value minus calls issued after it (saturated at
+/// zero): a derived observation, not an authoritative live QPS value.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct RateLimitView {
@@ -426,7 +429,7 @@ mod tests {
         assert!(value.get("warnings").is_none());
         assert_eq!(value["probe"], serde_json::json!([]));
         assert_eq!(value["endpoints"][0]["health"], "healthy");
-        // Local bucket state is never presented as authoritative QPS.
+        // Without a response header sample there is no QPS observation to show.
         assert!(value["endpoints"][0].get("rateLimit").is_none());
     }
 
@@ -435,7 +438,7 @@ mod tests {
         let now = datetime!(2026-11-07 00:00:00 UTC);
         let mut pool = Pool::new(vec![endpoint("a", "x")], &pool_settings(), now);
         let views = pool.views(now, &HashSet::new());
-        // No response header observed yet: no authoritative QPS is exposed.
+        // No response header observed yet: no QPS observation is exposed.
         assert!(views[0].rate_limit.is_none());
     }
 }

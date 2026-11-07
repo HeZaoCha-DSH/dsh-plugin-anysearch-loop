@@ -189,6 +189,48 @@ async fn http_402_rotates_to_another_account_without_body_parsing() {
 }
 
 #[tokio::test]
+async fn business_error_envelope_is_not_echoed() {
+    // HTTP 200 with `code != 0` is an upstream business error. Its free-form
+    // `message` may repeat the caller's query or other sensitive text, so it must
+    // never reach the error message, tool output or host logs.
+    let server = MockServer::start().await;
+    Mock::given(method("POST"))
+        .and(path("/v1/search"))
+        .respond_with(
+            ResponseTemplate::new(200).set_body_raw(
+                json!({
+                    "code": 7,
+                    "message": "password=must-not-leak query=secret",
+                    "request_id": "req_7",
+                    "error_code": "invalid_query",
+                    "data": { "results": [] }
+                })
+                .to_string(),
+                "application/json",
+            ),
+        )
+        .expect(2)
+        .mount(&server)
+        .await;
+
+    let engine = engine_for(&server.uri(), None);
+    let error = engine
+        .search(&json!({"query": "q"}).to_string(), "{}", "req-1")
+        .await
+        .expect_err("business error");
+    assert_eq!(error.code, ErrorCode::UpstreamError);
+    let js = error.js_message();
+    assert!(!js.contains("must-not-leak"), "{js}");
+    assert!(!js.contains("password"), "{js}");
+    assert!(js.contains("code 7"), "{js}");
+    assert_eq!(error.request_id.as_deref(), Some("req_7"));
+    assert_eq!(error.upstream_code.as_deref(), Some("invalid_query"));
+    // `upstream_error` is bounded-retry: one initial attempt plus one backoff retry.
+    assert_eq!(error.attempts, 2);
+    assert_eq!(server.received_requests().await.expect("requests").len(), 2);
+}
+
+#[tokio::test]
 async fn all_accounts_exhausted_reports_reset_hint() {
     let first = MockServer::start().await;
     let second = MockServer::start().await;
@@ -411,6 +453,55 @@ async fn quota_state_survives_a_restart() {
     )
     .expect("json");
     assert_eq!(snapshot["accounts"][0]["used"], 1);
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[tokio::test]
+async fn engine_replacement_after_shutdown_keeps_the_state_lock_and_ledger() {
+    // Mirrors the N-API swap sequence: `shutdown()`, drop the old handle, build a
+    // replacement on the same state file. The replacement must acquire the lock
+    // (no memory-only degradation) and restore the persisted usage instead of
+    // restarting the local ledger at zero.
+    let server = MockServer::start().await;
+    Mock::given(method("POST"))
+        .and(path("/v1/search"))
+        .respond_with(
+            ResponseTemplate::new(200)
+                .set_body_raw(search_envelope(single_result()), "application/json"),
+        )
+        .mount(&server)
+        .await;
+    let dir = test_dir();
+    let state = dir.join("quota-state.json");
+
+    let first = engine_for(&server.uri(), Some(&state));
+    first
+        .search(&json!({"query": "q"}).to_string(), "{}", "req-1")
+        .await
+        .expect("search");
+    first.shutdown().await.expect("shutdown");
+    drop(first);
+
+    let replacement = engine_for(&server.uri(), Some(&state));
+    let warnings = replacement.warnings();
+    assert!(
+        warnings.iter().all(|warning| {
+            !warning.contains("memory-only") && !warning.contains("lock is held")
+        }),
+        "replacement engine degraded to memory-only: {warnings:?}"
+    );
+    let snapshot: Value = serde_json::from_str(
+        &replacement
+            .quota_snapshot("{}", "{}", "req-2")
+            .await
+            .expect("snapshot"),
+    )
+    .expect("json");
+    assert_eq!(
+        snapshot["accounts"][0]["used"], 1,
+        "persisted usage must survive an engine swap"
+    );
+    replacement.shutdown().await.expect("shutdown");
     let _ = std::fs::remove_dir_all(&dir);
 }
 

@@ -17,6 +17,17 @@
 - DSH 插件宿主是 Cordis JS/TS 模块；纯 Rust 不可行。采用 Rust 核心 + N-API（Node 24.21 / N-API 10）+ 薄 TS 适配层。
 - 上游基线：`@anysearch/anysearch-dsh@0.1.8`（MIT），保留工具契约。
 
+## 当前进度（v0.2.0 / ARCH-001，2026-11-07；最终门禁 19:39–19:41 已复跑）
+
+- **Phase 1 架构收敛已完成**：`src/index.ts` 32 行纯 re-export + `src/bootstrap.ts` 组合根；`endpoint-rules.ts` 单一事实源；`pool.json` v2（version/baseURL/priority，v1 兼容）+ `PoolService`（来源优先级/CAS/TTL/损坏保留）；`telemetry-persister.ts` 异步持久化 + `telemetry-file.ts` load-time 读取；`src/client/**` 拆分（含 baseURL/priority 与 key-before-save）。
+- **契约/文档**：`docs/contracts/pool-document.md` 新增，module-surface/config/ARCHITECTURE 同步；MULTI-KEY/README/SETTINGS-UI-ANALYSIS 更新为主路径。
+- **测试与门禁（最终门禁 19:39–19:41 实跑，src 已冻结）**：
+  - `pnpm typecheck` exit 0；`pnpm lint` 0 warnings/0 errors（85 files）；`pnpm test` **474 passed / 8 skipped**（33+2 files）；`test:native` **49**、`test:contract` **24**、`test:dsh` **22/0**、`test:e2e` **12+1 skip**（隔离 profile，未改 desktop）。
+  - `pnpm coverage` exit 0：**lines 93.7% / branches 84.41% / functions 91.19% / statements 90.9%**（均 ≥ 阈值）；`package:check --require-native` exit 0（32 sources / 64 artifacts / client.js **57,374 B**）；`pnpm build` 成功（native 4,558,848 B）；scan-secrets **0 findings（164 files）**；Rust fmt/check/clippy/doc/deny/audit exit 0、`cargo test` **176 passed**。
+  - 性能（19:32）：quotaSnapshot p95 **0.081ms**、search/bare-HTTP **0.04**、100k heap growth **3,219KiB**、RSS observation **20,688KiB**；soak（19:40，15s）：**18,754 ops / 0 failures / p95 0.47ms / 88 B/op**。
+  - ARCH-8 架构守卫 28 例；设置页验收 14 例；D6/ARCH-2 证据见 `test-output/team-reviews/{host,settings,core}/report.md`。
+- **下一步**：Phase 2 四模块（core/host/settings/quality）7 角色深审；perf/soak 阈值收紧；ARCH-6 检查器负例；CI 扩展（test:dsh/contract/native、scan-secrets）；Phase 3 集成联调；Phase 4 设置页/隔离 profile 验收与最终签署。
+
 ## 阶段
 
 | 阶段 | 内容 | 退出条件 |

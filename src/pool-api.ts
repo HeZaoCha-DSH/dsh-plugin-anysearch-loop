@@ -11,6 +11,7 @@
  */
 
 import type { IncomingMessage, ServerResponse } from 'node:http'
+import { CREDENTIAL_REFERENCE_PATTERN } from './endpoint-rules.js'
 import {
   validatePoolDocument,
   POOL_LIMITS,
@@ -19,7 +20,7 @@ import {
   type PoolReferenceState,
   type PoolView,
 } from './pool-schema.js'
-import type { PoolStore } from './pool-store.js'
+import type { PoolService } from './pool-service.js'
 import type { TelemetryStore } from './telemetry.js'
 
 /** Upper bound for one request body; the document is at most a few kilobytes. */
@@ -33,11 +34,17 @@ export interface ConnectionLike {
 
 /** Dependencies of the pool API. */
 export interface PoolApiDeps {
-  store: PoolStore
+  /**
+   * Effective pool source shared with the engine holder.
+   *
+   * The handler never touches the file or the settings service directly: a save
+   * goes through the CAS/locking path and a read shows the last good snapshot.
+   */
+  service: PoolService
   /** Which references resolve; values are never returned. */
   describeReferences: (names: string[]) => Promise<PoolReferenceState[]>
   /** Authoritative validation through the native core; returns a message or undefined. */
-  validateWithCore: (document: PoolDocument) => string | undefined
+  validateWithCore: (document: PoolDocument) => string | undefined | Promise<string | undefined>
   /** Late-bound admission service: the composition may publish it after load. */
   connection: () => ConnectionLike | undefined
   /** Per-endpoint call telemetry, when recording is enabled. */
@@ -140,15 +147,18 @@ export function createPoolHandler(deps: PoolApiDeps) {
   }
 
   const view = async (): Promise<PoolView> => {
-    const document = deps.store.read()
+    // The service holds the last good document: a corrupt external write shows the
+    // previous snapshot plus a warning instead of an empty pool.
+    const document = deps.service.document()
     const names = [...new Set(document.endpoints.map((endpoint) => endpoint.apiKeyEnv))]
     return {
+      version: document.version,
       revision: document.revision,
       strategy: document.strategy,
       endpoints: document.endpoints.map((endpoint) => ({ ...endpoint })),
       refs: await deps.describeReferences(names),
       limits: POOL_LIMITS,
-      warnings: deps.store.currentWarnings(),
+      warnings: deps.service.warnings(),
     }
   }
 
@@ -163,6 +173,8 @@ export function createPoolHandler(deps: PoolApiDeps) {
     const method = String(request.method ?? 'GET').toUpperCase()
 
     if (method === 'GET' && route === '/pool') {
+      // Pick up an external CLI write before rendering; bounded by the pool TTL.
+      await deps.service.refresh()
       send(response, 200, await view())
       return
     }
@@ -198,8 +210,11 @@ export function createPoolHandler(deps: PoolApiDeps) {
       const reference = typeof body.ref === 'string' ? body.ref.trim() : ''
       const value = typeof body.value === 'string' ? body.value.trim() : ''
       const fields: PoolFieldError[] = []
-      const known = new Set(deps.store.read().endpoints.map((endpoint) => endpoint.apiKeyEnv))
-      if (!/^[A-Za-z_][A-Za-z0-9_]*$/u.test(reference)) {
+      // A CLI may have added the endpoint seconds ago; refresh before deciding the
+      // reference is unknown (the TTL keeps the settings path cheap).
+      await deps.service.refresh()
+      const known = new Set(deps.service.document().endpoints.map((endpoint) => endpoint.apiKeyEnv))
+      if (!CREDENTIAL_REFERENCE_PATTERN.test(reference)) {
         fields.push({ path: 'ref', message: 'must be a POSIX-style reference: letters, digits and underscores' })
       } else if (!known.has(reference)) {
         // Writing an arbitrary reference would let this page overwrite another
@@ -250,7 +265,7 @@ export function createPoolHandler(deps: PoolApiDeps) {
           ? (parsed as Record<string, unknown>)
           : undefined
       const reference = body === undefined || typeof body.ref !== 'string' ? '' : body.ref.trim()
-      if (!/^[A-Za-z_][A-Za-z0-9_]*$/u.test(reference)) {
+      if (!CREDENTIAL_REFERENCE_PATTERN.test(reference)) {
         send(response, 400, { error: 'invalid', fields: [{ path: 'ref', message: 'must be a POSIX-style reference' }] })
         return
       }
@@ -296,22 +311,24 @@ export function createPoolHandler(deps: PoolApiDeps) {
         send(response, 400, { error: 'invalid', fields: result.fields })
         return
       }
-      const current = deps.store.read()
-      if (result.document.revision !== current.revision) {
-        send(response, 409, { error: 'conflict', revision: current.revision })
-        return
-      }
-      const coreError = deps.validateWithCore(result.document)
+      const coreError = await deps.validateWithCore(result.document)
       if (coreError !== undefined) {
         const fields: PoolFieldError[] = [{ path: '', message: coreError }]
         send(response, 400, { error: 'invalid', fields })
         return
       }
+      // CAS + serialized persist happens inside the service; the response is only
+      // rendered after memory already holds the saved document.
+      let saved: Awaited<ReturnType<PoolService['save']>>
       try {
-        deps.store.write(result.document)
+        saved = await deps.service.save(result.document)
       } catch (error) {
         deps.warn?.(`pool save failed: ${error instanceof Error ? error.message : String(error)}`)
         send(response, 500, { error: 'write-failed' })
+        return
+      }
+      if (!saved.ok) {
+        send(response, 409, { error: 'conflict', revision: saved.conflictRevision })
         return
       }
       send(response, 200, await view())

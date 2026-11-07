@@ -62,7 +62,7 @@ Codes: `aborted`, `invalid_request`, `auth_failed`, `quota_exhausted`, `rate_lim
 
 `quotaSnapshot` returns an optional `warnings: string[]` (for example, same-account daily quota mismatch normalized to the minimum). It never contains secrets or query text.
 
-`EndpointQuota.rateLimit` is present only after a response header sample was received. Before any header, the snapshot must not present a local bucket estimate as authoritative QPS; omit `rateLimit` (or clearly label it estimated in a future contract revision).
+`EndpointQuota.rateLimit` is present only after a response header sample was received. Its values are **derived from the last `X-Ratelimit-*` sample**: `remaining` is the sample's remaining minus the calls the plugin issued after that sample (saturating at zero, capped at the window limit), and `resetAt` is the sampled reset instant while it is still in the future, otherwise a local estimate. The snapshot must never describe these values as authoritative live QPS. Before any header sample, omit `rateLimit` instead of presenting a local bucket estimate.
 
 ## Cancellation
 
