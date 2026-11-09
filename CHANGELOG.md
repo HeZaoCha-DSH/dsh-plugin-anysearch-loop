@@ -4,6 +4,15 @@
 
 > **配额诚实性提示**：本插件的每日剩余是本地估算，只有 HTTP 402 是权威耗尽；`X-Ratelimit-*` 仅在采样时刻权威，报告的 QPS 余量由最后一次样本派生、不是权威实时值。变更日志中的“配额”能力均按此语义描述，不宣称权威每日用量。
 
+## [0.3.1] - 2026-11-10
+
+### Fixed
+
+- **设置页空白（阻断）**：浏览器半身打包器会剥离 `import`，但不会保留 `import { a as b }` 的别名。`pool-schema.ts` 曾把 `endpoint-rules.hasControlCharacter` 别名导入为内部包装，导致运行中的 `client.js` 在渲染池/校验路径上抛出 `ReferenceError: ruleHasControlCharacter is not defined`，设置页只剩侧边栏、内容区空白。
+  - `src/pool-schema.ts` 改为直接 re-export，不再依赖别名。
+  - `scripts/build-client.mjs` 现在会把别名导入改写为 `const b = a`，并对 default/namespace import 明确失败，避免同类静默悬空。
+  - 新增 `test/unit/client-bundle-runtime.test.ts`：执行真实 `client.js` 并用有状态 hook runtime 渲染页面，覆盖“构建产物能渲染”的回归。
+
 ## [0.3.0] - 2026-11-07
 
 Phase 2 可靠性与可运维性加固：关闭 core 并发/持久化残余、补齐可观测性与设置页运维动作、严格化质量门禁。基线为 0.2.0（`7566de6`）。

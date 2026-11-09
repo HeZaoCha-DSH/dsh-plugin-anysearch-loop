@@ -21,7 +21,6 @@
 import {
   ENDPOINT_LIMITS,
   ENDPOINT_PRIORITY_RANGE,
-  hasControlCharacter as ruleHasControlCharacter,
   parseEndpointRow,
   type EndpointRow,
 } from './endpoint-rules.js'
@@ -112,14 +111,11 @@ export function isPoolStrategy(value: unknown): value is PoolStrategy {
 /**
  * Whether a value carries a C0 control character or DEL.
  *
- * A thin wrapper keeps this historical export working while the implementation
- * stays in `src/endpoint-rules.ts`. It is a function (not a re-export statement)
- * on purpose: `scripts/build-client.mjs` concatenates plain declarations and
- * cannot strip a runtime `export ... from` line.
+ * Re-exported for the historical public surface. The implementation lives in
+ * `src/endpoint-rules.ts`; the browser bundler resolves this re-export through
+ * the module that already defines the function (it strips no runtime aliases).
  */
-export function hasControlCharacter(value: string): boolean {
-  return ruleHasControlCharacter(value)
-}
+export { hasControlCharacter } from './endpoint-rules.js'
 
 /**
  * Validate and normalize one pool document from untrusted JSON.

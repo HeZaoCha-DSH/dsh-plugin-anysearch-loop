@@ -1,6 +1,6 @@
 # 质量报告（QUALITY-REPORT）
 
-版本：v0.3.0
+版本：v0.3.1
 状态：**最终版（`node scripts/quality.mjs` 19/19 PASS；严格 perf/soak 见 §0.1；1h soak 与 live E2E 见验收记录）**
 日期：2026-11-07
 负责人：docs-quality（文档与质量评审）；最终结论由 Lead 确认

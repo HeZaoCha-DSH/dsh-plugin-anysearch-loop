@@ -59,14 +59,36 @@ function assertFresh(compiled, source) {
 
 /** Drop ESM syntax so the modules can share one function scope. */
 function toScript(source, label) {
-  let withoutImports = source.replace(/^import\s[\s\S]*?from\s+['"][^'"]+['"]\s*;?/gm, '')
+  // Keep import aliases meaningful: the bundle shares one scope, so
+  // `import { a as b }` has to become `const b = a` or `b` is undefined at
+  // runtime. This exact bug blanked the settings page when pool-schema aliased
+  // endpoint-rules' hasControlCharacter.
+  const withoutImports = source.replace(
+    /^import\s+(type\s+)?([\s\S]*?)\s+from\s+['"][^'"]+['"]\s*;?/gm,
+    (_whole, typeOnly, clause) => {
+      if (typeOnly !== undefined) return ''
+      const names = /^\{\s*([\s\S]*?)\s*\}$/u.exec(String(clause).trim())
+      if (names === null) {
+        console.error('build:client failed: ' + label + ' uses a default/namespace import: ' + String(clause).trim())
+        process.exit(1)
+      }
+      const aliasLines = []
+      for (const raw of names[1].split(',')) {
+        const entry = raw.trim()
+        if (entry.length === 0 || entry.startsWith('type ')) continue
+        const alias = /^([A-Za-z_$][\w$]*)\s+as\s+([A-Za-z_$][\w$]*)$/u.exec(entry)
+        if (alias !== null) aliasLines.push('const ' + alias[2] + ' = ' + alias[1] + ';')
+      }
+      return aliasLines.join('\n')
+    },
+  )
   // Runtime re-exports / export lists carry no value once every module shares
   // one scope; drop them before the declaration-export rewrite.
-  withoutImports = withoutImports
+  const withoutReExports = withoutImports
     .replace(/^export\s*\{[^}]*\}\s*from\s+['"][^'"]+['"]\s*;?/gm, '')
     .replace(/^export\s*\{[^}]*\}\s*;?/gm, '')
     .replace(/^export\s+\*\s+from\s+['"][^'"]+['"]\s*;?/gm, '')
-  const withoutExports = withoutImports.replace(/^export\s+(?=(const|function|class|let|var|async))/gm, '')
+  const withoutExports = withoutReExports.replace(/^export\s+(?=(const|function|class|let|var|async))/gm, '')
   if (/^\s*(import|export)\s/m.test(withoutExports)) {
     console.error('build:client failed: ' + label + ' still contains module syntax')
     process.exit(1)

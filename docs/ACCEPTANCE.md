@@ -1,6 +1,6 @@
 # 验收记录（ACCEPTANCE）
 
-版本：v0.3.0
+版本：v0.3.1
 状态：**通过（`node scripts/quality.mjs` 19/19 PASS；严格 perf/soak 通过；1h soak 与 live E2E 作为验收执行项单独记录）**
 日期：2026-11-07
 验收人：Lead
