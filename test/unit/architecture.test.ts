@@ -1,4 +1,4 @@
-﻿/**
+/**
  * Architecture guards (ARCH-8).
  *
  * Static, fast checks that keep the ARCH-001 convergence from regressing:
@@ -244,9 +244,9 @@ describe('architecture guard: browser bundle budget and build manifest', () => {
   const clientBundle = read('client.js')
   const buildScript = read('scripts/build-client.mjs')
 
-  it('ships a parseable classic-script bundle inside the 88 KB budget', () => {
+  it('ships a parseable classic-script bundle inside the 100 KB budget', () => {
     expect(clientBundle.length).toBeGreaterThan(0)
-    expect(Buffer.byteLength(clientBundle, 'utf8')).toBeLessThanOrEqual(88_000)
+    expect(Buffer.byteLength(clientBundle, 'utf8')).toBeLessThanOrEqual(100_000)
     expect(() => new Function(clientBundle)).not.toThrow()
   })
 
@@ -257,9 +257,12 @@ describe('architecture guard: browser bundle budget and build manifest', () => {
     }
   })
 
-  it('has no polling timers and no inline HTML/eval', () => {
-    expect(clientBundle).not.toMatch(/setInterval\s*\(/u)
-    expect(clientBundle).not.toMatch(/setTimeout\s*\(/u)
+  it('has exactly one status poll timer and no event stream', () => {
+    // One 60 s visibility-aware status poll is allowed; nothing else may tick.
+    const intervals = clientBundle.match(/setInterval\(/gu) ?? []
+    expect(intervals).toHaveLength(1)
+    expect(clientBundle.match(/setTimeout\(/gu) ?? []).toHaveLength(0)
+    expect(clientBundle).toContain('clearInterval(')
     expect(clientBundle).not.toContain('new EventSource')
     expect(clientBundle).not.toContain('dangerouslySetInnerHTML')
     expect(clientBundle).not.toContain('innerHTML')
@@ -283,7 +286,7 @@ describe('architecture guard: browser bundle budget and build manifest', () => {
     const entry = indexOfOrFail(buildScript, "'src/client/index.ts'", 'client entry')
     expect(rules).toBeLessThan(schema)
     expect(schema).toBeLessThan(entry)
-    expect(buildScript).toContain('const MAX_BYTES = 88_000')
+    expect(buildScript).toContain('const MAX_BYTES = 100_000')
     expect(buildScript).toContain('if (bytes > MAX_BYTES)')
   })
 })

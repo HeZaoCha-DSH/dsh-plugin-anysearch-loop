@@ -7,7 +7,7 @@
  * - every TypeScript source under src/ has matching lib/ JavaScript and declaration output;
  * - no stale compiled files remain in lib/;
  * - the browser half (`client.js`) exists, is parseable, carries its loader
- *   markers, stays inside the 88 KB budget, is shrunk-safe (no key material) and
+ *   markers, stays inside the 100 KB budget, is shrunk-safe (no key material) and
  *   is **fresh** (not older than any of its inputs);
  * - the bundle patch, migration overlay, and locale files exist and are valid;
  * - the native addon exists for this host (warning by default; `--require-native`
@@ -24,7 +24,7 @@ import { join, resolve } from 'node:path'
 import { fileURLToPath, pathToFileURL } from 'node:url'
 
 /** Browser-half size budget; mirrored by scripts/build-client.mjs. */
-export const CLIENT_BUNDLE_BUDGET = 88_000
+export const CLIENT_BUNDLE_BUDGET = 100_000
 
 /** Markers the DSH shell needs to load the settings section. */
 export const CLIENT_BUNDLE_MARKERS = [

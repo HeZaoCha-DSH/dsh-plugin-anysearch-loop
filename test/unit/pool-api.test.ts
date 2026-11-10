@@ -12,7 +12,7 @@ import { join } from 'node:path'
 import { afterEach, describe, expect, it } from 'vitest'
 import { createPoolHandler, rejectionFor, type PoolApiDeps } from '../../src/pool-api.js'
 import { AnySearchError, type QuotaSnapshot } from '../../src/engine.js'
-import { POOL_DOCUMENT_VERSION, type PoolFieldError } from '../../src/pool-schema.js'
+import { POOL_DOCUMENT_VERSION, type PoolEndpointStatus, type PoolFieldError } from '../../src/pool-schema.js'
 import { PoolService } from '../../src/pool-service.js'
 import { PoolStore } from '../../src/pool-store.js'
 
@@ -45,8 +45,10 @@ function fakeRequest(options: {
   }
 }
 
-async function call(deps: PoolApiDeps, request: unknown): Promise<Captured> {
-  const handler = createPoolHandler(deps)
+async function invoke(
+  handler: ReturnType<typeof createPoolHandler>,
+  request: unknown,
+): Promise<Captured> {
   const captured: Captured = { status: 0, body: undefined }
   const response = {
     writeHead(status: number) {
@@ -58,6 +60,10 @@ async function call(deps: PoolApiDeps, request: unknown): Promise<Captured> {
   }
   await handler(request as never, response as never)
   return captured
+}
+
+async function call(deps: PoolApiDeps, request: unknown): Promise<Captured> {
+  return invoke(createPoolHandler(deps), request)
 }
 
 function makeDeps(store: PoolStore): PoolApiDeps {
@@ -99,6 +105,40 @@ function quotaSnapshot(endpointId = 'k1'): QuotaSnapshot {
       healthyEndpoints: 0,
     },
     probe: [{ endpointId, recovered: true, consumedQuota: true, message: 'recovered' }],
+  }
+}
+
+/** Minimal snapshot carrying one endpoint row for the `status` mapping. */
+function statusSnapshot(
+  endpoint: Partial<QuotaSnapshot['endpoints'][number]> = {},
+): QuotaSnapshot {
+  return {
+    generatedAt: '2026-11-07T00:00:00Z',
+    day: '2026-11-07',
+    resetAt: '2026-11-08T00:00:00Z',
+    accounts: [],
+    endpoints: [
+      {
+        id: 'k1',
+        host: 'api.anysearch.com',
+        account: 'acct-1',
+        auth: 'credential',
+        enabled: true,
+        priority: 0,
+        health: 'healthy',
+        consecutiveFailures: 0,
+        ...endpoint,
+      },
+    ],
+    summary: {
+      accounts: 0,
+      endpoints: 1,
+      totalLimit: 0,
+      totalUsed: 0,
+      totalEstimatedRemaining: 0,
+      exhaustedAccounts: 0,
+      healthyEndpoints: 1,
+    },
   }
 }
 
@@ -442,10 +482,10 @@ describe('pool API: recovery probe', () => {
       endpoints: [{ id: 'k1', apiKeyEnv: 'ANYSEARCH_KEY_1' }],
     })
     const deps = makeDeps(pool)
-    const probed: Array<string | undefined> = []
-    deps.probe = async (endpointId) => {
-      probed.push(endpointId)
-      return quotaSnapshot(endpointId ?? 'k1')
+    const probed: Array<{ endpointId?: string; endpointIds?: string[] }> = []
+    deps.probe = async (request) => {
+      probed.push(request)
+      return quotaSnapshot(request.endpointId ?? 'k1')
     }
     const result = await call(
       deps,
@@ -457,7 +497,7 @@ describe('pool API: recovery probe', () => {
       }),
     )
     expect(result.status).toBe(200)
-    expect(probed).toEqual(['k1'])
+    expect(probed).toEqual([{ endpointId: 'k1' }])
     const payload = result.body as { ok: boolean; snapshot: QuotaSnapshot }
     expect(payload.ok).toBe(true)
     expect(payload.snapshot.probe?.[0]).toMatchObject({ endpointId: 'k1', recovered: true, consumedQuota: true })
@@ -468,9 +508,9 @@ describe('pool API: recovery probe', () => {
   it('probes globally when the body is empty or omits endpointId', async () => {
     const pool = store()
     const deps = makeDeps(pool)
-    const probed: Array<string | undefined> = []
-    deps.probe = async (endpointId) => {
-      probed.push(endpointId)
+    const probed: Array<{ endpointId?: string; endpointIds?: string[] }> = []
+    deps.probe = async (request) => {
+      probed.push(request)
       return quotaSnapshot()
     }
     const emptyBody = await call(
@@ -483,7 +523,8 @@ describe('pool API: recovery probe', () => {
       fakeRequest({ url: '/api/anysearch-loop/probe', method: 'POST', headers: LOCAL, body: '{}' }),
     )
     expect(noField.status).toBe(200)
-    expect(probed).toEqual([undefined, undefined])
+    // Neither form names a concrete target: the core picks the endpoints itself.
+    expect(probed).toEqual([{ endpointId: undefined }, { endpointId: undefined }])
   })
 
   it('refuses a targeted probe when the key reference is not configured', async () => {
@@ -537,10 +578,15 @@ describe('pool API: recovery probe', () => {
     expect(result.body).toMatchObject({ error: 'probe-skipped', code: 'probe_skipped' })
   })
 
-  it('advertises probe and strategy-only capabilities in the pool view', async () => {
+  it('advertises probe, batch probe, status and strategy-only capabilities in the pool view', async () => {
     const pool = store()
     const result = await call(makeDeps(pool), fakeRequest({ url: '/api/anysearch-loop/pool', method: 'GET', headers: LOCAL }))
-    expect((result.body as { capabilities?: string[] }).capabilities).toEqual(['probe', 'strategyOnly'])
+    expect((result.body as { capabilities?: string[] }).capabilities).toEqual([
+      'probe',
+      'probeAll',
+      'status',
+      'strategyOnly',
+    ])
   })
 
   it('rejects a console key id prefixed key_ before storing it', async () => {
@@ -677,6 +723,319 @@ describe('pool API: recovery probe', () => {
     )
     expect(result.status).toBe(403)
     expect(called).toBe(0)
+  })
+})
+
+describe('pool API: runtime status from the core snapshot', () => {
+  it('maps the snapshot onto status rows (identity, health and outcome fields only)', async () => {
+    const pool = store()
+    const deps = makeDeps(pool)
+    deps.runtimeStatus = async () =>
+      statusSnapshot({
+        id: 'k1',
+        enabled: false,
+        auth: 'anonymous',
+        health: 'cooldown',
+        consecutiveFailures: 2,
+        lastSuccessAt: '2026-11-07T00:00:00Z',
+        lastErrorAt: '2026-11-07T00:05:00Z',
+        lastErrorKind: 'rate_limited',
+        cooldownUntil: '2026-11-07T00:06:00Z',
+        latencyEwmaMs: 123.5,
+      })
+    const result = await call(deps, fakeRequest({ url: '/api/anysearch-loop/pool', headers: LOCAL }))
+    expect(result.status).toBe(200)
+    const status = (result.body as { status?: PoolEndpointStatus[] }).status
+    expect(status).toEqual([
+      {
+        endpointId: 'k1',
+        enabled: false,
+        auth: 'anonymous',
+        health: 'cooldown',
+        consecutiveFailures: 2,
+        lastSuccessAt: '2026-11-07T00:00:00Z',
+        lastErrorAt: '2026-11-07T00:05:00Z',
+        lastErrorKind: 'rate_limited',
+        cooldownUntil: '2026-11-07T00:06:00Z',
+        latencyEwmaMs: 123.5,
+      },
+    ])
+    // The host must not leak endpoint payloads the page cannot use (host,
+    // account, priority, rate-limit headers) through this projection.
+    const keys = Object.keys(status?.[0] ?? {})
+    expect(keys).not.toContain('host')
+    expect(keys).not.toContain('account')
+    expect(keys).not.toContain('priority')
+    expect(keys).not.toContain('rateLimit')
+  })
+
+  it('omits absent endpoint fields instead of inventing values', async () => {
+    const pool = store()
+    const deps = makeDeps(pool)
+    deps.runtimeStatus = async () => statusSnapshot()
+    const result = await call(deps, fakeRequest({ url: '/api/anysearch-loop/pool', headers: LOCAL }))
+    const status = (result.body as { status?: PoolEndpointStatus[] }).status
+    expect(status).toEqual([
+      {
+        endpointId: 'k1',
+        enabled: true,
+        auth: 'credential',
+        health: 'healthy',
+        consecutiveFailures: 0,
+      },
+    ])
+    expect(status?.[0]).not.toHaveProperty('lastSuccessAt')
+    expect(status?.[0]).not.toHaveProperty('cooldownUntil')
+    expect(status?.[0]).not.toHaveProperty('latencyEwmaMs')
+  })
+
+  it('omits status when the reader is absent (older host) or not ready', async () => {
+    const pool = store()
+    const withoutReader = await call(makeDeps(pool), fakeRequest({ url: '/api/anysearch-loop/pool', headers: LOCAL }))
+    expect(withoutReader.status).toBe(200)
+    expect(withoutReader.body).not.toHaveProperty('status')
+
+    const deps = makeDeps(pool)
+    deps.runtimeStatus = async () => undefined
+    const notReady = await call(deps, fakeRequest({ url: '/api/anysearch-loop/pool', headers: LOCAL }))
+    expect(notReady.status).toBe(200)
+    expect(notReady.body).not.toHaveProperty('status')
+    expect((notReady.body as { capabilities?: string[] }).capabilities).toContain('status')
+  })
+
+  it('keeps GET /pool working and warns exactly once when the snapshot read fails', async () => {
+    const pool = store()
+    pool.write({
+      version: POOL_DOCUMENT_VERSION,
+      revision: 0,
+      strategy: 'round-robin',
+      endpoints: [{ id: 'k1', apiKeyEnv: 'ANYSEARCH_KEY_1' }],
+    })
+    const deps = makeDeps(pool)
+    const warnings: string[] = []
+    deps.warn = (message) => warnings.push(message)
+    let reads = 0
+    deps.runtimeStatus = async () => {
+      reads += 1
+      throw new AnySearchError('core state file is locked', { code: 'internal' })
+    }
+    // One handler == one plugin lifetime: the warn-once latch lives per handler.
+    const handler = createPoolHandler(deps)
+    const first = await invoke(handler, fakeRequest({ url: '/api/anysearch-loop/pool', headers: LOCAL }))
+    const second = await invoke(handler, fakeRequest({ url: '/api/anysearch-loop/pool', headers: LOCAL }))
+    expect(first.status).toBe(200)
+    expect(second.status).toBe(200)
+    // Diagnostics unavailable must not break the pool view.
+    expect(first.body).not.toHaveProperty('status')
+    expect(second.body).not.toHaveProperty('status')
+    expect((first.body as { endpoints: unknown[] }).endpoints).toHaveLength(1)
+    expect(reads).toBe(2)
+    // Warn-once: one line for the whole plugin lifetime, and it names the code.
+    expect(warnings).toHaveLength(1)
+    expect(warnings[0]).toContain('internal')
+    expect(warnings[0]).not.toContain('locked')
+  })
+})
+
+describe('pool API: batch probe ("一键测活")', () => {
+  /** Pool with one enabled, one disabled and one unconfigured endpoint. */
+  function mixedPool(): PoolStore {
+    const pool = store()
+    pool.write({
+      version: POOL_DOCUMENT_VERSION,
+      revision: 0,
+      strategy: 'round-robin',
+      endpoints: [
+        { id: 'enabled-key', apiKeyEnv: 'ANYSEARCH_KEY_1' },
+        { id: 'disabled-key', apiKeyEnv: 'ANYSEARCH_KEY_2', enabled: false },
+        { id: 'missing-key', apiKeyEnv: 'MISSING' },
+      ],
+    })
+    return pool
+  }
+
+  it('probes every enabled endpoint that has a configured key, in one engine call', async () => {
+    const deps = makeDeps(mixedPool())
+    const probed: Array<{ endpointId?: string; endpointIds?: string[] }> = []
+    deps.probe = async (request) => {
+      probed.push(request)
+      const snapshot = quotaSnapshot('enabled-key')
+      snapshot.probe = [
+        { endpointId: 'enabled-key', recovered: true, consumedQuota: true, message: 'recovered' },
+      ]
+      return snapshot
+    }
+    const result = await call(
+      deps,
+      fakeRequest({
+        url: '/api/anysearch-loop/probe',
+        method: 'POST',
+        headers: LOCAL,
+        body: JSON.stringify({ all: true }),
+      }),
+    )
+    expect(result.status).toBe(200)
+    // Disabled and unconfigured endpoints are filtered before the engine call.
+    expect(probed).toEqual([{ endpointIds: ['enabled-key'] }])
+    expect((result.body as { ok: boolean }).ok).toBe(true)
+    expect(JSON.stringify(result.body)).not.toContain('ANYSEARCH_KEY')
+  })
+
+  it('answers 400 when no enabled endpoint has a configured API key', async () => {
+    const pool = store()
+    pool.write({
+      version: POOL_DOCUMENT_VERSION,
+      revision: 0,
+      strategy: 'round-robin',
+      endpoints: [
+        { id: 'disabled-key', apiKeyEnv: 'ANYSEARCH_KEY_2', enabled: false },
+        { id: 'missing-key', apiKeyEnv: 'MISSING' },
+      ],
+    })
+    const deps = makeDeps(pool)
+    let calls = 0
+    deps.probe = async () => {
+      calls += 1
+      return quotaSnapshot()
+    }
+    const result = await call(
+      deps,
+      fakeRequest({
+        url: '/api/anysearch-loop/probe',
+        method: 'POST',
+        headers: LOCAL,
+        body: JSON.stringify({ all: true }),
+      }),
+    )
+    expect(result.status).toBe(400)
+    expect((result.body as { fields: PoolFieldError[] }).fields).toEqual([
+      { path: 'all', message: 'no enabled endpoint has a configured API key' },
+    ])
+    expect(calls).toBe(0)
+  })
+
+  it('answers 400 for an empty pool and treats a non-true `all` as a pool-wide probe', async () => {
+    const empty = store()
+    const emptyDeps = makeDeps(empty)
+    emptyDeps.probe = async () => quotaSnapshot()
+    const none = await call(
+      emptyDeps,
+      fakeRequest({
+        url: '/api/anysearch-loop/probe',
+        method: 'POST',
+        headers: LOCAL,
+        body: JSON.stringify({ all: true }),
+      }),
+    )
+    expect(none.status).toBe(400)
+
+    // `all: "yes"` is not the documented boolean form: it stays a global probe.
+    const pool = store()
+    pool.write({ version: POOL_DOCUMENT_VERSION, revision: 0, strategy: 'round-robin', endpoints: [] })
+    const deps = makeDeps(pool)
+    const requests: Array<{ endpointId?: string; endpointIds?: string[] }> = []
+    deps.probe = async (request) => {
+      requests.push(request)
+      return quotaSnapshot()
+    }
+    const loose = await call(
+      deps,
+      fakeRequest({
+        url: '/api/anysearch-loop/probe',
+        method: 'POST',
+        headers: LOCAL,
+        body: JSON.stringify({ all: 'yes' }),
+      }),
+    )
+    expect(loose.status).toBe(200)
+    expect(requests).toEqual([{}])
+  })
+
+  it('rejects combining `all` with an explicit endpointId', async () => {
+    const deps = makeDeps(mixedPool())
+    let calls = 0
+    deps.probe = async () => {
+      calls += 1
+      return quotaSnapshot()
+    }
+    const result = await call(
+      deps,
+      fakeRequest({
+        url: '/api/anysearch-loop/probe',
+        method: 'POST',
+        headers: LOCAL,
+        body: JSON.stringify({ all: true, endpointId: 'enabled-key' }),
+      }),
+    )
+    expect(result.status).toBe(400)
+    expect((result.body as { fields: PoolFieldError[] }).fields).toEqual([
+      { path: 'all', message: 'must not be combined with endpointId' },
+    ])
+    expect(calls).toBe(0)
+  })
+
+  it('returns 200 with the per-endpoint skipped entries the core reported', async () => {
+    const deps = makeDeps(mixedPool())
+    deps.probe = async () => {
+      const snapshot = quotaSnapshot('enabled-key')
+      snapshot.probe = [
+        { endpointId: 'enabled-key', recovered: true, consumedQuota: true, message: 'recovered' },
+        {
+          endpointId: 'disabled-key',
+          recovered: false,
+          consumedQuota: false,
+          skipped: true,
+          errorCode: 'no_eligible_endpoint',
+          message: 'skipped',
+        },
+      ]
+      return snapshot
+    }
+    const result = await call(
+      deps,
+      fakeRequest({
+        url: '/api/anysearch-loop/probe',
+        method: 'POST',
+        headers: LOCAL,
+        body: JSON.stringify({ all: true }),
+      }),
+    )
+    expect(result.status).toBe(200)
+    const snapshot = (result.body as { snapshot: QuotaSnapshot }).snapshot
+    expect(snapshot.probe?.map((entry) => entry.endpointId)).toEqual(['enabled-key', 'disabled-key'])
+    expect(snapshot.probe?.[1]).toMatchObject({ skipped: true, recovered: false, consumedQuota: false })
+  })
+
+  it('answers 502 when the core omits a requested batch endpoint', async () => {
+    const pool = store()
+    pool.write({
+      version: POOL_DOCUMENT_VERSION,
+      revision: 0,
+      strategy: 'round-robin',
+      endpoints: [
+        { id: 'k1', apiKeyEnv: 'ANYSEARCH_KEY_1' },
+        { id: 'k2', apiKeyEnv: 'ANYSEARCH_KEY_2' },
+      ],
+    })
+    const deps = makeDeps(pool)
+    const warnings: string[] = []
+    deps.warn = (message) => warnings.push(message)
+    // An older native artifact ignores `endpointIds` and returns a partial array.
+    deps.probe = async () => quotaSnapshot('k1')
+    const result = await call(
+      deps,
+      fakeRequest({
+        url: '/api/anysearch-loop/probe',
+        method: 'POST',
+        headers: LOCAL,
+        body: JSON.stringify({ all: true }),
+      }),
+    )
+    expect(result.status).toBe(502)
+    expect(result.body).toMatchObject({ error: 'probe-skipped', code: 'probe_skipped' })
+    // The warning names counts only, never endpoint ids or payloads.
+    expect(warnings).toHaveLength(1)
+    expect(warnings[0]).toContain('missing=1')
   })
 })
 

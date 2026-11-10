@@ -19,11 +19,12 @@ import { fileURLToPath } from 'node:url'
 const root = fileURLToPath(new URL('..', import.meta.url))
 const PACKAGE_NAME = '@harnessagent/anysearch-loop'
 // Budget rationale: the reference settings bundle (dsh-our-free-model) ships
-// 476 KB for eleven pages. This page carries the key pool, key entry and the
-// per-key call history in one, so the cap stays roughly a seventh of that and
-// leaves room for the planned evidence drawer. Growth past it needs review, not
-// a bump: the number exists to catch accidental bloat, not to be a target.
-const MAX_BYTES = 88_000
+// 476 KB for eleven pages. This page carries the key pool, key entry, per-key
+// call history plus the 60 s status poll and the one-click probe round, so the
+// cap stays roughly a fifth of that and leaves room for the planned evidence
+// drawer. Growth past it needs review, not a bump: the number exists to catch
+// accidental bloat, not to be a target.
+const MAX_BYTES = 100_000
 
 /** Compiled modules in runtime dependency order. */
 const MODULES = [

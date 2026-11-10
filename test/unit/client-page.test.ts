@@ -18,16 +18,18 @@
  * ui-acceptance.md).
  */
 
-import { afterEach, describe, expect, it, vi } from 'vitest'
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { DICT } from '../../src/client/i18n.js'
 import { createSettingsPage, type ClientContext, type ReactLike } from '../../src/client/page.js'
 import {
   POOL_DOCUMENT_VERSION,
   POOL_LIMITS,
   type PoolEndpoint,
+  type PoolEndpointStatus,
   type PoolStrategy,
   type PoolView,
 } from '../../src/pool-schema.js'
+import type { EndpointTelemetry, TelemetrySnapshot } from '../../src/telemetry.js'
 
 /* ------------------------------------------------------------------------- */
 /* Minimal React hook runtime (no dependency)                                 */
@@ -100,6 +102,8 @@ function createClientContext(): ClientContext {
 interface PageDriver {
   settle(): Promise<void>
   tree(): VNode
+  /** Run every effect cleanup, as React does on unmount. */
+  unmount(): void
 }
 
 /**
@@ -212,7 +216,15 @@ function createPageDriver(): PageDriver {
     return currentTree
   }
 
-  return { settle, tree }
+  const unmount = (): void => {
+    for (const slot of hooks) {
+      if (slot.kind !== 'effect' || slot.cleanup === undefined) continue
+      slot.cleanup()
+      slot.cleanup = undefined
+    }
+  }
+
+  return { settle, tree, unmount }
 }
 
 /* ------------------------------------------------------------------------- */
@@ -266,6 +278,53 @@ function click(node: VNode): void {
   invoke()
 }
 
+/** Every `title` attribute in the tree, for tooltip assertions. */
+function titlesOf(root: VNode): string[] {
+  const found: string[] = []
+  const pending: unknown[] = [root]
+  while (pending.length > 0) {
+    const node = pending.pop()
+    if (Array.isArray(node)) {
+      pending.push(...node)
+      continue
+    }
+    if (!isVNode(node)) continue
+    if (typeof node.props.title === 'string') found.push(node.props.title)
+    pending.push(...node.children)
+  }
+  return found
+}
+
+/** Every node carrying one CSS class, in document order. */
+function nodesByClass(root: VNode, className: string): VNode[] {
+  const found: VNode[] = []
+  const visit = (node: unknown): void => {
+    if (Array.isArray(node)) {
+      for (const child of node) visit(child)
+      return
+    }
+    if (!isVNode(node)) return
+    if (typeof node.props.className === 'string' && node.props.className.split(' ').includes(className)) {
+      found.push(node)
+    }
+    for (const child of node.children) visit(child)
+  }
+  visit(root)
+  return found
+}
+
+/** The health badge of every rendered row. */
+function statusBadges(root: VNode): VNode[] {
+  return nodesByClass(root, 'axl-status')
+}
+
+/** The health badge of the only (or first) rendered row. */
+function statusBadge(root: VNode): VNode {
+  const badges = statusBadges(root)
+  if (badges.length === 0) throw new Error('missing status badge')
+  return badges[0] as VNode
+}
+
 function change(node: VNode, patch: { value?: string; checked?: boolean }): void {
   const handler = node.props.onChange
   if (typeof handler !== 'function') throw new Error('element has no change handler')
@@ -284,6 +343,16 @@ interface FakePoolState {
   configured: Set<string>
   /** A document exists but only overrides the strategy. */
   strategyOnly: boolean
+  /** Runtime status the view reports; undefined mimics a host without one. */
+  status?: PoolEndpointStatus[]
+  /** Telemetry the route serves; undefined mimics a host without telemetry. */
+  telemetry?: TelemetrySnapshot
+  /** Endpoint entities a probe snapshot reports. */
+  probeEndpoints?: Array<Record<string, unknown>>
+  /** Probe outcomes a probe snapshot reports; undefined means "recovered". */
+  probeResults?: Array<Record<string, unknown>>
+  /** When set, the probe route fails with this status/body. */
+  probeError?: { status: number; body: unknown }
 }
 
 interface FetchCall {
@@ -314,7 +383,7 @@ function respond(status: number, body: unknown): FakeResponse {
   }
 }
 
-function poolView(state: FakePoolState): PoolView {
+function poolView(state: FakePoolState, capabilities: readonly string[]): PoolView {
   return {
     version: POOL_DOCUMENT_VERSION,
     revision: state.revision,
@@ -327,7 +396,8 @@ function poolView(state: FakePoolState): PoolView {
     limits: POOL_LIMITS,
     warnings: [],
     strategyOnly: state.strategyOnly,
-    capabilities: ['probe', 'strategyOnly'],
+    ...(state.status === undefined ? {} : { status: state.status }),
+    capabilities,
   }
 }
 
@@ -335,6 +405,13 @@ interface FakeServerOptions {
   revision?: number
   endpoints?: PoolEndpoint[]
   strategyOnly?: boolean
+  /** Advertised capabilities; defaults to a current host. */
+  capabilities?: readonly string[]
+  status?: PoolEndpointStatus[]
+  telemetry?: TelemetrySnapshot
+  probeEndpoints?: Array<Record<string, unknown>>
+  probeResults?: Array<Record<string, unknown>>
+  probeError?: { status: number; body: unknown }
 }
 
 function installFakeServer(options: FakeServerOptions = {}): FakeServer {
@@ -344,7 +421,13 @@ function installFakeServer(options: FakeServerOptions = {}): FakeServer {
     endpoints: options.endpoints ?? [],
     configured: new Set<string>(),
     strategyOnly: options.strategyOnly ?? false,
+    status: options.status,
+    telemetry: options.telemetry,
+    probeEndpoints: options.probeEndpoints,
+    probeResults: options.probeResults,
+    probeError: options.probeError,
   }
+  const capabilities = options.capabilities ?? ['probe', 'probeAll', 'status', 'strategyOnly']
   const calls: FetchCall[] = []
 
   const applyDocument = (body: unknown): FakeResponse => {
@@ -358,8 +441,18 @@ function installFakeServer(options: FakeServerOptions = {}): FakeServer {
     // An empty document is the strategy-only override; ordering matters: this
     // mirrors the host's PoolService.resolve().
     state.strategyOnly = state.endpoints.length === 0
-    return respond(200, poolView(state))
+    return respond(200, poolView(state, capabilities))
   }
+
+  /** One probe response body, mirroring `{ ok, snapshot: { endpoints, probe } }`. */
+  const probeSnapshot = (probe: Array<Record<string, unknown>>): FakeResponse =>
+    respond(200, {
+      ok: true,
+      snapshot: {
+        ...(state.probeEndpoints === undefined ? {} : { endpoints: state.probeEndpoints }),
+        probe,
+      },
+    })
 
   async function fakeFetch(input: string, init?: RequestInit): Promise<FakeResponse> {
     const method = init?.method ?? 'GET'
@@ -368,9 +461,11 @@ function installFakeServer(options: FakeServerOptions = {}): FakeServer {
     calls.push({ url: input, method, body })
 
     if (input === '/api/anysearch-loop/pool') {
-      return method === 'POST' ? applyDocument(body) : respond(200, poolView(state))
+      return method === 'POST' ? applyDocument(body) : respond(200, poolView(state, capabilities))
     }
-    if (input === '/api/anysearch-loop/telemetry') return respond(404, {})
+    if (input === '/api/anysearch-loop/telemetry') {
+      return state.telemetry === undefined ? respond(404, {}) : respond(200, state.telemetry)
+    }
     if (input === '/api/anysearch-loop/key' && method === 'POST') {
       const payload = body as { ref?: string }
       const reference = payload.ref ?? ''
@@ -380,25 +475,44 @@ function installFakeServer(options: FakeServerOptions = {}): FakeServer {
         return respond(400, { fields: [{ path: 'ref', message: 'add the endpoint first' }] })
       }
       state.configured.add(reference)
-      return respond(200, poolView(state))
+      return respond(200, poolView(state, capabilities))
     }
     if (input === '/api/anysearch-loop/key/remove' && method === 'POST') {
       const payload = body as { ref?: string }
       state.configured.delete(payload.ref ?? '')
-      return respond(200, poolView(state))
+      return respond(200, poolView(state, capabilities))
     }
     if (input === '/api/anysearch-loop/probe' && method === 'POST') {
-      const payload = body as { endpointId?: string }
+      if (state.probeError !== undefined) return respond(state.probeError.status, state.probeError.body)
+      const payload = body as { endpointId?: string; all?: boolean }
+      // Batch mode mirrors the host: one call, targets chosen server-side.
+      if (payload.all === true) {
+        const targets = state.endpoints.filter(
+          (endpoint) => endpoint.enabled !== false && state.configured.has(endpoint.apiKeyEnv),
+        )
+        if (targets.length === 0) {
+          return respond(400, {
+            error: 'invalid',
+            fields: [{ path: 'all', message: 'no enabled endpoint has a configured API key' }],
+          })
+        }
+        return probeSnapshot(
+          state.probeResults ??
+            targets.map((endpoint) => ({
+              endpointId: endpoint.id,
+              recovered: true,
+              consumedQuota: true,
+              message: 'recovered',
+            })),
+        )
+      }
       const endpoint = state.endpoints.find((candidate) => candidate.id === payload.endpointId)
       if (endpoint === undefined) {
         return respond(400, { error: 'invalid', fields: [{ path: 'endpointId', message: 'is not configured in the pool document' }] })
       }
-      return respond(200, {
-        ok: true,
-        snapshot: {
-          probe: [{ endpointId: endpoint.id, recovered: true, consumedQuota: true, message: 'recovered' }],
-        },
-      })
+      return probeSnapshot(
+        state.probeResults ?? [{ endpointId: endpoint.id, recovered: true, consumedQuota: true, message: 'recovered' }],
+      )
     }
     return respond(404, {})
   }
@@ -406,11 +520,45 @@ function installFakeServer(options: FakeServerOptions = {}): FakeServer {
   return { calls, state, fetch: fakeFetch }
 }
 
+/** Telemetry snapshot with one endpoint entry, for badge-precedence tests. */
+function telemetrySnapshot(entries: EndpointTelemetry[]): TelemetrySnapshot {
+  let calls = 0
+  let succeeded = 0
+  for (const entry of entries) {
+    calls += entry.total
+    succeeded += entry.succeeded
+  }
+  return {
+    generatedAt: '2026-11-10T12:00:00.000Z',
+    endpoints: entries,
+    today: { day: '2026-11-10', calls, succeeded, failed: calls - succeeded },
+    totals: { calls, succeeded, failed: calls - succeeded, successRate: calls === 0 ? 1 : succeeded / calls },
+  }
+}
+
 /* ------------------------------------------------------------------------- */
 /* Tests                                                                      */
 /* ------------------------------------------------------------------------- */
 
 describe('settings page', () => {
+  /** Fake scheduler: mounting the page must never leave a real 60 s timer. */
+  const timers: { intervals: Array<{ handler: () => void; ms: number }>; cleared: unknown[] } = {
+    intervals: [],
+    cleared: [],
+  }
+
+  beforeEach(() => {
+    timers.intervals = []
+    timers.cleared = []
+    vi.stubGlobal('setInterval', (handler: () => void, ms?: number) => {
+      timers.intervals.push({ handler, ms: ms ?? 0 })
+      return 'interval-' + String(timers.intervals.length)
+    })
+    vi.stubGlobal('clearInterval', (handle: unknown) => {
+      timers.cleared.push(handle)
+    })
+  })
+
   afterEach(() => {
     vi.unstubAllGlobals()
   })
@@ -775,5 +923,272 @@ describe('settings page', () => {
     const probeButton = buttonByLabel(driver.tree(), '探活')
     expect(probeButton.props.disabled).toBe(true)
     expect(server.calls.some((call) => call.url === '/api/anysearch-loop/probe')).toBe(false)
+  })
+
+  it('probes every saved key with one batch POST and applies the snapshot', async () => {
+    const server = installFakeServer({
+      revision: 5,
+      endpoints: [
+        { id: 'k1', apiKeyEnv: 'ANYSEARCH_KEY_1' },
+        { id: 'k2', apiKeyEnv: 'ANYSEARCH_KEY_2' },
+      ],
+      probeEndpoints: [
+        {
+          id: 'k1',
+          enabled: true,
+          auth: 'credential',
+          health: 'exhausted',
+          consecutiveFailures: 1,
+          lastErrorAt: '2026-11-10T10:00:00.000Z',
+          lastErrorKind: 'quota_exhausted',
+        },
+        {
+          id: 'k2',
+          enabled: true,
+          auth: 'credential',
+          health: 'cooldown',
+          consecutiveFailures: 0,
+          cooldownUntil: '2026-11-10T10:01:00.000Z',
+        },
+      ],
+      probeResults: [
+        { endpointId: 'k1', recovered: false, errorCode: 'quota_exhausted', message: '402', consumedQuota: false },
+        { endpointId: 'k2', recovered: false, skipped: true, errorCode: 'rate_limited', message: 'busy', consumedQuota: false },
+      ],
+    })
+    server.state.configured.add('ANYSEARCH_KEY_1')
+    server.state.configured.add('ANYSEARCH_KEY_2')
+    vi.stubGlobal('fetch', server.fetch)
+    const driver = createPageDriver()
+    await driver.settle()
+
+    click(buttonByLabel(driver.tree(), '一键测活'))
+    await driver.settle()
+
+    // One POST, batch mode: the page never fans out one request per row.
+    const probes = server.calls.filter((call) => call.method === 'POST' && call.url === '/api/anysearch-loop/probe')
+    expect(probes).toHaveLength(1)
+    expect(probes[0]?.body).toEqual({ all: true })
+
+    const tree = driver.tree()
+    // The summary toast counts every outcome instead of hiding skipped rows.
+    expect(textOf(tree)).toContain('测活完成：成功 0 · 失败 1 · 跳过 1')
+    // The skipped row gets its own chip; the failed one keeps its code.
+    expect(textOf(tree)).toContain('探活未执行')
+    // Badges follow the probe snapshot: exhausted -> issue, cooldown -> watch.
+    const titles = titlesOf(tree)
+    expect(titles.some((title) => title.includes('额度已耗尽'))).toBe(true)
+    expect(titles.some((title) => title.includes('限流冷却中'))).toBe(true)
+    const badges = statusBadges(tree)
+    expect(badges).toHaveLength(2)
+    expect(badges[0]?.props['data-kind']).toBe('issue')
+    expect(badges[1]?.props['data-kind']).toBe('watch')
+    // A probe changes counters: the page refreshes the pool and telemetry views.
+    expect(
+      server.calls.filter((call) => call.method === 'GET' && call.url === '/api/anysearch-loop/pool').length,
+    ).toBeGreaterThanOrEqual(2)
+    expect(
+      server.calls.filter((call) => call.method === 'GET' && call.url === '/api/anysearch-loop/telemetry').length,
+    ).toBeGreaterThanOrEqual(2)
+  })
+
+  it('keeps the one-click probe disabled when the host lacks the batch mode', async () => {
+    const server = installFakeServer({
+      revision: 1,
+      endpoints: [{ id: 'k1', apiKeyEnv: 'ANYSEARCH_KEY_1' }],
+      capabilities: ['probe', 'strategyOnly'],
+    })
+    server.state.configured.add('ANYSEARCH_KEY_1')
+    vi.stubGlobal('fetch', server.fetch)
+    const driver = createPageDriver()
+    await driver.settle()
+
+    const button = buttonByLabel(driver.tree(), '一键测活')
+    expect(button.props.disabled).toBe(true)
+    expect(String(button.props.title)).toContain('当前宿主未加载批量测活接口')
+    expect(server.calls.some((call) => call.url === '/api/anysearch-loop/probe')).toBe(false)
+  })
+
+  it('keeps the one-click probe disabled while no saved key is configured', async () => {
+    const server = installFakeServer({
+      revision: 1,
+      endpoints: [{ id: 'k1', apiKeyEnv: 'ANYSEARCH_KEY_1' }],
+    })
+    vi.stubGlobal('fetch', server.fetch)
+    const driver = createPageDriver()
+    await driver.settle()
+
+    expect(buttonByLabel(driver.tree(), '一键测活').props.disabled).toBe(true)
+    expect(server.calls.some((call) => call.url === '/api/anysearch-loop/probe')).toBe(false)
+  })
+
+  it('badges follow the core status over call telemetry', async () => {
+    const server = installFakeServer({
+      revision: 3,
+      endpoints: [{ id: 'k1', apiKeyEnv: 'ANYSEARCH_KEY_1' }],
+      // The core latched an exhaustion; process telemetry still remembers the
+      // successes before it, and must not outvote the newer evidence.
+      status: [
+        {
+          endpointId: 'k1',
+          enabled: true,
+          auth: 'credential',
+          health: 'exhausted',
+          consecutiveFailures: 2,
+          lastErrorAt: '2026-11-10T10:00:00.000Z',
+          lastErrorKind: 'quota_exhausted',
+        },
+      ],
+      telemetry: telemetrySnapshot([
+        {
+          endpointId: 'k1',
+          total: 10,
+          succeeded: 10,
+          failed: 0,
+          consecutiveFailures: 0,
+          lastSuccessAt: '2026-11-10T09:00:00.000Z',
+          byCode: {},
+          recent: [],
+        },
+      ]),
+    })
+    server.state.configured.add('ANYSEARCH_KEY_1')
+    vi.stubGlobal('fetch', server.fetch)
+    const driver = createPageDriver()
+    await driver.settle()
+
+    const badge = statusBadge(driver.tree())
+    expect(badge.props['data-kind']).toBe('issue')
+    expect(textOf(badge)).toContain('异常')
+    expect(String(badge.props.title)).toContain('额度已耗尽')
+  })
+
+  it('badges follow a healthy core status over failing telemetry', async () => {
+    const server = installFakeServer({
+      revision: 3,
+      endpoints: [{ id: 'k1', apiKeyEnv: 'ANYSEARCH_KEY_1' }],
+      status: [
+        {
+          endpointId: 'k1',
+          enabled: true,
+          auth: 'credential',
+          health: 'healthy',
+          consecutiveFailures: 0,
+          lastSuccessAt: '2026-11-10T10:00:00.000Z',
+        },
+      ],
+      telemetry: telemetrySnapshot([
+        {
+          endpointId: 'k1',
+          total: 5,
+          succeeded: 1,
+          failed: 4,
+          consecutiveFailures: 4,
+          lastFailureAt: '2026-11-10T11:00:00.000Z',
+          lastErrorCode: 'timeout',
+          byCode: { timeout: 4 },
+          recent: [],
+        },
+      ]),
+    })
+    server.state.configured.add('ANYSEARCH_KEY_1')
+    vi.stubGlobal('fetch', server.fetch)
+    const driver = createPageDriver()
+    await driver.settle()
+
+    const badge = statusBadge(driver.tree())
+    expect(badge.props['data-kind']).toBe('healthy')
+    expect(String(badge.props.title)).toContain('上次成功')
+  })
+
+  it('applies the probe snapshot status to the probed row', async () => {
+    const server = installFakeServer({
+      revision: 3,
+      endpoints: [{ id: 'k1', apiKeyEnv: 'ANYSEARCH_KEY_1' }],
+      probeEndpoints: [
+        {
+          id: 'k1',
+          enabled: true,
+          auth: 'credential',
+          health: 'healthy',
+          consecutiveFailures: 0,
+          lastSuccessAt: '2026-11-10T10:00:00.000Z',
+        },
+      ],
+    })
+    server.state.configured.add('ANYSEARCH_KEY_1')
+    vi.stubGlobal('fetch', server.fetch)
+    const driver = createPageDriver()
+    await driver.settle()
+
+    // No status feed and no telemetry: nothing is proven yet.
+    expect(statusBadge(driver.tree()).props['data-kind']).toBe('idle')
+
+    click(buttonByLabel(driver.tree(), '探活'))
+    await driver.settle()
+
+    const badge = statusBadge(driver.tree())
+    expect(badge.props['data-kind']).toBe('healthy')
+    expect(String(badge.props.title)).toContain('上次成功')
+  })
+
+  it('reports a rejected batch probe through the shared probe error mapping', async () => {
+    const server = installFakeServer({
+      revision: 4,
+      endpoints: [{ id: 'k1', apiKeyEnv: 'ANYSEARCH_KEY_1' }],
+      probeError: {
+        status: 502,
+        body: { error: 'probe-failed', code: 'timeout', message: 'the probe round timed out' },
+      },
+    })
+    server.state.configured.add('ANYSEARCH_KEY_1')
+    vi.stubGlobal('fetch', server.fetch)
+    const driver = createPageDriver()
+    await driver.settle()
+
+    click(buttonByLabel(driver.tree(), '一键测活'))
+    await driver.settle()
+
+    // Same mapping as the single-row probe: `probeFailed · code · detail`.
+    const text = textOf(driver.tree())
+    expect(text).toContain('探测失败 · timeout · the probe round timed out')
+    // A failed round proves nothing about the rows: no chip is attached.
+    expect(text).not.toContain('上次探活')
+  })
+
+  it('creates exactly one visibility-aware poll and refreshes both views on tick', async () => {
+    const server = installFakeServer({
+      revision: 2,
+      endpoints: [{ id: 'k1', apiKeyEnv: 'ANYSEARCH_KEY_1' }],
+    })
+    server.state.configured.add('ANYSEARCH_KEY_1')
+    vi.stubGlobal('fetch', server.fetch)
+    const driver = createPageDriver()
+    await driver.settle()
+
+    const getCount = (url: string): number =>
+      server.calls.filter((call) => call.method === 'GET' && call.url === url).length
+
+    // Mount fetched once; the poll is the only interval and it is 60 s.
+    expect(getCount('/api/anysearch-loop/pool')).toBe(1)
+    expect(getCount('/api/anysearch-loop/telemetry')).toBe(1)
+    expect(timers.intervals).toHaveLength(1)
+    expect(timers.intervals[0]?.ms).toBe(60_000)
+
+    timers.intervals[0]?.handler()
+    await driver.settle()
+    expect(getCount('/api/anysearch-loop/pool')).toBe(2)
+    expect(getCount('/api/anysearch-loop/telemetry')).toBe(2)
+
+    // A hidden document costs nothing, even when the interval still runs.
+    vi.stubGlobal('document', { visibilityState: 'hidden' })
+    timers.intervals[0]?.handler()
+    await driver.settle()
+    expect(getCount('/api/anysearch-loop/pool')).toBe(2)
+    expect(getCount('/api/anysearch-loop/telemetry')).toBe(2)
+
+    // Unmount clears the poll instead of leaving it behind.
+    driver.unmount()
+    expect(timers.cleared).toHaveLength(1)
   })
 })

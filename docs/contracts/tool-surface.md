@@ -20,7 +20,7 @@ Parameters: `domains?` (up to 5). Free operation; may use quota-exhausted endpoi
 
 ## Tool timeouts
 
-All four tools advertise a cooperative `timeoutMs` of `60_000` (`ANYSEARCH_TOOL_TIMEOUT_MS`, `ANYSEARCH_QUOTA_TOOL_TIMEOUT_MS`). The network layers stay strictly smaller: connect timeout < per-request timeout < `pool.operationBudgetMs` < tool timeout. A recovery probe is a real search call bounded by `pool.operationBudgetMs`, and the number of probes per round is bounded by `recovery.maxProbesPerRound`.
+All four tools advertise a cooperative `timeoutMs` of `60_000` (`ANYSEARCH_TOOL_TIMEOUT_MS`, `ANYSEARCH_QUOTA_TOOL_TIMEOUT_MS`). The network layers stay strictly smaller: connect timeout < per-request timeout < `pool.operationBudgetMs` < tool timeout. A recovery probe is a real search call bounded by `pool.operationBudgetMs`. An automatic/pool round is additionally bounded by `recovery.maxProbesPerRound`; an explicit `endpointIds` batch round (settings page "一键测活", host failure watchdog) ignores that cap and is bounded by its own list length and `recovery.maxProbeConcurrency` instead.
 
 ## New tool: `anysearch_quota`
 

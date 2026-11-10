@@ -20,7 +20,7 @@ All nested payloads are JSON strings to keep the ABI stable and lossless; the bi
 | `getSubDomains(domainsJson, credentialsJson, requestId)` | string array + credential map | `SubDomainsResult` JSON |
 | `batchSearch(itemsJson, credentialsJson, requestId)` | `BatchItem[]` + credential map | `BatchResult` JSON |
 | `quotaSnapshot(optionsJson, credentialsJson, requestId)` | `QuotaSnapshotRequest` + credential map | `QuotaSnapshot` JSON |
-| `probe(optionsJson, credentialsJson, requestId)` | `QuotaSnapshotRequest` + credential map | `QuotaSnapshot` JSON with probe results |
+| `probe(optionsJson, credentialsJson, requestId)` | `QuotaSnapshotRequest` + credential map | `ProbeResult[]` JSON (bare array; the adapter reads snapshots through `quotaSnapshot`) |
 | `cancel(requestId)` | request id | void |
 | `warnings()` | — | `string[]` (config/runtime warnings, never secrets) |
 | `coreVersion()` | — | crate version string |
@@ -66,10 +66,21 @@ Codes: `aborted`, `invalid_request`, `auth_failed`, `quota_exhausted`, `rate_lim
 
 `quotaSnapshot` returns an optional `warnings: string[]` (for example, same-account daily quota mismatch normalized to the minimum). It never contains secrets or query text.
 
-`quotaSnapshot` options are `{ endpointId?: string; probe?: boolean; force?: boolean }`, and `probe` takes the same options. `force` is meaningful only with a targeted `probe: true` call:
+`quotaSnapshot` options are `{ endpointId?: string; endpointIds?: string[]; probe?: boolean; force?: boolean }`, and `probe` takes the same options. `endpointId` and `endpointIds` are mutually exclusive (`invalid_request`); `endpointIds` has 1..32 entries, each trimmed, non-empty and at most 64 characters, with duplicates collapsed preserving order, and every id must be configured (`invalid_request` naming `endpointIds[i]`). `quotaSnapshot` probes only with `probe: true`; `probe` always runs one round.
 
-- automatic/pool probe (`endpointId` absent): only non-healthy endpoints are considered;
+`force` is meaningful only with a targeted `probe: true` call:
+
+- automatic/pool probe (`endpointId`/`endpointIds` absent): only non-healthy endpoints are considered;
 - targeted forced probe (`endpointId` + `probe: true` + `force: true`): the named endpoint is attempted even when it is healthy, `auth_failed`, cooling down, or recently probed. Disabled endpoints, an occupied probe round, and exhausted budget return a `skipped: true` result instead of an empty array.
+
+An explicit `endpointIds` list is a manual selection:
+
+- it probes exactly those endpoints in one round, keeps the requested order, and always returns one result per requested id (duplicates collapsed to their first occurrence);
+- every listed endpoint is forced: healthy, `auth_failed`, cooling down and the 60s minimum interval are bypassed, and `maxProbesPerRound` is ignored;
+- a disabled endpoint returns `skipped: true` with `invalid_request` and sends no request;
+- probes run with bounded concurrency `recovery.maxProbeConcurrency` (default 3, 1..8), and each still acquires the global permit and its per-endpoint token bucket;
+- a busy probe round marks every requested id `skipped` (`rate_limited`, "another probe is already in progress"); an exhausted budget or cancellation marks the remaining ids `skipped` (`rate_limited`/`aborted`);
+- cost semantics are unchanged (see "## Probe").
 
 A successful forced probe clears the endpoint's process-lifetime `auth_failed` latch.
 
@@ -91,3 +102,5 @@ The adapter registers `exec.signal` with `core.cancel(requestId)`. The core uses
 ## Probe
 
 `probe` must acquire the same global semaphore and per-endpoint token bucket as normal operations. It is bounded by the operation budget and never bypasses rate limiting. A targeted forced probe additionally bypasses the recovery-health filters and the 60s minimum probe interval; it still serializes against other probe rounds and returns a skipped result when the global round is busy.
+
+An explicit `endpointIds` batch round has the same guarantees: one probe round, `recovery.maxProbeConcurrency` probes at a time, ordered results, forced per-endpoint semantics (health, `auth_failed`, cooldown and the minimum interval ignored, `maxProbesPerRound` ignored), and `skipped: true` for disabled, busy-round and budget/cancellation cases. A successful non-empty probe consumes one chargeable call; failures and 402 consume none. Probes never enter the host daily call counters.

@@ -112,6 +112,11 @@ pub struct BatchItemInput {
 pub struct QuotaOptions {
     /// Restrict the snapshot to one endpoint.
     pub endpoint_id: Option<String>,
+    /// Probe exactly these endpoints in one batch round (mutually exclusive
+    /// with `endpoint_id`). An explicit list is a manual selection: every listed
+    /// endpoint is attempted regardless of its health or probe interval, and the
+    /// engine runs the batch with bounded concurrency.
+    pub endpoint_ids: Vec<String>,
     /// Actively probe exhausted endpoints.
     pub probe: bool,
     /// Bypass the configured probe mode (manual probe).
@@ -376,10 +381,58 @@ pub fn validate_quota_options(value: &Value) -> CoreResult<QuotaOptions> {
             Some(trimmed.to_owned())
         }
     };
+    let endpoint_ids = match object.get("endpointIds") {
+        None | Some(Value::Null) => Vec::new(),
+        Some(value) => {
+            let items = value.as_array().ok_or_else(|| {
+                CoreError::invalid_request("quota options: endpointIds must be an array")
+            })?;
+            if items.is_empty() {
+                return Err(CoreError::invalid_request(
+                    "quota options: endpointIds must not be empty",
+                ));
+            }
+            if items.len() > crate::config::MAX_ENDPOINTS {
+                return Err(CoreError::invalid_request(
+                    "quota options: endpointIds has too many entries",
+                ));
+            }
+            let mut ids: Vec<String> = Vec::with_capacity(items.len());
+            let mut seen: std::collections::BTreeSet<String> = std::collections::BTreeSet::new();
+            for item in items {
+                let raw = item.as_str().ok_or_else(|| {
+                    CoreError::invalid_request("quota options: endpointIds must contain strings")
+                })?;
+                let trimmed = raw.trim();
+                if trimmed.is_empty() {
+                    return Err(CoreError::invalid_request(
+                        "quota options: endpointIds must not contain blank values",
+                    ));
+                }
+                if trimmed.chars().count() > crate::config::MAX_ENDPOINT_ID_CHARS {
+                    return Err(CoreError::invalid_request(
+                        "quota options: endpointIds contains an id that is too long",
+                    ));
+                }
+                // Duplicates are collapsed (first occurrence wins): a caller that
+                // names one endpoint twice must not probe it twice.
+                if seen.insert(trimmed.to_owned()) {
+                    ids.push(trimmed.to_owned());
+                }
+            }
+            ids
+        }
+    };
+    if endpoint_id.is_some() && !endpoint_ids.is_empty() {
+        return Err(CoreError::invalid_request(
+            "quota options: endpointId and endpointIds are mutually exclusive",
+        ));
+    }
     let probe = optional_bool(object, "probe", "quota options: probe")?.unwrap_or(false);
     let force = optional_bool(object, "force", "quota options: force")?.unwrap_or(false);
     Ok(QuotaOptions {
         endpoint_id,
+        endpoint_ids,
         probe,
         force,
     })

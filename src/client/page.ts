@@ -3,7 +3,8 @@
  *
  * Receives the shell-provided React (never captured at module scope) and the
  * client context through props. All data access goes through the plugin's own
- * same-origin routes; the page has no polling timers.
+ * same-origin routes. The only timer is one 60 s status refresh that is skipped
+ * while a save/probe runs or the document is hidden.
  */
 
 import {
@@ -11,6 +12,7 @@ import {
   POOL_STRATEGIES,
   validatePoolDocument,
   type PoolEndpoint,
+  type PoolEndpointStatus,
   type PoolFieldError,
   type PoolStrategy,
   type PoolView,
@@ -21,16 +23,29 @@ import { nextIdentity } from './identity.js'
 import { createNoticeView, type Notice as NoticeItem } from './notice.js'
 import {
   formatTime,
-  healthOf,
   nextUid,
+  statusOf,
   strategyLabel,
   toEndpoints,
   toRows,
   type KeyDraft,
   type Row,
+  type StatusKind,
+  type StatusView,
 } from './fields.js'
 
 type Tone = 'success' | 'error' | 'warning' | 'info'
+
+/** Status-poll period; the only timer the browser half ever creates. */
+const STATUS_POLL_MS = 60_000
+
+/**
+ * The smallest `document` surface the poll needs.
+ *
+ * Declared locally because the browser half has no DOM typings and must stay
+ * importable in Node, where `document` does not exist.
+ */
+declare const document: { visibilityState?: string } | undefined
 
 /** Structural subset of one `ProbeResult` inside a quota snapshot. */
 interface ProbeOutcome {
@@ -40,6 +55,60 @@ interface ProbeOutcome {
   errorCode?: unknown
   message?: unknown
   consumedQuota?: unknown
+}
+
+/** Structural subset of one `EndpointQuota` inside a quota snapshot. */
+interface SnapshotEndpoint {
+  id?: unknown
+  enabled?: unknown
+  auth?: unknown
+  health?: unknown
+  consecutiveFailures?: unknown
+  lastSuccessAt?: unknown
+  lastErrorAt?: unknown
+  lastErrorKind?: unknown
+  cooldownUntil?: unknown
+  latencyEwmaMs?: unknown
+}
+
+/** Health values `PoolEndpointStatus` accepts. */
+const STATUS_HEALTH: readonly string[] = ['healthy', 'cooldown', 'circuit-open', 'auth-failed', 'exhausted']
+/** Credential states `PoolEndpointStatus` accepts. */
+const STATUS_AUTH: readonly string[] = ['anonymous', 'credential', 'unavailable']
+
+/**
+ * Map one probe-snapshot endpoint to the badge status shape.
+ *
+ * The response is untrusted like every other HTTP body: an entry with an
+ * unknown health or credential state is skipped instead of being shown as a
+ * state the page cannot interpret.
+ */
+function snapshotStatus(entry: SnapshotEndpoint): PoolEndpointStatus | undefined {
+  const id = entry.id
+  const health = entry.health
+  const auth = entry.auth
+  if (typeof id !== 'string' || id.length === 0) return undefined
+  if (typeof health !== 'string' || !STATUS_HEALTH.includes(health)) return undefined
+  if (typeof auth !== 'string' || !STATUS_AUTH.includes(auth)) return undefined
+  return {
+    endpointId: id,
+    enabled: entry.enabled !== false,
+    auth: auth as PoolEndpointStatus['auth'],
+    health: health as PoolEndpointStatus['health'],
+    consecutiveFailures: typeof entry.consecutiveFailures === 'number' ? entry.consecutiveFailures : 0,
+    ...(typeof entry.lastSuccessAt === 'string' ? { lastSuccessAt: entry.lastSuccessAt } : {}),
+    ...(typeof entry.lastErrorAt === 'string' ? { lastErrorAt: entry.lastErrorAt } : {}),
+    ...(typeof entry.lastErrorKind === 'string' ? { lastErrorKind: entry.lastErrorKind } : {}),
+    ...(typeof entry.cooldownUntil === 'string' ? { cooldownUntil: entry.cooldownUntil } : {}),
+    ...(typeof entry.latencyEwmaMs === 'number' ? { latencyEwmaMs: entry.latencyEwmaMs } : {}),
+  }
+}
+
+/** Substitute `{name}` placeholders; the locale service may not interpolate. */
+function fill(template: string, vars: Record<string, string>): string {
+  let text = template
+  for (const [name, value] of Object.entries(vars)) text = text.split('{' + name + '}').join(value)
+  return text
 }
 
 /** Minimal structural view of the shell-provided React. */
@@ -98,6 +167,15 @@ export function createSettingsPage(React: ReactLike): (props: Record<string, unk
     const [pendingCancel, setPendingCancel] = React.useState<string>('')
     /** Row id whose recovery probe is in flight (at most one at a time). */
     const [probingId, setProbingId] = React.useState('')
+    /** True while the one-click batch probe is running. */
+    const [probingAll, setProbingAll] = React.useState(false)
+    /**
+     * Status learned from a probe response in this session.
+     *
+     * A probe is the newest evidence there is, so its per-endpoint status wins
+     * over the last `GET /pool` snapshot until the next refresh replaces it.
+     */
+    const [statusOverride, setStatusOverride] = React.useState<Record<string, PoolEndpointStatus>>({})
 
     const notify = (tone: Tone, message: string): void => {
       setBannerTone(tone)
@@ -131,6 +209,7 @@ export function createSettingsPage(React: ReactLike): (props: Record<string, unk
           endpoints: next.endpoints,
           refs: next.refs,
           warnings: next.warnings,
+          status: next.status,
           capabilities: next.capabilities,
         }
       })
@@ -170,6 +249,33 @@ export function createSettingsPage(React: ReactLike): (props: Record<string, unk
         .then((snapshot) => setTelemetry(snapshot))
         .catch(() => setTelemetry(undefined))
     }
+
+    /**
+     * Latest in-flight state for the single status poll.
+     *
+     * The interval closure must survive re-renders (one interval per render
+     * would leak timers), so the guard and the refresh callback are read from
+     * this stable holder instead of a stale render snapshot.
+     */
+    const poll = React.useMemo(() => ({ busy: false, tick: (): void => undefined }), [])
+    poll.busy = saving || savingUid !== '' || probingAll || probingId !== ''
+    poll.tick = refresh
+
+    /**
+     * The only timer in the browser half: a 60 s status refresh.
+     *
+     * Skipped while a save/probe is in flight (that flow refreshes itself) and
+     * while the document is hidden, so a background tab costs nothing. The
+     * cleanup clears it; there is no other timer and no event stream.
+     */
+    React.useEffect(() => {
+      const handle = setInterval(() => {
+        if (poll.busy) return
+        if (typeof document !== 'undefined' && document.visibilityState === 'hidden') return
+        poll.tick()
+      }, STATUS_POLL_MS)
+      return () => clearInterval(handle)
+    }, [])
 
     const validation = React.useMemo(() => {
       const result = validatePoolDocument({
@@ -217,6 +323,34 @@ export function createSettingsPage(React: ReactLike): (props: Record<string, unk
     const strategyOnly = view !== undefined && view.strategyOnly === true
     /** Older hosts do not expose the probe route/capability; keep the action disabled. */
     const supportsProbe = view !== undefined && view.capabilities?.includes('probe') === true
+    /** Batch probing needs the `{ all: true }` mode of the same route. */
+    const supportsProbeAll = view !== undefined && view.capabilities?.includes('probeAll') === true
+
+    /**
+     * Per-endpoint runtime status: the last `GET /pool` snapshot overlaid with
+     * whatever a probe response in this session proved most recently.
+     */
+    const statusById = React.useMemo(() => {
+      const map = new Map<string, PoolEndpointStatus>()
+      if (view !== undefined && view.status !== undefined) {
+        for (const entry of view.status) map.set(entry.endpointId, entry)
+      }
+      for (const [id, entry] of Object.entries(statusOverride)) map.set(id, entry)
+      return map
+    }, [view, statusOverride])
+
+    /** Rows the host would actually probe: saved, enabled and holding a key. */
+    const probeAllTargets = React.useMemo(() => {
+      let count = 0
+      for (const row of rows) {
+        const persisted = persistedById.get(row.id)
+        if (persisted === undefined || !persisted.enabled) continue
+        if (refState.get(row.apiKeyEnv) === true) count += 1
+      }
+      return count
+    }, [rows, persistedById, refState])
+
+    const canProbeAll = supportsProbeAll && probeAllTargets > 0
 
     const telemetryByEndpoint = React.useMemo(() => {
       const map = new Map<string, EndpointTelemetry>()
@@ -225,20 +359,73 @@ export function createSettingsPage(React: ReactLike): (props: Record<string, unk
       return map
     }, [telemetry])
 
+    /** Localized badge label; the existing keys keep the page wording stable. */
+    const statusLabel = (kind: StatusKind): string =>
+      kind === 'stopped'
+        ? t('disabled')
+        : kind === 'missing'
+          ? t('notConfiguredShort')
+          : kind === 'issue'
+            ? t('issue')
+            : kind === 'watch'
+              ? t('watch')
+              : kind === 'idle'
+                ? t('idle')
+                : t('healthy')
+
+    const statusColor = (kind: StatusKind): string =>
+      kind === 'issue'
+        ? 'var(--axl-bad)'
+        : kind === 'watch' || kind === 'missing'
+          ? 'var(--axl-warn)'
+          : kind === 'healthy'
+            ? 'var(--axl-ok)'
+            : 'var(--axl-muted)'
+
+    /** Localize a detail token; an unknown code (e.g. `rate_limited`) is shown as-is. */
+    const statusDetailLabel = (detail: string): string =>
+      detail === 'auth_failed'
+        ? t('statusAuthFailed')
+        : detail === 'quota_exhausted'
+          ? t('statusExhausted')
+          : detail === 'circuit_open'
+            ? t('statusCircuit')
+            : detail === 'cooldown'
+              ? t('statusCooldown')
+              : detail === 'lastSuccess'
+                ? t('lastSuccess')
+                : detail === 'lastFailure'
+                  ? t('lastFailure')
+                  : detail
+
+    /** Tooltip text: why this kind, and when it happened. */
+    const statusTitle = (badge: StatusView): string => {
+      const parts: string[] = []
+      const detail = statusDetailLabel(badge.detail)
+      if (detail.length > 0) parts.push(detail)
+      if (badge.at !== undefined) parts.push(formatTime(badge.at))
+      return parts.join(' · ')
+    }
+
     const overview = React.useMemo(() => {
       let enabled = 0
       for (const row of rows) if (row.enabled) enabled += 1
       let issues = 0
       for (const row of rows) {
-        const health = healthOf(telemetryByEndpoint.get(row.id), refState.get(row.apiKeyEnv) === true, row.enabled)
-        if (health === 'issue') issues += 1
+        const badge = statusOf(
+          statusById.get(row.id),
+          telemetryByEndpoint.get(row.id),
+          refState.get(row.apiKeyEnv) === true,
+          row.enabled,
+        )
+        if (badge.kind === 'issue') issues += 1
       }
       const today = telemetry === undefined ? undefined : telemetry.today
       const calls = today === undefined ? 0 : today.calls
       const successRate =
         today === undefined || today.calls === 0 ? undefined : today.succeeded / today.calls
       return { keys: rows.length, enabled, issues, calls, successRate }
-    }, [rows, telemetryByEndpoint, telemetry, refState])
+    }, [rows, statusById, telemetryByEndpoint, telemetry, refState])
 
     const markKeyDraft = (uid: string, patch: Partial<KeyDraft>): void => {
       setDrafts((current) => {
@@ -454,6 +641,79 @@ export function createSettingsPage(React: ReactLike): (props: Record<string, unk
       })()
     }
 
+    /** Merge per-endpoint status from a probe snapshot into the session override. */
+    const applySnapshotStatus = (entries: readonly SnapshotEndpoint[]): void => {
+      const found = new Map<string, PoolEndpointStatus>()
+      for (const entry of entries) {
+        const status = snapshotStatus(entry)
+        if (status !== undefined) found.set(status.endpointId, status)
+      }
+      if (found.size === 0) return
+      setStatusOverride((current) => {
+        const next = { ...current }
+        for (const [id, status] of found) next[id] = status
+        return next
+      })
+    }
+
+    /** Translate one probe result into the chip/toast text and tone. */
+    const describeProbe = (result: ProbeOutcome | undefined): { tone: Tone; text: string } => {
+      if (result === undefined) return { tone: 'warning', text: t('probeEmptyResult') }
+      const code = typeof result.errorCode === 'string' ? result.errorCode : ''
+      const detail = typeof result.message === 'string' ? result.message : ''
+      if (result.skipped === true) {
+        return {
+          tone: 'warning',
+          text: [t('probeSkipped'), code, detail].filter((part) => part.length > 0).join(' · ') || t('probeSkipped'),
+        }
+      }
+      const recovered = result.recovered === true
+      const consumed = result.consumedQuota === true
+      if (recovered) {
+        return { tone: 'success', text: t('probeRecovered') + ' · ' + t(consumed ? 'probeConsumed' : 'probeFree') }
+      }
+      return {
+        tone: 'error',
+        text: [t('probeNotRecovered'), code, detail, t(consumed ? 'probeConsumed' : 'probeFree')]
+          .filter((part) => part.length > 0)
+          .join(' · '),
+      }
+    }
+
+    /** Map a failed probe response to the message the page shows (both modes). */
+    const probeFailure = async (response: { status: number; json(): Promise<unknown> }): Promise<string> => {
+      const payload = (await response.json().catch(() => ({}))) as {
+        fields?: PoolFieldError[]
+        message?: unknown
+        code?: unknown
+        error?: unknown
+      }
+      const fields = payload.fields === undefined ? [] : payload.fields
+      const code = typeof payload.code === 'string' ? payload.code : ''
+      const detail =
+        fields.map((field) => field.message).join('; ') ||
+        (typeof payload.message === 'string' ? payload.message : '')
+      if (response.status === 404 || response.status === 501) return t('probeUnsupported')
+      if (payload.error === 'credential-missing') return t('probeCredentialMissing')
+      return [t('probeFailed'), code, detail].filter((part) => part.length > 0).join(' · ') || t('probeFailed')
+    }
+
+    /** Attach batch outcomes to their cards as "last probe" chips. */
+    const applyProbeChips = (results: readonly ProbeOutcome[]): void => {
+      const uidById = new Map<string, string>()
+      for (const row of rows) uidById.set(row.id, row.uid)
+      const at = new Date().toISOString()
+      const chips: Record<string, { tone: Tone; text: string; at: string }> = {}
+      for (const result of results) {
+        if (typeof result.endpointId !== 'string') continue
+        const uid = uidById.get(result.endpointId)
+        if (uid === undefined) continue
+        const described = describeProbe(result)
+        chips[uid] = { tone: described.tone, text: described.text, at }
+      }
+      setLastProbe((current) => ({ ...current, ...chips }))
+    }
+
     /**
      * Run one recovery probe for a persisted endpoint.
      *
@@ -462,7 +722,7 @@ export function createSettingsPage(React: ReactLike): (props: Record<string, unk
      * (the API returns the authoritative snapshot; it never returns key material).
      */
     const probeEndpoint = (row: Row): void => {
-      if (probingId !== '' || !persistedById.has(row.id)) return
+      if (probingId !== '' || probingAll || !persistedById.has(row.id)) return
       if (!supportsProbe) {
         notify('warning', t('probeUnsupported'))
         return
@@ -470,66 +730,28 @@ export function createSettingsPage(React: ReactLike): (props: Record<string, unk
       clearNotice()
       setProbingId(row.id)
       void (async () => {
-        let message: string
-        let tone: Tone = 'error'
+        let described: { tone: Tone; text: string } = { tone: 'error', text: t('probeFailed') }
         try {
           const response = await fetch('/api/anysearch-loop/probe', {
             method: 'POST',
             headers: { 'content-type': 'application/json', accept: 'application/json' },
             body: JSON.stringify({ endpointId: row.id }),
           })
-          const payload = (await response.json().catch(() => ({}))) as {
-            snapshot?: { probe?: ProbeOutcome[] }
-            fields?: PoolFieldError[]
-            message?: unknown
-            code?: unknown
-            error?: unknown
-          }
           if (!response.ok) {
-            const fields = payload.fields === undefined ? [] : payload.fields
-            const code = typeof payload.code === 'string' ? payload.code : ''
-            const detail =
-              fields.map((field) => field.message).join('; ') ||
-              (typeof payload.message === 'string' ? payload.message : '')
-            if (response.status === 404 || response.status === 501) throw new Error(t('probeUnsupported'))
-            if (payload.error === 'credential-missing') throw new Error(t('probeCredentialMissing'))
-            throw new Error(
-              [t('probeFailed'), code, detail]
-                .filter((part) => part.length > 0)
-                .join(' · ') || t('probeFailed'),
-            )
-          }
-          const results = payload.snapshot === undefined || payload.snapshot.probe === undefined ? [] : payload.snapshot.probe
-          const result = results.find((entry) => entry.endpointId === row.id)
-          if (result === undefined) {
-            message = t('probeEmptyResult')
-            tone = 'warning'
-          } else if (result.skipped === true) {
-            const code = typeof result.errorCode === 'string' ? result.errorCode : ''
-            const detail = typeof result.message === 'string' ? result.message : ''
-            message =
-              [t('probeSkipped'), code, detail].filter((part) => part.length > 0).join(' · ') || t('probeSkipped')
-            tone = 'warning'
+            described = { tone: 'error', text: await probeFailure(response) }
           } else {
-            const recovered = result.recovered === true
-            const consumed = result.consumedQuota === true
-            const code = typeof result.errorCode === 'string' ? result.errorCode : ''
-            const detail = typeof result.message === 'string' ? result.message : ''
-            message = recovered
-              ? t('probeRecovered') + ' · ' + t(consumed ? 'probeConsumed' : 'probeFree')
-              : [
-                  t('probeNotRecovered'),
-                  code,
-                  detail,
-                  t(consumed ? 'probeConsumed' : 'probeFree'),
-                ]
-                  .filter((part) => part.length > 0)
-                  .join(' · ')
-            tone = recovered ? 'success' : 'error'
+            const payload = (await response.json().catch(() => ({}))) as {
+              snapshot?: { probe?: ProbeOutcome[]; endpoints?: SnapshotEndpoint[] }
+            }
+            const snapshot = payload.snapshot
+            const results = snapshot === undefined || snapshot.probe === undefined ? [] : snapshot.probe
+            if (snapshot !== undefined && snapshot.endpoints !== undefined) {
+              applySnapshotStatus(snapshot.endpoints)
+            }
+            described = describeProbe(results.find((entry) => entry.endpointId === row.id))
           }
         } catch (error) {
-          message = error instanceof Error ? error.message : String(error)
-          tone = 'error'
+          described = { tone: 'error', text: error instanceof Error ? error.message : String(error) }
         } finally {
           setProbingId('')
         }
@@ -538,8 +760,76 @@ export function createSettingsPage(React: ReactLike): (props: Record<string, unk
         refresh()
         setLastProbe((current) => ({
           ...current,
-          [row.uid]: { tone, text: message, at: new Date().toISOString() },
+          [row.uid]: { tone: described.tone, text: described.text, at: new Date().toISOString() },
         }))
+        notify(described.tone, described.text)
+      })()
+    }
+
+    /**
+     * Probe every saved, enabled endpoint that holds a configured key.
+     *
+     * One POST with `{ all: true }`: the host selects the targets, bounds the
+     * concurrency and returns a single snapshot, so the page never fans out N
+     * requests and never guesses which rows qualify.
+     */
+    const probeAll = (): void => {
+      if (probingAll || probingId !== '' || saving || savingUid !== '') return
+      if (!supportsProbeAll) {
+        notify('warning', t('probeAllUnsupported'))
+        return
+      }
+      if (!canProbeAll) {
+        notify('warning', t('probeAllNoTarget'))
+        return
+      }
+      clearNotice()
+      setProbingAll(true)
+      void (async () => {
+        let message = t('probeFailed')
+        let tone: Tone = 'error'
+        try {
+          const response = await fetch('/api/anysearch-loop/probe', {
+            method: 'POST',
+            headers: { 'content-type': 'application/json', accept: 'application/json' },
+            body: JSON.stringify({ all: true }),
+          })
+          if (!response.ok) {
+            message = await probeFailure(response)
+          } else {
+            const payload = (await response.json().catch(() => ({}))) as {
+              snapshot?: { probe?: ProbeOutcome[]; endpoints?: SnapshotEndpoint[] }
+            }
+            const snapshot = payload.snapshot
+            const results = snapshot === undefined || snapshot.probe === undefined ? [] : snapshot.probe
+            if (snapshot !== undefined && snapshot.endpoints !== undefined) {
+              applySnapshotStatus(snapshot.endpoints)
+            }
+            if (results.length === 0) {
+              // Never report "0 ok" for a round that did not actually run.
+              message = t('probeEmptyResult')
+              tone = 'warning'
+            } else {
+              let ok = 0
+              let fail = 0
+              let skip = 0
+              for (const result of results) {
+                if (result.skipped === true) skip += 1
+                else if (result.recovered === true) ok += 1
+                else fail += 1
+              }
+              message = fill(t('probeAllDone'), { ok: String(ok), fail: String(fail), skip: String(skip) })
+              tone = fail > 0 ? 'error' : skip > 0 ? 'warning' : 'success'
+            }
+            applyProbeChips(results)
+          }
+        } catch (error) {
+          message = error instanceof Error ? error.message : String(error)
+          tone = 'error'
+        } finally {
+          setProbingAll(false)
+        }
+        refresh()
         notify(tone, message)
       })()
     }
@@ -680,6 +970,18 @@ export function createSettingsPage(React: ReactLike): (props: Record<string, unk
         {
           type: 'button',
           className: 'axl-btn',
+          'data-batch': '1',
+          disabled: !canProbeAll || saving || savingUid !== '' || probingAll || probingId !== '',
+          title: supportsProbeAll ? t('probeAllCost') : t('probeAllUnsupported'),
+          onClick: probeAll,
+        },
+        probingAll ? t('probingAll') : t('probeAll'),
+      ),
+      h(
+        'button',
+        {
+          type: 'button',
+          className: 'axl-btn',
           onClick: () => {
             if (view !== undefined) adopt(view)
           },
@@ -706,27 +1008,10 @@ export function createSettingsPage(React: ReactLike): (props: Record<string, unk
       if (row === undefined) continue
       const configured = refState.get(row.apiKeyEnv) === true
       const entry = telemetryByEndpoint.get(row.id)
-      const health = healthOf(entry, configured, row.enabled)
-      const healthLabel =
-        health === 'stopped'
-          ? t('disabled')
-          : health === 'missing'
-            ? t('notConfiguredShort')
-            : health === 'issue'
-              ? t('issue')
-              : health === 'watch'
-                ? t('watch')
-                : health === 'idle'
-                  ? t('idle')
-                  : t('healthy')
-      const healthColor =
-        health === 'issue'
-          ? 'var(--axl-bad)'
-          : health === 'watch' || health === 'missing'
-            ? 'var(--axl-warn)'
-            : health === 'healthy'
-              ? 'var(--axl-ok)'
-              : 'var(--axl-muted)'
+      const badge = statusOf(statusById.get(row.id), entry, configured, row.enabled)
+      const healthLabel = statusLabel(badge.kind)
+      const healthColor = statusColor(badge.kind)
+      const badgeTitle = statusTitle(badge)
       const isOpen = expanded === row.uid
       const draft = drafts[row.uid]
 
@@ -974,9 +1259,17 @@ export function createSettingsPage(React: ReactLike): (props: Record<string, unk
                   { className: 'axl-summary-meta' },
                   h(
                     'span',
-                    { className: 'axl-badge', style: { borderColor: healthColor } },
+                    {
+                      className: 'axl-badge axl-status',
+                      'data-kind': badge.kind,
+                      style: { borderColor: healthColor },
+                      title: badgeTitle.length === 0 ? undefined : badgeTitle,
+                    },
                     h('span', { className: 'axl-dot', style: { background: healthColor }, 'aria-hidden': 'true' }),
                     healthLabel,
+                    badge.at === undefined
+                      ? null
+                      : h('span', { className: 'axl-status-detail' }, formatTime(badge.at)),
                   ),
                   configured ? null : h('span', { className: 'axl-badge' }, t('notConfiguredShort')),
                   rowHasChanges ? h('span', { className: 'axl-unsaved' }, t('unsaved')) : null,
@@ -992,7 +1285,11 @@ export function createSettingsPage(React: ReactLike): (props: Record<string, unk
                           },
                           title: probeState.text,
                         },
-                        (probeState.tone === 'success' ? t('probeRecentSuccess') : t('probeRecentFail')) +
+                        (probeState.tone === 'success'
+                          ? t('probeRecentSuccess')
+                          : probeState.tone === 'warning'
+                            ? t('probeSkipped')
+                            : t('probeRecentFail')) +
                           ' ' +
                           formatTime(probeState.at),
                       ),
@@ -1018,7 +1315,12 @@ export function createSettingsPage(React: ReactLike): (props: Record<string, unk
                 {
                   type: 'button',
                   className: 'axl-btn',
-                  disabled: probingId !== '' || persisted === undefined || !persisted.enabled || !supportsProbe,
+                  disabled:
+                    probingId !== '' ||
+                    probingAll ||
+                    persisted === undefined ||
+                    !persisted.enabled ||
+                    !supportsProbe,
                   title: supportsProbe ? t('probeCost') : t('probeUnsupported'),
                   onClick: () => probeEndpoint(row),
                 },
@@ -1167,6 +1469,7 @@ export function createSettingsPage(React: ReactLike): (props: Record<string, unk
       view !== undefined && !supportsProbe
         ? h('p', { className: 'axl-note', role: 'status' }, t('probeUnsupported'))
         : null,
+      supportsProbeAll ? h('p', { className: 'axl-hint' }, t('autoRetryHint')) : null,
       body,
       notice,
       h('p', { className: 'axl-note' }, t('quotaNote')),

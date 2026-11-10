@@ -107,11 +107,12 @@ flowchart LR
 | `observable-engine.ts` | Telemetry decorator: attribute calls, async `onFlush`, `onFailure`, never reshape errors | Fail a request because an observability hook threw |
 | `telemetry.ts` / `telemetry-persister.ts` | Bounded per-endpoint call ring + daily counters; async coalescing atomic persistence | Record query/URL/body/key material; block the request path on disk I/O |
 | `pool-schema.ts` / `pool-store.ts` / `pool-service.ts` | Key-pool document v2 (pool.json), atomic CAS persistence, source priority and TTL refresh | Store key values; let the page change composition-owned budgets |
-| `pool-api.ts` | `/api/anysearch-loop/*` route: admission fence, pool GET/POST, key write/remove, telemetry read | Echo a credential value or bypass the kernel admission fence |
+| `pool-api.ts` | `/api/anysearch-loop/*` route: admission fence, pool GET/POST (including the live `status[]`), key write/remove, telemetry read, single and batch (`all`) recovery probes | Echo a credential value or bypass the kernel admission fence |
+| `probe-watchdog.ts` | Host-side failure re-prober: reads the core snapshot, re-probes endpoints whose last real call failed at most every `recovery.failureRetryMs` (5 min), bounded per round, timer `unref()`ed and stopped before engine flush/shutdown | Probe when nothing failed; retry cooling-down/exhausted-before-reset endpoints; log secrets or throw from the timer |
 | `provider.ts` / `fetch-provider.ts` | `ctx.web` registration, `WebError` mapping, result mapping | Parse vendor errors that are not DTO-safe |
 | `tools/search.ts`, `batch.ts`, `capabilities.ts` | Preserve upstream tool names/schemas/rendering; add optional `endpointId` | Change required fields or output shape |
 | `tools/quota.ts` | `anysearch_quota` snapshot rendering with honest confidence labels | Claim authoritative daily usage |
-| `client/**` | Browser half for the settings page (`settings.section` id `anysearch-loop`); no polling, no key material, ≤88 KB bundle | Require anything beyond the shell-provided React |
+| `client/**` | Browser half for the settings page (`settings.section` id `anysearch-loop`); one 60 s visibility-aware status poll, no key material, ≤96 KB bundle | Require anything beyond the shell-provided React |
 | `scripts/build-client.mjs` etc. | TS build, native build/copy, client bundle with explicit module list and size budget, package checks | Emit stale artifacts |
 
 ### 4.2 Native binding (`crates/anysearch-napi`)
@@ -132,7 +133,7 @@ One class, `AnySearchCore`, with methods from [contracts/napi-api.md](contracts/
 | `circuit` | Consecutive failures, open/half-open cooldown |
 | `pool` | Eligibility filter, strategy selection (round-robin / least-used / latency), account grouping |
 | `retry` | Error matrix, exponential backoff with full jitter, total operation budget |
-| `probe` | On-demand / interval / manual recovery probes, global mutex and min-interval guard |
+| `probe` | Recovery probes: on-demand / interval rounds, explicit `endpointIds` batch rounds with bounded concurrency, global mutex and min-interval guard |
 | `state` | Atomic snapshot, lock file, corrupt/rollover recovery, versioning |
 | `engine` | `Arc<Engine>`: operation orchestration, failover loop, retry decisions, request/cancellation registry, quota charging, state snapshots |
 | `batch` | Bounded fan-out, order preservation, per-item errors |
@@ -398,7 +399,7 @@ pnpm build
   -> build:ts   tsc -p tsconfig.json          -> lib/
   -> build:native  cargo build --release      -> crates/anysearch-napi/target/release/*.node
                    copy to native/<platform>-<arch>/anysearch_core.node
-  -> build:client  scripts/build-client.mjs   -> client.js (explicit module list, <=88,000 bytes)
+  -> build:client  scripts/build-client.mjs   -> client.js (explicit module list, <=100,000 bytes)
 ```
 
 - `lib/` and `native/**/*.node` are not committed; CI builds and publishes platform artifacts.

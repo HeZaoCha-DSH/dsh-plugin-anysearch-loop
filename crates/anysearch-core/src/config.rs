@@ -176,6 +176,8 @@ pub struct RecoverySettings {
     pub probe_max_results: u32,
     /// Maximum endpoints probed in one round.
     pub max_probes_per_round: u32,
+    /// Upper bound on probes one explicit batch round (`endpointIds`) runs at once.
+    pub max_probe_concurrency: u32,
 }
 
 /// Quota ledger policy.
@@ -486,6 +488,12 @@ fn resolve_recovery(raw: &RawRecovery) -> CoreResult<RecoverySettings> {
         1,
         5,
     )?;
+    let max_probe_concurrency = range_u32(
+        "recovery.maxProbeConcurrency",
+        raw.max_probe_concurrency.unwrap_or(3),
+        1,
+        8,
+    )?;
     Ok(RecoverySettings {
         mode,
         interval: Duration::from_millis(interval_ms),
@@ -493,6 +501,7 @@ fn resolve_recovery(raw: &RawRecovery) -> CoreResult<RecoverySettings> {
         probe_query: probe_query.to_owned(),
         probe_max_results,
         max_probes_per_round,
+        max_probe_concurrency,
     })
 }
 
@@ -796,6 +805,7 @@ pub struct RawRecovery {
     pub probe_query: Option<String>,
     pub probe_max_results: Option<i64>,
     pub max_probes_per_round: Option<i64>,
+    pub max_probe_concurrency: Option<i64>,
 }
 
 /// Raw quota object.

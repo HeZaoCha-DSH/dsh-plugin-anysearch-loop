@@ -6,8 +6,11 @@
  * beyond tsc.
  *
  * Performance contract (enforced by test/unit/client-lint.test.ts):
- *   - no polling: one GET of the pool and one GET of telemetry on mount, one POST
- *     per save, one POST per key write;
+ *   - exactly one 60 s `setInterval` that refreshes pool status and telemetry,
+ *     skipped while a save/probe is in flight or the document is hidden, and
+ *     cleared on unmount; no other timer and no EventSource;
+ *   - one GET of the pool and one GET of telemetry on mount, one POST per save,
+ *     per key write and per probe (single row or one-click batch);
  *   - derived data goes through useMemo;
  *   - no inline images, no secrets in the DOM, no full URLs.
  */

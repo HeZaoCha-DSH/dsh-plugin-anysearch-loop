@@ -85,6 +85,15 @@ export interface ResolvedRecoveryConfig {
   probeQuery: string
   probeMaxResults: number
   maxProbesPerRound: number
+  /** Probes one batch round may run at once (`endpointIds`); forwarded to the core. */
+  maxProbeConcurrency: number
+  /**
+   * Host-side watchdog: re-probe endpoints whose last real call failed every
+   * {@link failureRetryMs}. Disabled by `mode: 'off'`.
+   */
+  failureRetry: boolean
+  /** Per-endpoint failure-retry threshold; 5 minutes by default. */
+  failureRetryMs: number
 }
 
 /** Quota-ledger policy forwarded to the Rust core. */
@@ -199,6 +208,9 @@ const RECOVERY_KEYS = new Set([
   'probeQuery',
   'probeMaxResults',
   'maxProbesPerRound',
+  'maxProbeConcurrency',
+  'failureRetry',
+  'failureRetryMs',
 ])
 
 const QUOTA_KEYS = new Set(['defaultDailyLimit', 'anonymousDailyLimit', 'persist'])
@@ -274,6 +286,24 @@ export const Config: ReturnType<typeof z.object> = z.object({
     probeQuery: z.string().default('anysearch quota probe'),
     probeMaxResults: z.number().step(1).min(1).max(10).default(1),
     maxProbesPerRound: z.number().step(1).min(1).max(5).default(1),
+    maxProbeConcurrency: z
+      .number()
+      .step(1)
+      .min(1)
+      .max(8)
+      .default(3)
+      .description('Probes one batch round (一键测活 / automatic retry) may run at once.'),
+    failureRetry: z
+      .boolean()
+      .default(true)
+      .description('Re-probe endpoints whose last real call failed; disabled by mode "off".'),
+    failureRetryMs: z
+      .number()
+      .step(1)
+      .min(60_000)
+      .max(3_600_000)
+      .default(300_000)
+      .description('Per-endpoint interval between automatic failure retries (5 minutes).'),
   }),
   quota: z.object({
     defaultDailyLimit: z.number().step(1).min(1).max(1_000_000).default(1_000),
@@ -378,7 +408,18 @@ export function toCoreConfig(config: ResolvedConfig): Record<string, unknown> {
       enabled: endpoint.enabled,
     })),
     pool: { ...config.pool },
-    recovery: { ...config.recovery },
+    // The core rejects unknown fields (deny_unknown_fields), and the watchdog
+    // policy below is host-only: list the core fields explicitly instead of
+    // spreading the resolved object.
+    recovery: {
+      mode: config.recovery.mode,
+      intervalMs: config.recovery.intervalMs,
+      minProbeIntervalMs: config.recovery.minProbeIntervalMs,
+      probeQuery: config.recovery.probeQuery,
+      probeMaxResults: config.recovery.probeMaxResults,
+      maxProbesPerRound: config.recovery.maxProbesPerRound,
+      maxProbeConcurrency: config.recovery.maxProbeConcurrency,
+    },
     quota: { ...config.quota },
     state: { ...config.state },
     http: { ...config.http },
@@ -427,6 +468,9 @@ function resolveRecovery(value: unknown): ResolvedRecoveryConfig {
     probeQuery,
     probeMaxResults: integerValue(raw.probeMaxResults, 'recovery.probeMaxResults', 1, 1, 10),
     maxProbesPerRound: integerValue(raw.maxProbesPerRound, 'recovery.maxProbesPerRound', 1, 1, 5),
+    maxProbeConcurrency: integerValue(raw.maxProbeConcurrency, 'recovery.maxProbeConcurrency', 3, 1, 8),
+    failureRetry: booleanValue(raw.failureRetry, 'recovery.failureRetry', true),
+    failureRetryMs: integerValue(raw.failureRetryMs, 'recovery.failureRetryMs', 300_000, 60_000, 3_600_000),
   }
 }
 

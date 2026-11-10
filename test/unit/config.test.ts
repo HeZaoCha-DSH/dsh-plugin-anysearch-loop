@@ -76,6 +76,9 @@ describe('config defaults', () => {
       probeQuery: 'anysearch quota probe',
       probeMaxResults: 1,
       maxProbesPerRound: 1,
+      maxProbeConcurrency: 3,
+      failureRetry: true,
+      failureRetryMs: 300_000,
     })
     expect(config.quota).toEqual({ defaultDailyLimit: 1000, anonymousDailyLimit: 1000, persist: true })
     expect(config.state.file).toBe(EXPECTED_STATE_FILE)
@@ -186,6 +189,36 @@ describe('config validation', () => {
 
   it('rejects an out-of-range recovery interval', () => {
     expect(() => resolve({ recovery: { intervalMs: 1000 } })).toThrow(/recovery.intervalMs/u)
+  })
+
+  it('bounds the batch-probe concurrency and the host failure-retry policy', () => {
+    const configured = resolve({
+      recovery: { maxProbeConcurrency: 8, failureRetry: false, failureRetryMs: 60_000 },
+    })
+    expect(configured.recovery.maxProbeConcurrency).toBe(8)
+    expect(configured.recovery.failureRetry).toBe(false)
+    expect(configured.recovery.failureRetryMs).toBe(60_000)
+
+    expect(() => resolve({ recovery: { maxProbeConcurrency: 0 } })).toThrow(/recovery.maxProbeConcurrency/u)
+    expect(() => resolve({ recovery: { maxProbeConcurrency: 9 } })).toThrow(/recovery.maxProbeConcurrency/u)
+    expect(() => resolve({ recovery: { maxProbeConcurrency: 2.5 } })).toThrow(/recovery.maxProbeConcurrency/u)
+    expect(() => resolve({ recovery: { maxProbeConcurrency: '3' } })).toThrow(/recovery.maxProbeConcurrency/u)
+
+    expect(() => resolve({ recovery: { failureRetryMs: 59_999 } })).toThrow(/recovery.failureRetryMs/u)
+    expect(() => resolve({ recovery: { failureRetryMs: 3_600_001 } })).toThrow(/recovery.failureRetryMs/u)
+    expect(() => resolve({ recovery: { failureRetryMs: 60_000.5 } })).toThrow(/recovery.failureRetryMs/u)
+
+    expect(() => resolve({ recovery: { failureRetry: 'yes' } })).toThrow(/recovery.failureRetry must be a boolean/u)
+    expect(() => resolve({ recovery: { failureRetry: 1 } })).toThrow(/recovery.failureRetry/u)
+  })
+
+  it('rejects unknown watchdog keys inside recovery', () => {
+    expect(() => resolve({ recovery: { watchdog: true } })).toThrow(
+      /unknown configuration field "recovery.watchdog"/u,
+    )
+    expect(() => resolve({ recovery: { failureRetryIntervalMs: 1_000 } })).toThrow(
+      /unknown configuration field "recovery.failureRetryIntervalMs"/u,
+    )
   })
 
   it('rejects an out-of-range response bound', () => {
@@ -334,5 +367,47 @@ describe('toCoreConfig', () => {
     expect(endpoints[1]).toMatchObject({ id: 'b', account: 'acc-b' })
     expect(core['pool']).toBeDefined()
     expect(core['http']).toBeDefined()
+  })
+
+  it('forwards only the core recovery fields (the watchdog policy is host-only)', () => {
+    const config = resolve({
+      recovery: { failureRetry: false, failureRetryMs: 60_000, maxProbeConcurrency: 5 },
+    })
+    // The resolved config keeps the host policy...
+    expect(config.recovery.failureRetry).toBe(false)
+    expect(config.recovery.failureRetryMs).toBe(60_000)
+
+    // ...but the core config does not: the core rejects unknown fields, and the
+    // watchdog is driven by the host, so both keys must stay out of the DTO.
+    expect(config.recovery.maxProbeConcurrency).toBe(5)
+    expect(toCoreConfig(config)['recovery']).toEqual({
+      mode: 'on-demand',
+      intervalMs: 900_000,
+      minProbeIntervalMs: 60_000,
+      probeQuery: 'anysearch quota probe',
+      probeMaxResults: 1,
+      maxProbesPerRound: 1,
+      maxProbeConcurrency: 5,
+    })
+    expect(JSON.stringify(toCoreConfig(config))).not.toContain('failureRetry')
+  })
+
+  it('projects the documented top-level sections without host-only keys', () => {
+    const core = toCoreConfig(resolve({}))
+    expect(Object.keys(core).sort()).toEqual(['endpoints', 'http', 'pool', 'quota', 'recovery', 'state'])
+    // Credential references live in the host only.
+    expect(JSON.stringify(core)).not.toContain('ANYSEARCH_API_KEY')
+    expect(core['endpoints']).toEqual([
+      {
+        id: 'endpoint-1',
+        baseURL: ANYSEARCH_DEFAULT_BASE_URL,
+        account: 'endpoint-1',
+        dailyQuota: 1000,
+        priority: 0,
+        weight: 1,
+        requestsPerSecond: 10,
+        enabled: true,
+      },
+    ])
   })
 })

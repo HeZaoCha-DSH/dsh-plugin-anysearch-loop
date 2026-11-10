@@ -28,6 +28,16 @@ Therefore daily remaining is a local estimate. It becomes authoritative only whe
 - `skipped: true` is not a quota failure; it means the probe was not executed. Only `quota_exhausted` (HTTP 402) is authoritative exhaustion.
 - Targeted probes require a configured credential (the host checks presence without reading the value); a missing credential is rejected before the engine runs, so an anonymous success cannot be mistaken for a valid key.
 
+## Explicit batch probe (v0.4.0)
+
+`quotaSnapshot({ probe: true, endpointIds })` (or `probe` with the same options) probes one explicit endpoint list in a single round.
+
+- **Force semantics**: every listed endpoint is probed even when it is healthy, `auth_failed`, cooling down, or inside the 60s minimum interval; `maxProbesPerRound` does not apply.
+- **Ordered results**: `probe[]` keeps the requested order and always has one entry per requested id; a disabled endpoint is `skipped: true` (`invalid_request`) and sends no request.
+- **`skipped: true` means "not executed"**, never that upstream answered 402: a busy probe round skips every requested id (`rate_limited`), and an exhausted budget or cancellation skips the remaining ids (`rate_limited`/`aborted`).
+- **Bounded concurrency**: at most `recovery.maxProbeConcurrency` probes (default 3, 1..8) run at once; each still takes the global concurrency permit and its per-endpoint token bucket.
+- **Accounting unchanged**: a successful non-empty probe consumes 1 chargeable call, failures and 402 consume none. Probes stay out of the host daily call counters, so a batch round never inflates "calls today".
+
 ## Counting details
 
 | Operation | Counts when | Notes |

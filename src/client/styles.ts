@@ -1,4 +1,4 @@
-﻿/**
+/**
  * CSS for the AnySearch key-pool settings page.
  *
  * Injected once per plugin load through ctx.effect; every colour is a shell
@@ -75,5 +75,9 @@ export const CSS = [
   ".axl-switch input::after{content:'';position:absolute;top:2px;left:2px;width:11px;height:11px;border-radius:50%;background:var(--dsw-alias-switch-thumb,#ffffff);transition:transform .15s ease}",
   ".axl-switch input:focus-visible{outline:2px solid var(--axl-focus);outline-offset:2px}",
   ".axl-actions{display:flex;gap:8px;align-items:center;flex-wrap:wrap}",
+  ".axl-btn[data-batch='1']{border-color:color-mix(in srgb,var(--axl-focus) 45%,var(--axl-border))}",
+  ".axl-status-detail{font-size:11px;color:var(--axl-muted);margin-left:2px}",
+  ".axl-status[data-kind='issue'] .axl-status-detail{color:var(--axl-bad)}",
+  ".axl-status[data-kind='watch'] .axl-status-detail{color:var(--axl-warn)}",
   ...NOTICE_CSS,
 ].join('')

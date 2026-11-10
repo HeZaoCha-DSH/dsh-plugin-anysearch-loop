@@ -346,12 +346,19 @@ describe('lifecycle', () => {
       expect(engine.callsOf('quotaSnapshot')).toHaveLength(0)
 
       await vi.advanceTimersByTimeAsync(60_000)
-      expect(engine.callsOf('quotaSnapshot')).toHaveLength(1)
-      expect(engine.lastCall('quotaSnapshot')?.request).toMatchObject({ probe: true })
+      // The same timer wheel also drives the failure watchdog (a local snapshot
+      // read every 30 s), so count the interval probe by its `probe: true`
+      // request instead of assuming the timer produces exactly one snapshot.
+      const probes = engine
+        .callsOf('quotaSnapshot')
+        .filter((call) => (call as { request: { probe?: boolean } }).request.probe === true)
+      expect(probes).toHaveLength(1)
+      expect(probes[0]?.request).toMatchObject({ probe: true })
 
       await fiber.dispose()
+      const afterDispose = engine.callsOf('quotaSnapshot').length
       await vi.advanceTimersByTimeAsync(120_000)
-      expect(engine.callsOf('quotaSnapshot')).toHaveLength(1)
+      expect(engine.callsOf('quotaSnapshot')).toHaveLength(afterDispose)
       await harness.dispose()
     } finally {
       vi.useRealTimers()

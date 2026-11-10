@@ -62,9 +62,7 @@ export type PoolEndpoint = EndpointRow
 export interface PoolReferenceState {
   name: string
   configured: boolean
-}
-
-/** Persisted pool document. */
+}/** Persisted pool document. */
 export interface PoolDocument {
   /** Document version; {@link POOL_DOCUMENT_VERSION} after validation/save. */
   version: number
@@ -77,6 +75,37 @@ export interface PoolDocument {
 export interface PoolFieldError {
   path: string
   message: string
+}
+
+/**
+ * One endpoint's runtime status, derived from the core quota snapshot.
+ *
+ * This is the **only** source the page uses for the healthy/abnormal badge: the
+ * core records every real call (and every probe) and persists the last success
+ * and error hints, so a badge never claims a state that contradicts the last
+ * actual outcome. Call telemetry stays a separate, process-local view (counts,
+ * latency, recent history).
+ */
+export interface PoolEndpointStatus {
+  endpointId: string
+  /** Whether the endpoint participates in selection. */
+  enabled: boolean
+  /** Whether this operation carried a credential for the endpoint. */
+  auth: 'anonymous' | 'credential' | 'unavailable'
+  /** Core health classification (circuit/cooldown/auth latch/quota exhaustion). */
+  health: 'healthy' | 'cooldown' | 'circuit-open' | 'auth-failed' | 'exhausted'
+  /** Failures since the last success. */
+  consecutiveFailures: number
+  /** Last real successful call or probe (persisted across restarts). */
+  lastSuccessAt?: string
+  /** Last real failed call or probe (persisted across restarts). */
+  lastErrorAt?: string
+  /** Normalized error code of {@link lastErrorAt}. */
+  lastErrorKind?: string
+  /** Rate-limit cooldown end, when the upstream asked for one. */
+  cooldownUntil?: string
+  /** Exponentially weighted mean latency in milliseconds. */
+  latencyEwmaMs?: number
 }
 
 /** Response body of both pool routes. */
@@ -96,6 +125,12 @@ export interface PoolView {
    * strategy. The page must say so instead of pretending the pool is empty.
    */
   strategyOnly: boolean
+  /**
+   * Per-endpoint runtime status from the core snapshot; absent when the host
+   * has no live engine or the snapshot failed (the page then falls back to call
+   * telemetry, and must say nothing stronger than that).
+   */
+  status?: PoolEndpointStatus[]
   /** Host features the settings page may use; absent on older hosts. */
   capabilities?: readonly string[]
 }

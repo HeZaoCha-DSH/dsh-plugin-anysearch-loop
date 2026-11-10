@@ -33,6 +33,7 @@ fn minimal_config_applies_documented_defaults() {
     assert_eq!(config.pool.operation_budget, Duration::from_millis(55_000));
     assert_eq!(config.recovery.mode, ProbeMode::OnDemand);
     assert_eq!(config.recovery.probe_query, "anysearch quota probe");
+    assert_eq!(config.recovery.max_probe_concurrency, 3);
     assert_eq!(config.quota.default_daily_limit, 1_000);
     assert!(config.quota.persist);
     assert!(config.state.file.is_none());
@@ -120,6 +121,8 @@ fn numeric_ranges_and_cross_field_rules_are_enforced() {
         serde_json::json!({ "endpoints": [{ "id": "e" }], "pool": { "retryBaseDelayMs": 5000, "retryMaxDelayMs": 1000 } }),
         serde_json::json!({ "endpoints": [{ "id": "e" }], "recovery": { "mode": "sometimes" } }),
         serde_json::json!({ "endpoints": [{ "id": "e" }], "recovery": { "probeQuery": "   " } }),
+        serde_json::json!({ "endpoints": [{ "id": "e" }], "recovery": { "maxProbeConcurrency": 0 } }),
+        serde_json::json!({ "endpoints": [{ "id": "e" }], "recovery": { "maxProbeConcurrency": 9 } }),
         serde_json::json!({ "endpoints": [{ "id": "e" }], "state": { "file": "relative.json" } }),
         serde_json::json!({ "endpoints": [{ "id": "e" }], "http": { "proxyUrl": "not a url" } }),
         serde_json::json!({ "endpoints": [{ "id": "e" }], "http": { "connectTimeoutMs": 500 } }),

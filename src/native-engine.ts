@@ -38,6 +38,8 @@ import {
   FORBIDDEN_JSON_KEYS,
   MAX_BATCH_SEARCH_ITEMS,
   MAX_CAPABILITY_DOMAINS,
+  MAX_PROBE_TARGETS,
+  MAX_PROBE_TARGET_CHARS,
   MAX_SEARCH_RESULTS,
 } from './limits.js'
 
@@ -460,11 +462,12 @@ function normalizeBatchItems(items: BatchItem[]): BatchItem[] {
 
 function normalizeQuotaSnapshotRequest(request: QuotaSnapshotRequest): {
   endpointId?: string
+  endpointIds?: string[]
   probe: boolean
   force: boolean
 } {
   if (typeof request !== 'object' || request === null) throw invalid('quota request must be an object')
-  const dto: { endpointId?: string; probe: boolean; force: boolean } = {
+  const dto: { endpointId?: string; endpointIds?: string[]; probe: boolean; force: boolean } = {
     probe: request.probe === true,
     force: request.force === true,
   }
@@ -474,7 +477,40 @@ function normalizeQuotaSnapshotRequest(request: QuotaSnapshotRequest): {
     }
     dto.endpointId = request.endpointId.trim()
   }
+  if (request.endpointIds !== undefined) {
+    if (dto.endpointId !== undefined) {
+      throw invalid('endpointId and endpointIds are mutually exclusive')
+    }
+    dto.endpointIds = normalizeProbeTargets(request.endpointIds)
+  }
   return dto
+}
+
+/**
+ * Validate one explicit probe batch.
+ *
+ * The list is deduplicated (order preserved) and bounded so a single request
+ * can never fan out past the pool limit. Each id obeys the same grammar as a
+ * configured endpoint id; the core rejects ids that are not configured.
+ */
+function normalizeProbeTargets(value: unknown): string[] {
+  if (!Array.isArray(value)) throw invalid('endpointIds must be an array')
+  if (value.length === 0) throw invalid('endpointIds must not be empty')
+  if (value.length > MAX_PROBE_TARGETS) {
+    throw invalid(`endpointIds must contain at most ${MAX_PROBE_TARGETS} ids`)
+  }
+  const seen = new Set<string>()
+  const ids: string[] = []
+  for (const entry of value) {
+    if (typeof entry !== 'string') throw invalid('endpointIds must contain strings')
+    const trimmed = entry.trim()
+    if (trimmed.length === 0) throw invalid('endpointIds must not contain blank values')
+    if (trimmed.length > MAX_PROBE_TARGET_CHARS) throw invalid('endpointIds contains an id that is too long')
+    if (seen.has(trimmed)) continue
+    seen.add(trimmed)
+    ids.push(trimmed)
+  }
+  return ids
 }
 
 // ---------------------------------------------------------------------------

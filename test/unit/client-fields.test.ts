@@ -10,8 +10,9 @@
 
 import { describe, expect, it } from 'vitest'
 import { CREDENTIAL_REFERENCE_PATTERN } from '../../src/endpoint-rules.js'
-import { POOL_LIMITS } from '../../src/pool-schema.js'
-import { toEndpoints, toRows } from '../../src/client/fields.js'
+import { POOL_LIMITS, type PoolEndpointStatus } from '../../src/pool-schema.js'
+import type { EndpointTelemetry } from '../../src/telemetry.js'
+import { healthOf, statusOf, toEndpoints, toRows } from '../../src/client/fields.js'
 import { isIdentityLocked, nextIdentity, stableUid } from '../../src/client/identity.js'
 
 describe('client pool field mapping', () => {
@@ -129,5 +130,159 @@ describe('new-row identity generation', () => {
   it('locks only an identity that already exists in the saved pool', () => {
     expect(isIdentityLocked(false)).toBe(false)
     expect(isIdentityLocked(true)).toBe(true)
+  })
+})
+
+/* ------------------------------------------------------------------------- */
+/* Badge status precedence                                                    */
+/* ------------------------------------------------------------------------- */
+
+/** Core status fixture: a credential endpoint the core classifies as healthy. */
+function statusFixture(patch: Partial<PoolEndpointStatus> = {}): PoolEndpointStatus {
+  return {
+    endpointId: 'key-a',
+    enabled: true,
+    auth: 'credential',
+    health: 'healthy',
+    consecutiveFailures: 0,
+    ...patch,
+  }
+}
+
+/** Telemetry fixture; zero totals mean "never called in this process". */
+function telemetryFixture(patch: Partial<EndpointTelemetry> = {}): EndpointTelemetry {
+  return {
+    endpointId: 'key-a',
+    total: 0,
+    succeeded: 0,
+    failed: 0,
+    consecutiveFailures: 0,
+    byCode: {},
+    recent: [],
+    ...patch,
+  }
+}
+
+const EARLY = '2026-11-10T10:00:00.000Z'
+const LATE = '2026-11-10T11:00:00.000Z'
+
+describe('client badge status precedence', () => {
+  it('stops at the row switches before reading any status', () => {
+    // A disabled row is stopped whatever the core says; a missing credential is
+    // missing before any health claim (the page must not imply it can be probed).
+    expect(statusOf(statusFixture({ health: 'auth-failed' }), telemetryFixture(), true, false)).toEqual({
+      kind: 'stopped',
+      detail: '',
+    })
+    expect(statusOf(statusFixture({ health: 'exhausted' }), telemetryFixture(), false, true)).toEqual({
+      kind: 'missing',
+      detail: '',
+    })
+  })
+
+  it('maps every latched core classification before comparing outcomes', () => {
+    expect(statusOf(statusFixture({ health: 'auth-failed', lastSuccessAt: LATE }), undefined, true, true)).toEqual({
+      kind: 'issue',
+      detail: 'auth_failed',
+    })
+    expect(statusOf(statusFixture({ health: 'exhausted', lastSuccessAt: LATE }), undefined, true, true)).toEqual({
+      kind: 'issue',
+      detail: 'quota_exhausted',
+    })
+    expect(
+      statusOf(statusFixture({ health: 'circuit-open', lastErrorKind: 'timeout' }), undefined, true, true),
+    ).toEqual({ kind: 'issue', detail: 'timeout' })
+    expect(statusOf(statusFixture({ health: 'circuit-open' }), undefined, true, true)).toEqual({
+      kind: 'issue',
+      detail: 'circuit_open',
+    })
+    expect(
+      statusOf(statusFixture({ health: 'cooldown', cooldownUntil: LATE }), undefined, true, true),
+    ).toEqual({ kind: 'watch', detail: 'cooldown' })
+  })
+
+  it('classifies the newest real outcome and ignores neutral codes', () => {
+    // Newest outcome is a real failure: the code becomes the detail.
+    expect(
+      statusOf(
+        statusFixture({ lastSuccessAt: EARLY, lastErrorAt: LATE, lastErrorKind: 'rate_limited' }),
+        undefined,
+        true,
+        true,
+      ),
+    ).toEqual({ kind: 'issue', detail: 'rate_limited', at: LATE })
+
+    // Not every failed request says something about the key: the operator
+    // cancelled it, or its input was invalid.
+    for (const code of ['invalid_request', 'aborted'] as const) {
+      const both = statusFixture({ lastSuccessAt: EARLY, lastErrorAt: LATE, lastErrorKind: code })
+      expect(statusOf(both, undefined, true, true)).toEqual({ kind: 'healthy', detail: 'lastSuccess', at: EARLY })
+      expect(
+        statusOf(statusFixture({ lastErrorAt: LATE, lastErrorKind: code }), undefined, true, true),
+      ).toEqual({ kind: 'idle', detail: '' })
+    }
+
+    // An older failure no longer decides the badge once a success follows it.
+    expect(
+      statusOf(
+        statusFixture({ lastErrorAt: EARLY, lastSuccessAt: LATE, lastErrorKind: 'upstream_error' }),
+        undefined,
+        true,
+        true,
+      ),
+    ).toEqual({ kind: 'healthy', detail: 'lastSuccess', at: LATE })
+  })
+
+  it('reports healthy only with a recorded success and idle otherwise', () => {
+    expect(statusOf(statusFixture({ lastSuccessAt: EARLY }), undefined, true, true)).toEqual({
+      kind: 'healthy',
+      detail: 'lastSuccess',
+      at: EARLY,
+    })
+    expect(statusOf(statusFixture(), undefined, true, true)).toEqual({ kind: 'idle', detail: '' })
+  })
+
+  it('falls back to call telemetry when the host reports no status', () => {
+    // No status feed at all: the page may only say what telemetry proves.
+    expect(statusOf(undefined, telemetryFixture(), true, true)).toEqual({ kind: 'idle', detail: '' })
+    expect(
+      statusOf(
+        undefined,
+        telemetryFixture({ total: 2, succeeded: 2, lastSuccessAt: EARLY }),
+        true,
+        true,
+      ),
+    ).toEqual({ kind: 'healthy', detail: 'lastSuccess', at: EARLY })
+    expect(
+      statusOf(
+        undefined,
+        telemetryFixture({
+          total: 4,
+          succeeded: 1,
+          failed: 3,
+          consecutiveFailures: 3,
+          lastErrorCode: 'auth_failed',
+          lastFailureAt: LATE,
+        }),
+        true,
+        true,
+      ),
+    ).toEqual({ kind: 'issue', detail: 'auth_failed', at: LATE })
+    expect(
+      statusOf(
+        undefined,
+        telemetryFixture({ total: 4, succeeded: 4, failed: 0, consecutiveFailures: 1 }),
+        true,
+        true,
+      ),
+    ).toEqual({ kind: 'watch', detail: '' })
+  })
+
+  it('keeps healthOf exported for the legacy caller', () => {
+    // The legacy helper is still the fallback implementation; both must agree.
+    expect(healthOf(telemetryFixture({ total: 4, succeeded: 4, consecutiveFailures: 1 }), true, true)).toBe('watch')
+    expect(healthOf(telemetryFixture(), true, true)).toBe('idle')
+    expect(healthOf(telemetryFixture(), false, true)).toBe('missing')
+    expect(healthOf(telemetryFixture(), true, false)).toBe('stopped')
   })
 })

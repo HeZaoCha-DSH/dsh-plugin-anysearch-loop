@@ -306,7 +306,7 @@ The browser half (`src/client/**` → `client.js`, built by
 - shows a `409` banner naming the winning revision plus a reload action;
 - never renders key material, full query text or inline imagery; language comes
   from `locale/*.json` through the shell locale service;
-- must keep `client.js` ≤88,000 bytes and parse as classic script (enforced by
+- must keep `client.js` ≤100,000 bytes and parse as classic script (enforced by
   `scripts/build-client.mjs`, `test/unit/client-lint.test.ts` and
   `scripts/check-package.mjs`). Current bundle: 62,876 B (probe button,
   strategy-only hint and the 409-revision banner included).
@@ -337,7 +337,7 @@ error code only. `telemetry.json` contains counters only.
 | Save route CAS/409 | `src/pool-api.ts` | **[已实现]** `PoolService.save` CAS → 409 with the winning revision; busy lock/rename also 409 |
 | Key-before-save rule | `src/pool-api.ts` | **[已实现]** unknown ref → 400 (refreshes first so a CLI-added endpoint works) |
 | Async telemetry persistence | `src/telemetry-persister.ts`, `src/telemetry-file.ts`, `src/observable-engine.ts` | **[已实现]** persister + async `onFlush`/`onFailure`; load-time counter read moved to `telemetry-file.ts` |
-| client module split + fields | `src/client/**`, `scripts/build-client.mjs` | **[已实现]** explicit module list, 88KB budget, six attribution fields, identity read-only, per-row save/collapse/toast, key-before-save, probe button, strategy-only hint; `client.js` ≤88,000 B |
+| client module split + fields | `src/client/**`, `scripts/build-client.mjs` | **[已实现]** explicit module list, 96KB budget, six attribution fields, identity read-only, per-row save/collapse/toast, key-before-save, probe button, strategy-only hint; `client.js` ≤100,000 B |
 | package/client validation | `scripts/check-package.mjs`, `scripts/test-dsh-contract.mjs` | **[已实现]** (ARCH-6, Lead) |
 | Contract tests | `test/unit/pool-lock.test.ts`, `pool-store.test.ts`, `pool-service.test.ts`, `pool-api.test.ts`, `client-page.test.ts`, `client-lint.test.ts`, `test/integration/settings-acceptance.test.ts`, `test/integration/cli-pool-lock.test.ts`, `test/unit/architecture.test.ts` | **[已实现]** 156 related tests green (pool-lock 8, pool-store 24, pool-service 28, pool-api 27, client-page 7, client-lint 12, settings-acceptance 19, CLI lock 3, architecture 28); S1–S4 each covered end to end |
 

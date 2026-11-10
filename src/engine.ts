@@ -148,6 +148,16 @@ export interface QuotaHint {
 /** Request for a quota snapshot. */
 export interface QuotaSnapshotRequest {
   endpointId?: string
+  /**
+   * Probe exactly these endpoints in one bounded-concurrency round.
+   *
+   * Mutually exclusive with {@link endpointId}. An explicit list is a manual
+   * selection: every listed endpoint is attempted regardless of its health or
+   * of the per-endpoint probe interval (disabled endpoints are reported as
+   * `skipped`). The list is deduplicated by the adapter and bounded by the pool
+   * endpoint limit; `${recovery.maxProbeConcurrency}` probes run at once.
+   */
+  endpointIds?: string[]
   probe?: boolean
   /** Force a targeted probe even when the endpoint is healthy/auth-failed. */
   force?: boolean

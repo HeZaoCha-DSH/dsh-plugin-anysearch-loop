@@ -359,6 +359,35 @@ fn quota_options_validation() {
 }
 
 #[test]
+fn quota_options_batch_validation() {
+    let options = validate_quota_options(&json!({
+        "probe": true,
+        "force": true,
+        "endpointIds": [" primary ", "secondary", "primary"]
+    }))
+    .expect("batch");
+    assert!(options.probe);
+    assert!(options.force);
+    assert!(options.endpoint_id.is_none());
+    // Trimmed, deduplicated, order preserved.
+    assert_eq!(options.endpoint_ids, vec!["primary", "secondary"]);
+
+    assert!(validate_quota_options(&json!({"endpointIds": "primary"})).is_err());
+    assert!(validate_quota_options(&json!({"endpointIds": []})).is_err());
+    assert!(validate_quota_options(&json!({"endpointIds": [""]})).is_err());
+    assert!(validate_quota_options(&json!({"endpointIds": ["   "]})).is_err());
+    assert!(validate_quota_options(&json!({"endpointIds": [1]})).is_err());
+    let long = "x".repeat(crate::config::MAX_ENDPOINT_ID_CHARS + 1);
+    assert!(validate_quota_options(&json!({"endpointIds": [long]})).is_err());
+    let too_many: Vec<String> = (0..=crate::config::MAX_ENDPOINTS)
+        .map(|index| format!("k{index}"))
+        .collect();
+    assert!(validate_quota_options(&json!({"endpointIds": too_many})).is_err());
+    // An explicit list and a single target are different intents.
+    assert!(validate_quota_options(&json!({"endpointId": "a", "endpointIds": ["b"]})).is_err());
+}
+
+#[test]
 fn sub_domains_path_percent_encodes() {
     let path = sub_domains_path(&["web".to_owned(), "a b&c".to_owned()]);
     assert_eq!(path, "/v1/sub-domains?domain=web&domain=a+b%26c");

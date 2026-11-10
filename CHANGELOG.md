@@ -4,6 +4,30 @@
 
 > **配额诚实性提示**：本插件的每日剩余是本地估算，只有 HTTP 402 是权威耗尽；`X-Ratelimit-*` 仅在采样时刻权威，报告的 QPS 余量由最后一次样本派生、不是权威实时值。变更日志中的“配额”能力均按此语义描述，不宣称权威每日用量。
 
+## [0.4.0] - 2026-11-10
+
+密钥状态接入真实调用结果，新增「一键测活」，异常密钥每 5 分钟自动复测。
+
+### Added
+
+- **一键测活**：设置页新增批量探活按钮，对全部已保存、已启用且已配置密钥的端点并发探活。宿主只发一次 `POST /probe { all: true }`，Rust 内核在同一个探测轮内以有界并发（`recovery.maxProbeConcurrency`，默认 3，1..8）执行，结果按请求顺序返回；逐键回写「正常/异常」、Toast 汇总成功/失败/未执行。
+- **真实状态徽标**：`GET /pool` 新增 `status[]`（来自内核 `quotaSnapshot` 的 `health`、`consecutiveFailures`、`lastSuccessAt`、`lastErrorAt`、`lastErrorKind`、`cooldownUntil`、`latencyEwmaMs`，不发起网络请求）。卡片状态以前只由本进程调用遥测推导，现在以内核记录的最后一次真实调用/探活为准，重启后仍与 state 文件中的持久化提示一致；旧宿主无 `status` 时回退遥测并如实标注。
+- **异常自动复测看门狗**：`apply()` 在生命周期内启动宿主侧 `ProbeWatchdog`（页面关闭也生效）。每轮读取快照，筛选最后一次真实调用失败（含非健康分类，排除 `invalid_request`/`aborted`）的端点，跳过冷却中与额度耗尽未重置的账号，对距上次失败/尝试 ≥ `recovery.failureRetryMs`（默认 300000 = 5 分钟）的至多 3 个端点发一次批量探活。错误只记录端点 id 与错误码（每小时同键最多一条），`unref()` 定时器不阻止宿主退出，dispose 时先停看门狗再 flush/shutdown。
+- **状态轮询**：设置页仅新增一个 60 s `setInterval`（页面隐藏时跳过、卸载时清理），把后台自动复测与真实调用结果带回徽标；页面不再完全无定时器，契约文档已同步。
+- 配置新增：`recovery.maxProbeConcurrency`、`recovery.failureRetry`、`recovery.failureRetryMs`；`toCoreConfig` 只下发内核认识的字段（宿主专用开关不下发）。
+
+### Changed
+
+- `POST /probe` 支持 `{ all: true }`（与 `endpointId` 互斥）；无合格目标时 400 且不调用引擎；批量结果逐条返回，缺少目标结果仍为 502 `probe-skipped`（旧 native 诊断）。
+- `QuotaSnapshotRequest` / `QuotaOptions` 新增 `endpointIds`（1..32，trim、去重保序、≤64 字符，与 `endpointId` 互斥，未配置 id 返回 `invalid_request` 并标注 `endpointIds[i]`）。
+- 客户端 bundle 预算 88,000 → 100,000 B（新增按钮、状态推导、轮询与文案），同步 `build-client`/`check-package`/`test-dsh-contract`/架构与契约测试；覆盖率与性能阈值未下调。
+
+### Notes
+
+- 探活计费语义不变：成功且结果非空的探活消耗 1 次调用，失败/402 不消耗，且不计入今日调用统计；一键测活与自动复测共用该语义。
+- 历史版本因改 id/ref 产生的孤儿凭据仍只能在 DSH 凭据管理中手动删除（凭据 seam 不提供引用枚举，插件也不读取凭据文件）；从 0.3.3 起不会再产生新的孤儿。
+- 需要完全重启 DeepSeek Harness 以加载 0.4.0 的宿主模块、`client.js` 与 native 产物。
+
 ## [0.3.3] - 2026-11-10
 
 设置页 UI/UX 重构：身份只读、逐行保存、完整折叠、Toast 与字段精简。

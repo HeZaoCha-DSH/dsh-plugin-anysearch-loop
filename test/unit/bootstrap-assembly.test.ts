@@ -11,9 +11,10 @@
 import { mkdtempSync, readFileSync, rmSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
+import type { Fiber } from '@deepseek-ai/cordis'
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import * as index from '../../src/index.js'
-import type { Engine } from '../../src/engine.js'
+import type { Engine, QuotaSnapshot } from '../../src/engine.js'
 import { SwappableEngine } from '../../src/engine-holder.js'
 import { ObservableEngine } from '../../src/observable-engine.js'
 import { POOL_DOCUMENT_VERSION } from '../../src/pool-schema.js'
@@ -22,8 +23,9 @@ import { PoolStore } from '../../src/pool-store.js'
 import { TelemetryPersister } from '../../src/telemetry-persister.js'
 import { TelemetryStore, emptyDaily, utcDayKey } from '../../src/telemetry.js'
 import { ANYSEARCH_SEARCH_TOOL_NAME } from '../../src/tools/search.js'
+import { createFakeEngine } from '../support/fake-engine.js'
 import { resolvedConfigFixture } from '../fixtures/config.js'
-import { createContractHarness } from '../support/cordis.js'
+import { createContractHarness, type ContractHarness } from '../support/cordis.js'
 
 let workspace: string | undefined
 
@@ -313,5 +315,130 @@ describe('telemetry pipeline', () => {
     const persisted = JSON.parse(readFileSync(file, 'utf8')) as { day: string; calls: number }
     const expected = emptyDaily(utcDayKey())
     expect(persisted).toEqual({ ...expected, calls: 1, succeeded: 1 })
+  })
+})
+
+describe('failure-retry watchdog wiring', () => {
+  /** Snapshot with one credential endpoint whose last real call failed long ago. */
+  function failedSnapshot(): QuotaSnapshot {
+    return {
+      generatedAt: new Date().toISOString(),
+      day: '2026-11-10',
+      resetAt: '2026-11-11T00:00:00Z',
+      accounts: [],
+      endpoints: [
+        {
+          id: 'endpoint-1',
+          host: 'api.anysearch.com',
+          account: 'endpoint-1',
+          auth: 'credential',
+          enabled: true,
+          priority: 0,
+          health: 'circuit-open',
+          consecutiveFailures: 1,
+          lastErrorAt: new Date(Date.now() - 600_000).toISOString(),
+          lastErrorKind: 'upstream_error',
+        },
+      ],
+      summary: {
+        accounts: 0,
+        endpoints: 1,
+        totalLimit: 0,
+        totalUsed: 0,
+        totalEstimatedRemaining: 0,
+        exhaustedAccounts: 0,
+        healthyEndpoints: 0,
+      },
+    }
+  }
+
+  /** Load `applyWithEngine` with a fake engine and return the loaded fiber. */
+  async function mount(
+    engine: Engine,
+    options: { recovery?: Record<string, unknown>; watchdog?: boolean } = {},
+  ): Promise<{ fiber: Fiber; harness: ContractHarness }> {
+    const harness = await createContractHarness({ registerWebTools: false })
+    const resolved = resolvedConfigFixture({
+      recovery: { mode: 'on-demand', failureRetryMs: 60_000, ...options.recovery },
+    })
+    const fiber = await harness.loadPlugin({
+      name: index.name,
+      inject: index.inject,
+      apply(ctx: Parameters<typeof index.applyWithEngine>[0]): void {
+        const applyOptions = options.watchdog === undefined ? {} : { watchdog: options.watchdog }
+        index.applyWithEngine(ctx, resolved, engine, applyOptions)
+      },
+    })
+    return { fiber, harness }
+  }
+
+  it('re-probes a failed endpoint once per retry interval through the engine batch seam', async () => {
+    vi.useFakeTimers()
+    let harness: Awaited<ReturnType<typeof createContractHarness>> | undefined
+    try {
+      const probes: unknown[] = []
+      const engine = createFakeEngine({
+        quotaSnapshot: async (request) => {
+          if (request.probe === true) {
+            probes.push(request)
+            return {
+              ...failedSnapshot(),
+              probe: (request.endpointIds ?? []).map((endpointId) => ({
+                endpointId,
+                recovered: true,
+                consumedQuota: true,
+                message: 'recovered',
+              })),
+            }
+          }
+          return failedSnapshot()
+        },
+      })
+      const mounted = await mount(engine)
+      harness = mounted.harness
+      // Nothing happens before the first 30 s tick.
+      expect(engine.callsOf('quotaSnapshot')).toHaveLength(0)
+      await vi.advanceTimersByTimeAsync(30_000)
+      // One local snapshot read, then one explicit batch probe for the due endpoint.
+      expect(engine.callsOf('quotaSnapshot')).toHaveLength(2)
+      expect(probes).toEqual([{ probe: true, force: true, endpointIds: ['endpoint-1'] }])
+
+      // The attempt restarts the per-endpoint window (failureRetryMs = 60 s).
+      await vi.advanceTimersByTimeAsync(30_000)
+      expect(engine.callsOf('quotaSnapshot')).toHaveLength(3)
+      expect(probes).toHaveLength(1)
+
+      // Disposing stops the timer before flush/shutdown; no further round runs.
+      await mounted.fiber.dispose()
+      await vi.advanceTimersByTimeAsync(180_000)
+      expect(engine.callsOf('quotaSnapshot')).toHaveLength(3)
+      expect(engine.shutdownCount).toBe(1)
+    } finally {
+      await harness?.dispose()
+      vi.useRealTimers()
+    }
+  })
+
+  it('does not poll when recovery is off, failureRetry is false or the watchdog option is false', async () => {
+    vi.useFakeTimers()
+    try {
+      const cases: Array<{ label: string; recovery: Record<string, unknown>; watchdog?: boolean }> = [
+        { label: 'mode off', recovery: { mode: 'off' } },
+        { label: 'failureRetry false', recovery: { mode: 'on-demand', failureRetry: false } },
+        { label: 'watchdog false', recovery: { mode: 'on-demand' }, watchdog: false },
+      ]
+      for (const entry of cases) {
+        const engine = createFakeEngine()
+        const mounted = await mount(engine, { recovery: entry.recovery, watchdog: entry.watchdog })
+        try {
+          await vi.advanceTimersByTimeAsync(600_000)
+          expect(engine.callsOf('quotaSnapshot'), entry.label).toHaveLength(0)
+        } finally {
+          await mounted.harness.dispose()
+        }
+      }
+    } finally {
+      vi.useRealTimers()
+    }
   })
 })

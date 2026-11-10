@@ -84,6 +84,9 @@ Rules:
 | `probeQuery` | `anysearch quota probe` | Non-empty, ≤500 characters |
 | `probeMaxResults` | `1` | 1..10 |
 | `maxProbesPerRound` | `1` | 1..5 |
+| `maxProbeConcurrency` | `3` | 1..8; probes one explicit batch round (`endpointIds`) may run at once; forwarded to the core |
+| `failureRetry` | `true` | Host-side watchdog: re-probe endpoints whose last real call failed; disabled by `mode: 'off'` |
+| `failureRetryMs` | `300000` | 60000..3600000; per-endpoint interval between automatic failure retries (default 5 min) |
 
 ## Quota / State / HTTP
 

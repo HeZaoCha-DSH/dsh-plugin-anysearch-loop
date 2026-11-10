@@ -2,17 +2,19 @@
  * Unit: browser-half budget and shape.
  *
  * The settings page loads on every app start, so its cost is paid eagerly. These
- * assertions keep it small and timer-free: a bundle that grows a polling loop
- * fails here instead of slowing the shell down.
+ * assertions keep it small: one visible-only status poll is the only timer the
+ * browser half may create, so an accidental polling loop fails here instead of
+ * slowing the shell down.
  */
 
 import { existsSync, readFileSync, statSync } from 'node:fs'
 import { describe, expect, it } from 'vitest'
 
 const BUNDLE = new URL('../../client.js', import.meta.url)
-// Roughly a seventh of the reference settings bundle (476 KB for eleven pages),
-// while this one page carries the key pool, key entry and per-key call history.
-const MAX_BYTES = 88_000
+// Roughly a fifth of the reference settings bundle (476 KB for eleven pages):
+// this one page carries the key pool, key entry, per-key call history, the
+// one-click probe round and the 60 s status poll.
+const MAX_BYTES = 100_000
 
 function bundle(): string {
   return readFileSync(BUNDLE, 'utf8')
@@ -79,11 +81,15 @@ describe('client.js bundle', () => {
     expect(keyWrite).toBeGreaterThan(persist)
   })
 
-  it('has no recurring timers or event streams', () => {
+  it('creates exactly one 60 s status poll and no other timer', () => {
     const source = bundle()
-    expect(source).not.toMatch(/setInterval\s*\(/)
-    expect(source).not.toMatch(/setTimeout\s*\(/)
+    // One interval, cleared on unmount; no timeouts and no event stream.
+    expect(source.match(/setInterval\(/gu) ?? []).toHaveLength(1)
+    expect(source).toContain('clearInterval(')
+    expect(source.match(/setTimeout\(/gu) ?? []).toHaveLength(0)
     expect(source).not.toContain('new EventSource')
+    // The poll must stay alive only while the tab is visible.
+    expect(source).toContain("visibilityState === 'hidden'")
   })
 
   it('talks only to its own pool endpoint', () => {

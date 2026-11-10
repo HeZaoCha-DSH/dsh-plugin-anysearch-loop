@@ -1,6 +1,6 @@
 # 测试计划（TEST-PLAN）
 
-版本：v0.3.3（探活修复，随最终门禁更新）
+版本：v0.4.0（真实状态 / 一键测活 / 异常自动复测，随最终门禁更新）
 日期：2026-11-07
 
 > **配额诚实性**：所有配额相关测试必须断言"本地估算 + 402 权威耗尽 + 响应头仅在采样时刻权威、派生 QPS 不冒充权威"的语义。测试不得断言插件能获取权威每日用量；渲染器测试必须检查估算说明存在。
@@ -304,6 +304,8 @@ Phase 1（ARCH-001）最终门禁（2026-11-07 19:39–19:41，Lead 实跑，src
 Phase 2（v0.3.0）复测（2026-11-07 23:21–23:22，arch-quality）：**lines 93.73% / branches 85.37% / functions 90.75% / statements 91.2%**（均 ≥ 阈值，exclusion 与阈值未变）；`pnpm test` **579 passed / 8 skipped（41+2 files）**；严格 perf/soak 实测见 §3.1 与 §8；最终门禁由 Lead 于 2026-11-07 23:26 复跑，Rust 191 passed、native 50、contract 24、test:dsh 22/0/0、package:check ok（client.js 62,876 B）、scan-secrets 0（174 files）。Rust 覆盖率由 `quality.yml` 的 `cargo llvm-cov --fail-under-lines 90 --fail-under-functions 85` 在 Linux CI 强制执行。
 
 v0.3.3 设置页 UX 重构复测（2026-11-10）：`quality.mjs` **19/19**；`pnpm test` **613 passed / 8 skipped（43+2 files）**；Rust **195 passed**；native **50**、contract **24**、DSH **22/0/0**、E2E **12+1 skip**；coverage **statements 91.22% / branches 85.23% / functions 90.78% / lines 93.74%**；client.js **82,639 B / 88,000**；native 4,591,616 B / coreVersion 0.3.3，FFI 7/7。新增 UI 回归：Key 输入后改显示名称不丢失、已保存行折叠、行级保存只提交目标行、探活成功使用 success tone；identity/notice 纯单元测试；真实浏览器视觉验收待人工。
+
+v0.4.0 真实状态 / 一键测活 / 异常自动复测（2026-11-10）：新增测试覆盖——Rust：`endpointIds` 协议校验（去重/顺序/互斥/上限）、批量探活按请求顺序返回、并发重叠（2×300 ms 批量 < 550 ms）、禁用端点原位 skipped、未知 id `invalid_request`、并发批量轮互斥 skipped、`maxProbeConcurrency` 默认/边界；宿主：`/pool.status` 映射与省略告警、`{all:true}` 目标筛选（禁用/未配置剔除）、无目标 400、互斥 400、批量 502 诊断、`endpointIds` 规范化、`ProbeWatchdog`（到期/未到期、健康/禁用/匿名/冷却/耗尽未重置、每轮上限、stop 幂等、失败不抛出、`invalid_request` 排除）、`toCoreConfig` 只下发内核字段；客户端：`statusOf` 优先级全表、一键测活单次 POST 与逐行状态回写、状态优先于遥测、单行探活同步状态、单一定时器轮询（隐藏跳过、卸载清理）。实测数字以验收记录 A1-14..A1-18 为准。
 
 覆盖率不得通过排除文件、删断言或放宽阈值达标；排除项必须写入本文件与质量报告。
 

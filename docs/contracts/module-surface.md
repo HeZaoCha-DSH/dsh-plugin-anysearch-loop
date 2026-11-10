@@ -20,7 +20,7 @@ export function removeCredential(service: unknown, reference: string): Promise<v
 export function withPoolSettings(settings: PoolSettingsView | undefined, resolved: ResolvedConfig): ResolvedConfig
 export function writeCredential(service: unknown, reference: string, value: string): Promise<void>
 // types re-exported from ./bootstrap.js
-export interface ApplyWithEngineOptions { intervalTimer?: boolean; registerFetchFallback?: boolean }
+export interface ApplyWithEngineOptions { intervalTimer?: boolean; registerFetchFallback?: boolean; watchdog?: boolean }
 export interface CredentialWriteService
 
 // re-exported from ./config.js
@@ -309,7 +309,8 @@ export const POOL_STRATEGIES / POOL_LIMITS // POOL_LIMITS derives from ENDPOINT_
 export const POOL_DOCUMENT_VERSION = 2
 export interface PoolEndpoint { id; apiKeyEnv; account?; baseURL?; dailyQuota?; priority?; label?; note?; enabled? }
 export interface PoolDocument { version: number; revision: number; strategy: PoolStrategy; endpoints: PoolEndpoint[] }
-export interface PoolView { version; revision; strategy; endpoints; refs; limits; warnings; strategyOnly: boolean; capabilities?: string[] }
+export interface PoolView { version; revision; strategy; endpoints; refs; limits; warnings; strategyOnly: boolean; status?: PoolEndpointStatus[]; capabilities?: string[] }
+export interface PoolEndpointStatus { endpointId; enabled; auth; health; consecutiveFailures; lastSuccessAt?; lastErrorAt?; lastErrorKind?; cooldownUntil?; latencyEwmaMs? }
 export function validatePoolDocument(input: unknown): { ok: true; document } | { ok: false; fields }
 export function emptyPoolDocument(): PoolDocument
 
@@ -434,9 +435,9 @@ same admission fence the kernel applies to `/api`):
 | `POST /api/anysearch-loop/key` | write one API key through `ctx.credentials.set`; never echoed back |
 | `POST /api/anysearch-loop/key/remove` | `ctx.credentials.unset`; the endpoint falls back to anonymous |
 | `GET /api/anysearch-loop/telemetry` | per-endpoint counters, percentiles and the recent call ring |
-| `POST /api/anysearch-loop/probe` | run one recovery probe through the live engine (body optional `{ endpointId? }`) |
+| `POST /api/anysearch-loop/probe` | recovery probe through the live engine (body optional `{ endpointId? }` or batch `{ all: true }`) |
 
-`POST /probe` semantics (Phase 2, updated v0.3.2): the same admission fence runs first; an
+`POST /probe` semantics (Phase 2, updated v0.3.2 and v0.4.0): the same admission fence runs first; an
 omitted/empty body means "let the pool pick". `endpointId` must pass the shared
 endpoint id rules and exist in the saved pool document (the handler refreshes
 first, so a CLI-added endpoint is probeable immediately). A targeted probe requires
@@ -454,6 +455,43 @@ plus a bounded message — never key material); other failures answer `500`. A p
 which the settings page discloses. `skipped: true` means the probe was not executed,
 never that upstream returned 402.
 
+**Batch mode (v0.4.0, "一键测活").** The body may instead be `{ all: true }`, which is
+mutually exclusive with `endpointId` (both → `400 invalid`). The handler refreshes the
+document, keeps every endpoint with `enabled !== false` whose credential reference
+`describe`s as configured, and calls the engine **once** with `endpointIds`; the core
+probes that list with bounded concurrency (`recovery.maxProbeConcurrency`, default 3,
+1–8) inside the same probe round. No qualifying endpoint → `400 { error: 'invalid',
+fields: [{ path: 'all', … }] }` (no engine call, no quota spent). Per-endpoint failures
+and `skipped` entries are data in `snapshot.probe`, not HTTP errors; a requested id
+missing from `snapshot.probe` is the old-artifact diagnostic (`502 probe-skipped`).
+Batch entries keep the request order. A batch probe is a forced, manual probe: it
+bypasses health and the per-endpoint interval, and a disabled endpoint comes back as
+`skipped`.
+
+`GET /pool` also carries `status?: PoolEndpointStatus[]` (v0.4.0) read from the live
+core snapshot with no network call: `endpointId`, `enabled`, `auth`, `health`,
+`consecutiveFailures`, optional `lastSuccessAt`, `lastErrorAt`, `lastErrorKind`,
+`cooldownUntil`, `latencyEwmaMs`. That array is the page's **only** source for the
+healthy/abnormal badge, so a badge always matches the last real call (or probe),
+including hints restored from the state file after a restart. The field is omitted
+when the host has no live engine or the snapshot failed (warned once); the page then
+falls back to process call telemetry, which it labels as such. `capabilities` advertises
+`['probe', 'probeAll', 'status', 'strategyOnly']`.
+
+**Failure watchdog (v0.4.0).** `apply()` starts a host-side watchdog (inside the
+lifecycle effect, so it is stopped before flush/shutdown) when
+`recovery.mode !== 'off'` and `recovery.failureRetry !== false`. It reads the core
+snapshot every `tickMs` (30 s), selects endpoints whose last real outcome failed
+(`lastErrorAt` newer than `lastSuccessAt`, or a non-healthy classification, excluding
+`invalid_request`/`aborted`), skips cooling-down and exhausted-before-reset endpoints,
+and re-probes at most 3 of those whose last attempt/failure is at least
+`recovery.failureRetryMs` (default 300000 = 5 min) old, in one batch call. It never
+throws, logs counts and error codes only (never keys/queries/URLs), and its timer is
+`unref()`ed so it cannot keep the host alive. Multiple windows share one host watchdog;
+several DSH processes each run their own, with the core probe-round mutex as the
+backstop.
+
+
 Credential rules: the page may **write** a key but never read one back. Presence
 is answered with `credentials.describe(ref).configured`, which has no value slot,
 so the plaintext never enters memory to render a badge.
@@ -461,7 +499,10 @@ so the plaintext never enters memory to render a badge.
 The browser half (`src/client/index.ts`, `page.ts`, `fields.ts`, `identity.ts`, `notice.ts`, `styles.ts`,
 `i18n.ts`, built by `scripts/build-client.mjs` with an explicit module list into
 `client.js`) registers a `settings.section` with id `anysearch-loop`; it carries
-no key material, no polling timers and must stay ≤88,000 bytes. The page renders
+no key material, renders no full URLs and must stay ≤100,000 bytes. It performs exactly
+one GET of the pool and one GET of telemetry on mount, one POST per save/key/probe, and
+**one** 60 s `setInterval` status poll that is skipped while the document is hidden and
+cleared on unmount; there is no other timer and no event stream. The page renders
 collapsed per-key summaries with an edit form for `label`, the key write/replace
 actions and the advanced `account`, `baseURL`, `dailyQuota`, `priority`, `note`
 fields; `id`/`apiKeyEnv` are generated once and are read-only. Each saved card has

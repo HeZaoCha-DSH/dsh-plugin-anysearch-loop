@@ -30,6 +30,18 @@ export const DEFAULT_API_KEY_ENV = 'ANYSEARCH_API_KEY'
 /** Maximum `maxResults` a single search may request (matches the upstream tool bound). */
 export const MAX_SEARCH_RESULTS = 20
 
+/**
+ * Maximum endpoints one probe batch may name.
+ *
+ * Mirrors the pool endpoint limit: a batch is a user-visible selection of the
+ * pool, never an arbitrarily long list, and the core runs it with bounded
+ * concurrency.
+ */
+export const MAX_PROBE_TARGETS = 32
+
+/** Maximum characters in one endpoint id inside a probe batch. */
+export const MAX_PROBE_TARGET_CHARS = 64
+
 /** Upper bound for messages decoded from the native bridge; keeps tool output bounded. */
 export const MAX_NATIVE_ERROR_MESSAGE_CHARS = 2_000
 

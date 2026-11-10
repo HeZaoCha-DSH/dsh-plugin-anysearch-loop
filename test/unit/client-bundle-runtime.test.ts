@@ -180,6 +180,16 @@ describe('client bundle runtime', () => {
       totals: { calls: 1, succeeded: 1, failed: 0, successRate: 1 },
     }
     const previousFetch = globalThis.fetch
+    // The page owns exactly one 60 s status poll; capture it instead of leaving
+    // a real timer behind after the test file finishes.
+    const previousSetInterval = globalThis.setInterval
+    const previousClearInterval = globalThis.clearInterval
+    const intervals: unknown[] = []
+    globalThis.setInterval = ((handler: () => void, ms?: number) => {
+      intervals.push({ handler, ms })
+      return 1
+    }) as unknown as typeof setInterval
+    globalThis.clearInterval = (() => undefined) as unknown as typeof clearInterval
     globalThis.fetch = (async (url: string) => ({
       ok: true,
       status: 200,
@@ -215,6 +225,8 @@ describe('client bundle runtime', () => {
       expect(hasClass(settled, 'axl-empty')).toBe(false)
     } finally {
       globalThis.fetch = previousFetch
+      globalThis.setInterval = previousSetInterval
+      globalThis.clearInterval = previousClearInterval
     }
   })
 })

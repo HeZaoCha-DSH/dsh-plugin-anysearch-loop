@@ -35,7 +35,8 @@ All keys are camelCase. §baseURL§ keeps the uppercase URL spelling. Unknown ke
     "minProbeIntervalMs": 60000,
     "probeQuery": "anysearch quota probe",
     "probeMaxResults": 1,
-    "maxProbesPerRound": 1
+    "maxProbesPerRound": 1,
+    "maxProbeConcurrency": 3
   },
   "quota": {
     "defaultDailyLimit": 1000,
@@ -63,4 +64,5 @@ Rules:
 - §state.file§ is always an absolute path resolved by TS (from §$DSH_HOME§ when the plugin config uses null).
 - §http.proxyUrl§, §noProxy§ and §extraCaFile§ are §string | null§.
 - §baseURL§ must be absolute http(s), without userinfo/query/fragment.
+- §recovery.maxProbeConcurrency§ (default §3§, §1..8§) bounds how many probes one explicit batch round (§endpointIds§) runs at once.
 - Credentials are **not** in this object. Each N-API operation receives a separate §Record<endpointId, string>§ (missing entry = anonymous).

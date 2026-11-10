@@ -1,7 +1,7 @@
 # 验收记录（ACCEPTANCE）
 
-版本：v0.3.3
-状态：**通过（`node scripts/quality.mjs` 19/19 PASS；严格 perf/soak 通过；1h soak 与 live E2E 作为验收执行项单独记录）**
+版本：v0.4.0
+状态：**通过（`node scripts/quality.mjs` 19/19 PASS；本轮未重跑 1h soak 与 live E2E，作为验收执行项单独记录）**
 日期：2026-11-07
 验收人：Lead
 环境：Windows 11 x64；Node 24.20.0；pnpm 11.28.5；Rust 1.98.0；DSH 0.2.2-rc.1；N-API 10
@@ -49,6 +49,10 @@
 | A1-11 | Phase 2（v0.3.0）最终门禁 | 严格阈值、负例、CI、覆盖率与构建全部通过 | **PASS（2026-11-07 23:35 final）**：`node scripts/quality.mjs` **19/19 PASS**（新增 oxlint 步骤）；`pnpm test` **579 passed/8 skipped**；`test:contract` **24**；`test:native` **50**（含 HMR 20 轮）；`test:dsh` **22/0/0**；`test:e2e` **12+1 skip**；coverage **93.73/85.37/90.75/91.2**；`package:check` **ok（client.js 62,876 B / 64,000，margin 1,124 B）**；scan-secrets **0（174 files）**；`cargo test` **191 passed**；`pnpm build` 成功（native 4,589,568 B / v0.3.0，FFI 探针 7/7）；严格 perf/soak 见 A1-09；CI/quality.yml 已接入 strict perf（expose-gc）与 1h soak 定时+手动；ARCH-6 负例 23 例；ARCH-G-06 严格守卫。证据：`test-output/team-reviews/quality/phase2-P2-QUAL-01.md`、`test-output/quality/2026-11-07T15-38-43-466Z/` |
 | A1-12 | v0.3.2 探活修复 | 定向探活实际请求、skipped 不误报、auth_failed 可恢复、旧宿主可诊断 | **PASS（2026-11-10）**：`quality.mjs` **19/19**；TS **587/8**、Rust **195**、native **50**、contract **24**、dsh **22**、E2E **12+1**；coverage **91.08/85.08/90.75/93.61**；client.js **65,373/68,000**；native **4,591,616 B / coreVersion 0.3.2**，FFI **7/7**；真实 Key 在线探活待用户重启后手工复核 | 日志 `test-output/quality/2026-11-10T01-21-31-293Z/` |
 | A1-13 | v0.3.3 设置页 UX 重构 | 身份只读、行级保存、完整折叠、Toast、字段精简、探活成功绿色 | **PASS（自动化部分，2026-11-10）**：`quality.mjs` **19/19**；TS **613/8**、Rust **195**、native **50**、contract **24**、dsh **22**、E2E **12+1**；coverage **91.22/85.23/90.78/93.74**；client.js **82,639/88,000**；native **4,591,616 B / coreVersion 0.3.3**，FFI **7/7**；真实浏览器视觉验收待重启后人工确认 | 日志 `test-output/quality/2026-11-10T03-04-25-105Z/` |
+| A1-14 | v0.4.0 一键测活 | 单次 `POST /probe {all:true}` 并发探测全部已保存+启用+已配置端点；结果逐键回写徽标；无目标 400 不发请求 | **PASS**：Rust 批量探活顺序/并发/禁用/未知 id/轮互斥 4 组；pool-api `all` 筛选/400/互斥/502；真实 React/CDP 点击只发 1 次 `{"all":true}`，徽标全部更新为 healthy | 日志 `test-output/quality/2026-11-10T08-41-56-972Z/`；`test-output/react-harness/cdp-v040.mjs` |
+| A1-15 | v0.4.0 真实状态一致性 | 徽标以内核最后一次真实调用/探活为准（health/lastSuccessAt/lastErrorAt/lastErrorKind），重启后仍一致；旧宿主回退遥测 | **PASS**：`/pool.status` 契约测试；`statusOf` 优先级 15 例；CDP 初始徽标来自 `status`（healthy 08:00 / issue），与 telemetry 矛盾时 status 优先 | 同上 |
+| A1-16 | v0.4.0 异常自动复测 | 最后调用失败的端点每 5 分钟自动复测（页面关闭也生效），至多 3 个/轮，跳过冷却/耗尽未重置，dispose 先停，`unref()` | **PASS**：`ProbeWatchdog` 25 例（注入时钟/定时器）；`bootstrap-assembly` 生命周期 12 例；30 s tick + 5 min 窗口 | 同上 |
+| A1-17 | v0.4.0 预算/质量门禁 | 探活计费语义不变；覆盖率阈值不降；client.js ≤100,000；native coreVersion 0.4.0 | **PASS**：`quality.mjs` **19/19**；TS **676/8**、Rust **200**、native **50**、contract **24**、dsh **22/0/0**、E2E **12+1**；coverage **91.62/85.70/91.90/94.05**；client.js **96,754/100,000**；native **4,625,408 B / coreVersion 0.4.0** | 日志 `test-output/quality/2026-11-10T08-41-56-972Z/` |
 
 ## 3. 功能验收
 
@@ -144,7 +148,7 @@
 
 **Phase 2（v0.3.0）最终结论：通过。** 自动聚合门禁 **19/19 PASS**；TS **579 passed / 8 skipped**、Rust **191 passed**、native **50**、contract **24**、DSH **22/0/0**、E2E **12+1 skip**；coverage **lines 93.73% / branches 85.37% / functions 90.75% / statements 91.2%**；严格 perf quota p95 **0.093ms**、search ratio **0.065**、100k heap **24KiB**；15s soak **18,759 ops / 0 failures / p95 0.60ms**；native v0.3.0 FFI 探针 **7/7**（`no_eligible_endpoint`/`stateMode`/warnings）。真实浏览器目视验收与 1h soak/live E2E 为合并后人工执行项。
 
-**v0.3.2 探活修复结论：通过（自动化部分）。** `quality.mjs` **19/19**；TS **587/8**、Rust **195**、native **50**、contract **24**、DSH **22**、E2E **12+1**；coverage **91.08/85.08/90.75/93.61**；client.js **65,373/68,000**；native **4,591,616 B / coreVersion 0.3.2**，FFI **7/7**。健康端点定向 force 探活实际发出 1 次请求；disabled 返回 skipped 且 0 请求；auth_failed 后成功探活恢复 Healthy。真实 Key 探活需在完全重启 DSH（加载 0.3.2 native）后手工执行。
+**v0.4.0 结论：通过（自动化 + 真实渲染）。** `quality.mjs` **19/19**；TS **676/8**、Rust **200**、native **50**、contract **24**、DSH **22/0/0**、E2E **12+1**；coverage **91.62/85.70/91.90/94.05**；client.js **96,754/100,000**；native **4,625,408 B / coreVersion 0.4.0**。headless Chrome/CDP 验证：徽标来自内核状态、一键测活单次 `{"all":true}`、Toast 位于视口右下角。探活计费语义未变，未调用真实 AnySearch API。`n`n**v0.3.2 探活修复结论：通过（自动化部分）。** `quality.mjs` **19/19**；TS **587/8**、Rust **195**、native **50**、contract **24**、DSH **22**、E2E **12+1**；coverage **91.08/85.08/90.75/93.61**；client.js **65,373/68,000**；native **4,591,616 B / coreVersion 0.3.2**，FFI **7/7**。健康端点定向 force 探活实际发出 1 次请求；disabled 返回 skipped 且 0 请求；auth_failed 后成功探活恢复 Healthy。真实 Key 探活需在完全重启 DSH（加载 0.3.2 native）后手工执行。
 
 **历史 v0.1.0 结论：** 自动化门禁 18/18 PASS；Rust 160/160、TS 220/228（8 个有意跳过）、原生 49/49、契约 24/24、故障注入 11/11、DSH 20/20、E2E 12+1、perf 3/3（含 100k 全量）、15s soak 与 1h soak（4,500,009 ops / 0 failures / 22 B/op）通过；live E2E 按设计默认关闭。
 

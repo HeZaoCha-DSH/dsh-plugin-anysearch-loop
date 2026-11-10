@@ -17,6 +17,7 @@ import {
   validatePoolDocument,
   POOL_LIMITS,
   type PoolDocument,
+  type PoolEndpointStatus,
   type PoolFieldError,
   type PoolReferenceState,
   type PoolView,
@@ -64,16 +65,28 @@ export interface PoolApiDeps {
   /** Remove a stored secret. The endpoint then falls back to anonymous access. */
   removeSecret?: (reference: string) => Promise<void>
   /**
-   * Run one recovery probe through the live engine.
+   * Run a recovery probe through the live engine.
    *
    * A probe is a **real search request**: a successful probe with non-empty
-   * results consumes one chargeable call (the page says so). Omitted on
-   * deployments without a live engine; the route then answers 501.
+   * results consumes one chargeable call (the page says so).
    *
-   * @param endpointId - probe only this endpoint; omitted means "let the pool pick".
+   * - `{ endpointId }` forces a single targeted probe (legacy single-row action).
+   * - `{ endpointIds }` probes an explicit batch in one bounded-concurrency
+   *   round ("一键测活" and the host failure watchdog).
+   *
+   * Omitted on deployments without a live engine; the route then answers 501.
+   *
    * @returns the authoritative quota snapshot (never key material).
    */
-  probe?: (endpointId?: string) => Promise<QuotaSnapshot>
+  probe?: (request: { endpointId?: string; endpointIds?: string[] }) => Promise<QuotaSnapshot>
+  /**
+   * Local runtime status read (no network): the live core quota snapshot.
+   *
+   * The handler maps it to `PoolView.status`, which is the page's only source
+   * for the healthy/abnormal badge. Return `undefined` while the engine is not
+   * ready; a failure is reported once through `warn` and omits the field.
+   */
+  runtimeStatus?: () => Promise<QuotaSnapshot | undefined>
   warn?: (message: string) => void
 }
 
@@ -167,11 +180,49 @@ export function createPoolHandler(deps: PoolApiDeps) {
     response.end(body)
   }
 
+  /**
+   * Runtime status, read once per view.
+   *
+   * The core snapshot is a local read (no network) but it does take the ledger
+   * and pool locks, so it is read per view rather than cached: a stale badge
+   * would contradict the "status matches the last real call" contract. One
+   * failure is reported and the field is omitted; `GET /pool` never fails
+   * because diagnostics are unavailable.
+   */
+  let statusWarned = false
+  const readStatus = async (): Promise<PoolEndpointStatus[] | undefined> => {
+    const reader = deps.runtimeStatus
+    if (reader === undefined) return undefined
+    try {
+      const snapshot = await reader()
+      if (snapshot === undefined) return undefined
+      return snapshot.endpoints.map((endpoint) => ({
+        endpointId: endpoint.id,
+        enabled: endpoint.enabled,
+        auth: endpoint.auth,
+        health: endpoint.health,
+        consecutiveFailures: endpoint.consecutiveFailures,
+        ...endpoint.lastSuccessAt === undefined ? {} : { lastSuccessAt: endpoint.lastSuccessAt },
+        ...endpoint.lastErrorAt === undefined ? {} : { lastErrorAt: endpoint.lastErrorAt },
+        ...endpoint.lastErrorKind === undefined ? {} : { lastErrorKind: endpoint.lastErrorKind },
+        ...endpoint.cooldownUntil === undefined ? {} : { cooldownUntil: endpoint.cooldownUntil },
+        ...endpoint.latencyEwmaMs === undefined ? {} : { latencyEwmaMs: endpoint.latencyEwmaMs },
+      }))
+    } catch (error) {
+      if (!statusWarned) {
+        statusWarned = true
+        deps.warn?.(`runtime status snapshot failed: ${error instanceof AnySearchError ? error.code : 'internal'}`)
+      }
+      return undefined
+    }
+  }
+
   const view = async (): Promise<PoolView> => {
     // The service holds the last good document: a corrupt external write shows the
     // previous snapshot plus a warning instead of an empty pool.
     const document = deps.service.document()
     const names = [...new Set(document.endpoints.map((endpoint) => endpoint.apiKeyEnv))]
+    const status = await readStatus()
     return {
       version: document.version,
       revision: document.revision,
@@ -181,7 +232,8 @@ export function createPoolHandler(deps: PoolApiDeps) {
       limits: POOL_LIMITS,
       warnings: deps.service.warnings(),
       strategyOnly: deps.service.strategyOnly(),
-      capabilities: ['probe', 'strategyOnly'],
+      ...status === undefined ? {} : { status },
+      capabilities: ['probe', 'probeAll', 'status', 'strategyOnly'],
     }
   }
 
@@ -350,6 +402,17 @@ export function createPoolHandler(deps: PoolApiDeps) {
         return
       }
       const body = parsed as Record<string, unknown>
+      // `all` is the batch mode ("一键测活" / automatic retry); it targets every
+      // saved endpoint that is enabled and has a configured key. Both fields at
+      // once is ambiguous, so reject it instead of guessing.
+      const all = body.all === true
+      if (all && body.endpointId !== undefined && body.endpointId !== null) {
+        send(response, 400, {
+          error: 'invalid',
+          fields: [{ path: 'all', message: 'must not be combined with endpointId' }],
+        })
+        return
+      }
       let endpointId: string | undefined
       if (body.endpointId !== undefined && body.endpointId !== null) {
         const id = validateEndpointId(body.endpointId)
@@ -363,6 +426,24 @@ export function createPoolHandler(deps: PoolApiDeps) {
       // is unknown (the TTL keeps the settings path cheap).
       await deps.service.refresh()
       let target: { id: string; apiKeyEnv: string } | undefined
+      let endpointIds: string[] | undefined
+      if (all) {
+        const candidates = deps.service.document().endpoints.filter((endpoint) => endpoint.enabled !== false)
+        const states = candidates.length === 0
+          ? []
+          : await deps.describeReferences([...new Set(candidates.map((endpoint) => endpoint.apiKeyEnv))])
+        const configured = new Set(states.filter((state) => state.configured).map((state) => state.name))
+        endpointIds = candidates
+          .filter((endpoint) => configured.has(endpoint.apiKeyEnv))
+          .map((endpoint) => endpoint.id)
+        if (endpointIds.length === 0) {
+          send(response, 400, {
+            error: 'invalid',
+            fields: [{ path: 'all', message: 'no enabled endpoint has a configured API key' }],
+          })
+          return
+        }
+      }
       if (endpointId !== undefined) {
         target = deps.service.document().endpoints.find((endpoint) => endpoint.id === endpointId)
         if (target === undefined) {
@@ -384,10 +465,12 @@ export function createPoolHandler(deps: PoolApiDeps) {
         }
       }
       try {
-        const snapshot = await probe(endpointId)
-        // Older native artifacts ignore `force` and return an empty probe array
-        // for a healthy endpoint. Never answer "not recovered" for a probe that
-        // was not actually attempted; make the mismatch explicit instead.
+        const snapshot = await probe(
+          endpointIds === undefined ? { endpointId } : { endpointIds },
+        )
+        // Older native artifacts ignore `force`/`endpointIds` and return an empty
+        // probe array. Never answer "not recovered" for a probe that was not
+        // actually attempted; make the mismatch explicit instead.
         if (endpointId !== undefined) {
           const result = snapshot.probe?.find((entry) => entry.endpointId === endpointId)
           if (result === undefined) {
@@ -405,12 +488,27 @@ export function createPoolHandler(deps: PoolApiDeps) {
               `recovery probe skipped (endpointId=${endpointId}, code=${result.errorCode ?? 'unknown'})`,
             )
           }
+        } else if (endpointIds !== undefined) {
+          const returned = new Set((snapshot.probe ?? []).map((entry) => entry.endpointId))
+          const missing = endpointIds.filter((id) => !returned.has(id))
+          if (missing.length > 0) {
+            deps.warn?.(
+              `recovery probe skipped (batch=${String(endpointIds.length)}, missing=${String(missing.length)})`,
+            )
+            send(response, 502, {
+              error: 'probe-skipped',
+              code: 'probe_skipped',
+              message:
+                'the target endpoints were not probed; rebuild the native addon and restart DeepSeek Harness',
+            })
+            return
+          }
         }
         send(response, 200, { ok: true, snapshot })
       } catch (error) {
         const code = error instanceof AnySearchError ? error.code : 'internal'
         deps.warn?.(
-          `recovery probe failed (endpointId=${endpointId ?? 'pool'}, code=${code})`,
+          `recovery probe failed (endpointId=${endpointId ?? (endpointIds === undefined ? 'pool' : String(endpointIds.length) + ' endpoints')}, code=${code})`,
         )
         if (error instanceof AnySearchError) {
           send(response, 502, { error: 'probe-failed', code, message: boundedProbeMessage(error.message) })

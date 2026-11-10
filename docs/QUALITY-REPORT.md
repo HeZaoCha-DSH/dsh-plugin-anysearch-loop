@@ -85,6 +85,23 @@
 
 **结论**：v0.3.3 自动门禁通过。真实浏览器视觉验收（Toast 位置、折叠/展开、深浅色、移动端）需在主 checkout 重启后人工确认；未调用真实 AnySearch API。
 
+## 0.4 v0.4.0 真实状态 / 一键测活 / 异常自动复测门禁（2026-11-10）
+
+| 项目 | 结果 | 备注 |
+|---|---|---|
+| 聚合门禁 | `node scripts/quality.mjs` **19/19 PASS**（日志 `test-output/quality/2026-11-10T08-41-56-972Z/`） | 含 cargo 7 项、typecheck/lint/oxlint、build、test/native/contract/dsh/e2e、coverage、package、scan |
+| 全量测试 | `pnpm test` **676 passed / 8 skipped（44+2 files）**；Rust `cargo test --workspace --locked` **200 passed** | 新增 Rust 批量探活/协议/配置测试、宿主 status/probe-all/watchdog 测试、客户端 statusOf/一键测活/轮询测试 |
+| 覆盖率 | statements **91.62%** / branches **85.70%** / functions **91.90%** / lines **94.05%** | 阈值未变（lines 85 / branches 80 / functions 85 / statements 85） |
+| 原生 / 契约 / E2E | native **50**、contract **24**、DSH **22/0/0**、E2E **12+1 skip** | 全通过 |
+| 打包 / 预算 | client.js **96,754 B / 100,000 B**（margin 3,246）；37 sources / 74 artifacts；0 warning | 预算经功能评审从 88,000 上调；未放宽测试或覆盖率阈值；后续再增页面功能仍需预算评审 |
+| native | **4,625,408 B / coreVersion 0.4.0** | Rust 新增 `endpointIds` 批量探活与 `maxProbeConcurrency`；`test:contract`/`test:dsh`/`test:e2e` 全过 |
+| 状态一致性 | 徽标来自内核快照（最后一次真实调用/探活，含重启后持久化提示）；旧宿主回退遥测并标注 | `statusOf` 优先级表 + `/pool.status` 契约测试 |
+| 一键测活 | 单次 `POST /probe { all:true }`，内核有界并发（默认 3），结果按请求顺序逐键回写；无目标 400 不发请求 | Rust 并发/顺序测试 + pool-api 测试 + 真实 React/CDP 渲染 |
+| 自动复测 | 宿主看门狗每 30 s 读一次本地快照，对最后调用失败的端点按 5 分钟窗口复测（至多 3 个/轮），跳过冷却与耗尽未重置；dispose 先停；定时器 `unref()` | `ProbeWatchdog` 注入时钟测试 + 生命周期测试 |
+| 真实渲染 | headless Chrome + CDP：2 张卡片初始徽标来自 `status`（`healthy 08:00` / `issue`）；点「一键测活」只发 1 次 `{"all":true}`；徽标更新为 `healthy 08:10` + 探活 chip；success Toast 位于视口右下角（right 31 / bottom 16）；无页面错误 | `test-output/react-harness/{cdp-v040.mjs,ui-v040.png}` |
+
+**结论**：v0.4.0 自动门禁通过；一键测活、状态来源与自动复测均有单元/契约/真实渲染证据。探活计费语义未变；一键测活/自动复测均不进入今日调用统计；未调用真实 AnySearch API。
+
 ## 1. 评审范围与方法
 
 | 维度 | 方法 |

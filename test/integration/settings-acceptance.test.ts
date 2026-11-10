@@ -571,8 +571,8 @@ describe('settings acceptance: recovery probe route (S4)', () => {
     // The probe route refuses to test an endpoint without a configured key.
     h.deps.describeReferences = async (names) => names.map((name) => ({ name, configured: true }))
     const probed: Array<string | undefined> = []
-    h.deps.probe = async (endpointId) => {
-      probed.push(endpointId)
+    h.deps.probe = async (request) => {
+      probed.push(request.endpointId)
       const snapshot: QuotaSnapshot = {
         generatedAt: '2026-11-07T00:00:00Z',
         day: '2026-11-07',
@@ -588,7 +588,7 @@ describe('settings acceptance: recovery probe route (S4)', () => {
           exhaustedAccounts: 0,
           healthyEndpoints: 0,
         },
-        probe: [{ endpointId: endpointId ?? 'key-a', recovered: true, consumedQuota: true, message: 'recovered' }],
+        probe: [{ endpointId: request.endpointId ?? 'key-a', recovered: true, consumedQuota: true, message: 'recovered' }],
       }
       return snapshot
     }

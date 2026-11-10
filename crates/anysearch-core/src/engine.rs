@@ -625,15 +625,9 @@ impl Engine {
     ) -> CoreResult<String> {
         let value = parse_json_value(options_json, "quota options")?;
         let options = protocol::validate_quota_options(&value)?;
+        self.validate_quota_targets(&options, "quota options")?;
         let credentials = parse_credentials(credentials_json)?;
         let guard = self.begin_request(request_id)?;
-        if let Some(endpoint_id) = options.endpoint_id.as_deref()
-            && self.config.endpoint(endpoint_id).is_none()
-        {
-            return Err(CoreError::invalid_request(
-                "quota options: unknown endpoint id",
-            ));
-        }
         let mut probe = None;
         if options.probe {
             let ctx = OpContext {
@@ -645,6 +639,7 @@ impl Engine {
                     &ctx,
                     &credentials,
                     options.endpoint_id.as_deref(),
+                    &options.endpoint_ids,
                     true,
                     options.force,
                 )
@@ -664,15 +659,9 @@ impl Engine {
     ) -> CoreResult<String> {
         let value = parse_json_value(options_json, "probe options")?;
         let options = protocol::validate_quota_options(&value)?;
+        self.validate_quota_targets(&options, "probe options")?;
         let credentials = parse_credentials(credentials_json)?;
         let guard = self.begin_request(request_id)?;
-        if let Some(endpoint_id) = options.endpoint_id.as_deref()
-            && self.config.endpoint(endpoint_id).is_none()
-        {
-            return Err(CoreError::invalid_request(
-                "probe options: unknown endpoint id",
-            ));
-        }
         let ctx = OpContext {
             token: guard.token(),
             budget: OperationBudget::new(self.config.pool.operation_budget),
@@ -682,11 +671,39 @@ impl Engine {
                 &ctx,
                 &credentials,
                 options.endpoint_id.as_deref(),
+                &options.endpoint_ids,
                 true,
                 options.force,
             )
             .await;
         serialize_json(&results)
+    }
+
+    /// Reject a probe request that names an endpoint this core does not know.
+    ///
+    /// The adapter validates the same ids against the saved document; this second
+    /// pass keeps the native contract safe for any caller (the CLI, a future
+    /// integration) and reports the positional field, never the raw input.
+    fn validate_quota_targets(
+        &self,
+        options: &protocol::QuotaOptions,
+        what: &str,
+    ) -> CoreResult<()> {
+        if let Some(endpoint_id) = options.endpoint_id.as_deref()
+            && self.config.endpoint(endpoint_id).is_none()
+        {
+            return Err(CoreError::invalid_request(format!(
+                "{what}: unknown endpoint id"
+            )));
+        }
+        for (index, endpoint_id) in options.endpoint_ids.iter().enumerate() {
+            if self.config.endpoint(endpoint_id).is_none() {
+                return Err(CoreError::invalid_request(format!(
+                    "{what}: endpointIds[{index}] is not configured"
+                )));
+            }
+        }
+        Ok(())
     }
 
     // ------------------------------------------------------------------
@@ -832,7 +849,9 @@ impl Engine {
                 && !exhausted_accounts.is_empty()
             {
                 state.on_demand_probe_done = true;
-                let _ = self.probe_round(ctx, credentials, None, false, false).await;
+                let _ = self
+                    .probe_round(ctx, credentials, None, &[], false, false)
+                    .await;
                 return Ok(LeaseStep::Retry);
             }
             // Capacity (per-endpoint concurrency, QPS bucket or a short cooldown)
@@ -1340,14 +1359,32 @@ impl Engine {
         ctx: &OpContext,
         credentials: &Credentials,
         only: Option<&str>,
+        only_many: &[String],
         manual: bool,
         force: bool,
     ) -> Vec<ProbeResultView> {
         if !manual && self.config.recovery.mode != ProbeMode::OnDemand {
             return Vec::new();
         }
+        let batch = !only_many.is_empty();
         let force_target = force && only.is_some();
         let Some(_round) = self.probes.try_begin_round().await else {
+            if batch {
+                return only_many
+                    .iter()
+                    .map(|endpoint_id| {
+                        let message = "another probe is already in progress";
+                        match self.config.endpoint(endpoint_id) {
+                            Some(endpoint) => {
+                                probe_skipped(endpoint, ErrorCode::RateLimited, message)
+                            }
+                            None => {
+                                probe_skipped_unknown(endpoint_id, ErrorCode::RateLimited, message)
+                            }
+                        }
+                    })
+                    .collect();
+            }
             if let Some(endpoint_id) = only
                 && let Some(endpoint) = self.config.endpoint(endpoint_id)
             {
@@ -1361,6 +1398,12 @@ impl Engine {
         };
         let now = self.clock.now();
         self.probes.mark_round(now);
+        if batch {
+            // An explicit list is a manual selection: it is probed regardless of
+            // health or the per-endpoint interval, ignores `maxProbesPerRound`,
+            // and runs with bounded concurrency.
+            return self.probe_batch(ctx, credentials, only_many, now).await;
+        }
         let min_interval = to_time_duration(self.config.recovery.min_probe_interval);
         let exhausted_accounts = self.quota.lock().exhausted_accounts();
 
@@ -1427,6 +1470,104 @@ impl Engine {
             results.push(self.probe_endpoint(ctx, &endpoint, credential).await);
         }
         results
+    }
+
+    /// Probe one explicit endpoint list with bounded concurrency.
+    ///
+    /// Every listed endpoint is attempted (force semantics) and the result vector
+    /// keeps the caller's order. The round lock is already held by
+    /// {@link Self::probe_round}; each probe still acquires the global
+    /// concurrency permit and its endpoint token bucket inside
+    /// {@link Self::probe_endpoint}, so the batch can never exceed the configured
+    /// network limits.
+    async fn probe_batch(
+        &self,
+        ctx: &OpContext,
+        credentials: &Credentials,
+        endpoint_ids: &[String],
+        now: OffsetDateTime,
+    ) -> Vec<ProbeResultView> {
+        let mut ordered: Vec<ProbeResultView> = Vec::with_capacity(endpoint_ids.len());
+        let mut targets: Vec<(usize, Endpoint)> = Vec::with_capacity(endpoint_ids.len());
+        {
+            let pool = self.pool.lock();
+            for (index, endpoint_id) in endpoint_ids.iter().enumerate() {
+                match pool
+                    .endpoints()
+                    .iter()
+                    .find(|state| &state.endpoint.id == endpoint_id)
+                {
+                    Some(state) if state.endpoint.enabled => {
+                        // Placeholder: the real result overwrites this slot. It is
+                        // returned only if the stream panics, which cannot happen
+                        // without aborting the whole process.
+                        ordered.push(probe_skipped(
+                            &state.endpoint,
+                            ErrorCode::Internal,
+                            "probe was not executed",
+                        ));
+                        targets.push((index, state.endpoint.clone()));
+                    }
+                    Some(state) => ordered.push(probe_skipped(
+                        &state.endpoint,
+                        ErrorCode::InvalidRequest,
+                        "endpoint is disabled",
+                    )),
+                    None => ordered.push(probe_skipped_unknown(
+                        endpoint_id,
+                        ErrorCode::InvalidRequest,
+                        "endpoint is not configured",
+                    )),
+                }
+            }
+        }
+        if targets.is_empty() {
+            return ordered;
+        }
+        let concurrency = targets
+            .len()
+            .min(
+                usize::try_from(self.config.recovery.max_probe_concurrency)
+                    .unwrap_or(1)
+                    .max(1),
+            )
+            .max(1);
+        let completed: Vec<(usize, ProbeResultView)> = futures::stream::iter(targets)
+            .map(|(index, endpoint)| {
+                let token = Arc::clone(&ctx.token);
+                let budget = ctx.budget;
+                async move {
+                    // Budget/cancellation is checked per item: a long queue must
+                    // not start work the operation can no longer finish.
+                    if token.is_cancelled() || budget.remaining() < MIN_BUDGET_REMAINING {
+                        let code = if token.is_cancelled() {
+                            ErrorCode::Aborted
+                        } else {
+                            ErrorCode::RateLimited
+                        };
+                        return (
+                            index,
+                            probe_skipped(
+                                &endpoint,
+                                code,
+                                "probe was not executed: operation budget or cancellation",
+                            ),
+                        );
+                    }
+                    self.probes.mark_endpoint_probed(&endpoint.id, now);
+                    let credential = credentials.get(&endpoint.id).cloned();
+                    (index, self.probe_endpoint(ctx, &endpoint, credential).await)
+                }
+            })
+            .buffer_unordered(concurrency)
+            .collect()
+            .await;
+        for (index, result) in completed {
+            if let Some(slot) = ordered.get_mut(index) {
+                *slot = result;
+            }
+        }
+        ordered
     }
 
     async fn probe_endpoint(
@@ -1608,6 +1749,22 @@ fn probe_failure(endpoint: &Endpoint, code: ErrorCode, message: &str) -> ProbeRe
 fn probe_skipped(endpoint: &Endpoint, code: ErrorCode, message: &str) -> ProbeResultView {
     ProbeResultView {
         endpoint_id: endpoint.id.clone(),
+        recovered: false,
+        skipped: true,
+        error_code: Some(code.as_str().to_owned()),
+        message: message.to_owned(),
+        consumed_quota: false,
+    }
+}
+
+/// Skipped result for an id that is not part of this core's configuration.
+///
+/// The adapter validates ids before calling, so this is a defensive shape used
+/// by concurrent code paths that cannot borrow an `Endpoint`; it never carries
+/// caller-controlled text beyond the validated id itself.
+fn probe_skipped_unknown(endpoint_id: &str, code: ErrorCode, message: &str) -> ProbeResultView {
+    ProbeResultView {
+        endpoint_id: endpoint_id.to_owned(),
         recovered: false,
         skipped: true,
         error_code: Some(code.as_str().to_owned()),

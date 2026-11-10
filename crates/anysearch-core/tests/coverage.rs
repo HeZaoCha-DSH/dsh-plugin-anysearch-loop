@@ -1044,6 +1044,210 @@ async fn targeted_force_probe_reports_disabled_without_http() {
     assert_eq!(transport.calls(), 0);
 }
 
+/// Endpoints used by the explicit batch-probe tests: ids in a stable order.
+fn batch_endpoints() -> Value {
+    json!([
+        { "id": "primary", "baseURL": "https://api.example.com" },
+        { "id": "secondary", "baseURL": "https://api2.example.com" },
+        { "id": "tertiary", "baseURL": "https://api3.example.com" }
+    ])
+}
+
+#[tokio::test]
+async fn explicit_batch_probe_returns_one_result_per_endpoint_in_order() {
+    let config = engine_config(
+        json!({ "maxAttempts": 1, "requestTimeoutMs": 1000, "operationBudgetMs": 3000 }),
+        json!({ "mode": "off", "maxProbeConcurrency": 3 }),
+        json!({ "persist": false }),
+        batch_endpoints(),
+    );
+    let transport = MockTransport::new(vec![
+        Scripted::Respond {
+            status: 200,
+            body: envelope(json!([])),
+        },
+        Scripted::Respond {
+            status: 200,
+            body: envelope(json!([])),
+        },
+        Scripted::Respond {
+            status: 200,
+            body: envelope(json!([])),
+        },
+    ]);
+    let engine = mock_engine(config, Arc::clone(&transport));
+    let snapshot: Value = serde_json::from_str(
+        &engine
+            .quota_snapshot(
+                &json!({
+                    "probe": true,
+                    "force": true,
+                    "endpointIds": ["tertiary", "primary", "secondary"]
+                })
+                .to_string(),
+                "{}",
+                "req-batch-order",
+            )
+            .await
+            .expect("snapshot"),
+    )
+    .expect("snapshot json");
+    let probe = snapshot["probe"].as_array().expect("probe array");
+    let ids: Vec<&str> = probe
+        .iter()
+        .filter_map(|entry| entry["endpointId"].as_str())
+        .collect();
+    assert_eq!(ids, vec!["tertiary", "primary", "secondary"]);
+    for entry in probe {
+        assert_eq!(entry["skipped"], false);
+        assert_eq!(entry["recovered"], true);
+    }
+    assert_eq!(transport.calls(), 3);
+}
+
+#[tokio::test]
+async fn explicit_batch_probe_runs_with_bounded_concurrency() {
+    let config = engine_config(
+        json!({ "maxAttempts": 1, "requestTimeoutMs": 1000, "operationBudgetMs": 3000 }),
+        json!({ "mode": "off", "maxProbeConcurrency": 2 }),
+        json!({ "persist": false }),
+        json!([
+            { "id": "primary", "baseURL": "https://api.example.com" },
+            { "id": "secondary", "baseURL": "https://api2.example.com" }
+        ]),
+    );
+    let transport = MockTransport::new(vec![
+        Scripted::Delay(Duration::from_millis(300), 200, envelope(json!([]))),
+        Scripted::Delay(Duration::from_millis(300), 200, envelope(json!([]))),
+    ]);
+    let engine = mock_engine(config, Arc::clone(&transport));
+    let started = std::time::Instant::now();
+    let snapshot: Value = serde_json::from_str(
+        &engine
+            .quota_snapshot(
+                &json!({ "probe": true, "force": true, "endpointIds": ["primary", "secondary"] })
+                    .to_string(),
+                "{}",
+                "req-batch-concurrency",
+            )
+            .await
+            .expect("snapshot"),
+    )
+    .expect("snapshot json");
+    let elapsed = started.elapsed();
+    assert_eq!(
+        snapshot["probe"]
+            .as_array()
+            .expect("probe array")
+            .iter()
+            .filter(|entry| entry["recovered"] == true)
+            .count(),
+        2
+    );
+    // Two 300 ms probes that overlapped finish well under the 600 ms a
+    // sequential round would need; the bound stays generous for loaded CI hosts.
+    assert!(
+        elapsed < Duration::from_millis(550),
+        "batch probes did not overlap: {elapsed:?}"
+    );
+    assert!(elapsed >= Duration::from_millis(300));
+}
+
+#[tokio::test]
+async fn explicit_batch_probe_reports_disabled_and_unknown_ids_without_http() {
+    let config = engine_config(
+        json!({ "maxAttempts": 1, "requestTimeoutMs": 1000, "operationBudgetMs": 3000 }),
+        json!({ "mode": "off" }),
+        json!({ "persist": false }),
+        json!([
+            { "id": "primary", "baseURL": "https://api.example.com" },
+            { "id": "secondary", "baseURL": "https://api2.example.com", "enabled": false }
+        ]),
+    );
+    let transport = MockTransport::new(vec![Scripted::Respond {
+        status: 200,
+        body: envelope(json!([])),
+    }]);
+    let engine = mock_engine(config, Arc::clone(&transport));
+    let snapshot: Value = serde_json::from_str(
+        &engine
+            .quota_snapshot(
+                &json!({ "probe": true, "force": true, "endpointIds": ["primary", "secondary"] })
+                    .to_string(),
+                "{}",
+                "req-batch-disabled",
+            )
+            .await
+            .expect("snapshot"),
+    )
+    .expect("snapshot json");
+    let probe = snapshot["probe"].as_array().expect("probe array");
+    assert_eq!(probe.len(), 2);
+    assert_eq!(probe[0]["endpointId"], "primary");
+    assert_eq!(probe[0]["recovered"], true);
+    assert_eq!(probe[1]["endpointId"], "secondary");
+    assert_eq!(probe[1]["skipped"], true);
+    assert_eq!(probe[1]["errorCode"], "invalid_request");
+    assert_eq!(transport.calls(), 1);
+
+    // An unconfigured id is rejected before the round starts.
+    let error = engine
+        .quota_snapshot(
+            &json!({ "probe": true, "force": true, "endpointIds": ["primary", "ghost"] })
+                .to_string(),
+            "{}",
+            "req-batch-unknown",
+        )
+        .await
+        .expect_err("unknown id");
+    assert_eq!(error.code, ErrorCode::InvalidRequest);
+    assert!(
+        error.message.contains("endpointIds[1]"),
+        "{}",
+        error.message
+    );
+    assert_eq!(transport.calls(), 1);
+}
+
+#[tokio::test]
+async fn concurrent_batch_probe_loses_the_round_with_skipped_results() {
+    let config = engine_config(
+        json!({ "maxAttempts": 1, "requestTimeoutMs": 1000, "operationBudgetMs": 3000 }),
+        json!({ "mode": "off", "maxProbeConcurrency": 2 }),
+        json!({ "persist": false }),
+        json!([
+            { "id": "primary", "baseURL": "https://api.example.com" },
+            { "id": "secondary", "baseURL": "https://api2.example.com" }
+        ]),
+    );
+    let transport = MockTransport::new(vec![
+        Scripted::Delay(Duration::from_millis(120), 200, envelope(json!([]))),
+        Scripted::Delay(Duration::from_millis(120), 200, envelope(json!([]))),
+    ]);
+    let engine = mock_engine(config, Arc::clone(&transport));
+    let options = json!({
+        "probe": true,
+        "force": true,
+        "endpointIds": ["primary", "secondary"]
+    })
+    .to_string();
+    let (first, second) = tokio::join!(
+        engine.quota_snapshot(&options, "{}", "req-batch-a"),
+        engine.quota_snapshot(&options, "{}", "req-batch-b"),
+    );
+    let first: Value = serde_json::from_str(&first.expect("first")).expect("first json");
+    let second: Value = serde_json::from_str(&second.expect("second")).expect("second json");
+    let skipped = second["probe"]
+        .as_array()
+        .expect("probe array")
+        .iter()
+        .filter(|entry| entry["skipped"] == true)
+        .count();
+    assert_eq!(skipped, 2, "second round must not probe concurrently");
+    assert_eq!(first["probe"].as_array().expect("first probe").len(), 2);
+    assert_eq!(transport.calls(), 2);
+}
+
 #[tokio::test]
 async fn targeted_force_probe_bypasses_and_clears_auth_failure() {
     let config = engine_config(

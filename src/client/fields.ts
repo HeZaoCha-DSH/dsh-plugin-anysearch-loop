@@ -5,7 +5,7 @@
  * component imports these instead of duplicating mapping rules.
  */
 
-import type { PoolEndpoint, PoolStrategy } from '../pool-schema.js'
+import type { PoolEndpoint, PoolEndpointStatus, PoolStrategy } from '../pool-schema.js'
 import type { EndpointTelemetry } from '../telemetry.js'
 
 export interface Row {
@@ -133,4 +133,120 @@ export function formatTime(iso: string): string {
   const parsed = new Date(iso)
   if (Number.isNaN(parsed.getTime())) return iso
   return parsed.toISOString().slice(11, 19)
+}
+
+/** Badge states shared by the row badge and the overview counter. */
+export type StatusKind = 'stopped' | 'missing' | 'issue' | 'watch' | 'idle' | 'healthy'
+
+/**
+ * One badge decision: a kind plus a machine-readable detail token.
+ *
+ * `detail` stays an untranslated code (`auth_failed`, `quota_exhausted`,
+ * `circuit_open`, `cooldown`, an `AnySearchErrorCode`, or the `lastSuccess` /
+ * `lastFailure` markers). The page localizes it; an unknown code is shown
+ * verbatim, which is still more useful than hiding it. An empty detail means
+ * the kind label alone says enough.
+ */
+export interface StatusView {
+  kind: StatusKind
+  detail: string
+  /** Timestamp the detail refers to, when one explains it. */
+  at?: string
+}
+
+/** Codes that say nothing about the key: the operator cancelled or the input was bad. */
+const NEUTRAL_ERROR_CODES: readonly string[] = ['invalid_request', 'aborted']
+
+/**
+ * Whether the newest recorded outcome was a real failure.
+ *
+ * ISO-8601 UTC timestamps compare lexicographically, so no parsing is needed.
+ * A neutral code is excluded: cancelling a call or sending invalid input is a
+ * fact about the request, never about the key.
+ *
+ * @param lastSuccessAt - last real success, if any.
+ * @param lastErrorAt - last real failure, if any.
+ * @param lastErrorKind - normalized code of that failure.
+ * @returns true when a failure is newer than every success.
+ */
+function newestOutcomeFailed(
+  lastSuccessAt: string | undefined,
+  lastErrorAt: string | undefined,
+  lastErrorKind: string | undefined,
+): boolean {
+  if (lastErrorAt === undefined) return false
+  if (lastErrorKind !== undefined && NEUTRAL_ERROR_CODES.includes(lastErrorKind)) return false
+  return lastSuccessAt === undefined || lastErrorAt > lastSuccessAt
+}
+
+/**
+ * Precedence for one endpoint badge: stopped > missing > core issue > cooldown >
+ * newest-failed > healthy > idle.
+ *
+ * The core snapshot (`PoolEndpointStatus`, from `GET /pool`) wins because it
+ * records every real call *and* every probe, including hints restored from the
+ * state file after a restart. Call telemetry is only a fallback for hosts
+ * without a live engine, and it must not claim more than it knows: a key that
+ * was never called is 'idle', not 'healthy'.
+ *
+ * @param status - per-endpoint status from the pool view, when the host has one.
+ * @param telemetry - process-local call counters for the same endpoint.
+ * @param configured - whether a credential is stored for the row's reference.
+ * @param enabled - whether the row takes part in rotation.
+ * @returns the badge kind, its detail token and the timestamp behind it.
+ */
+export function statusOf(
+  status: PoolEndpointStatus | undefined,
+  telemetry: EndpointTelemetry | undefined,
+  configured: boolean,
+  enabled: boolean,
+): StatusView {
+  if (!enabled) return { kind: 'stopped', detail: '' }
+  if (!configured) return { kind: 'missing', detail: '' }
+  if (status === undefined) return legacyStatus(telemetry)
+  // A latched classification outranks the outcome comparison: the core already
+  // decided this key cannot serve (latch, exhaustion, open circuit, cooldown).
+  if (status.health === 'auth-failed') return { kind: 'issue', detail: 'auth_failed' }
+  if (status.health === 'exhausted') return { kind: 'issue', detail: 'quota_exhausted' }
+  if (status.health === 'circuit-open') {
+    return { kind: 'issue', detail: status.lastErrorKind ?? 'circuit_open' }
+  }
+  if (status.health === 'cooldown') return { kind: 'watch', detail: 'cooldown' }
+  if (newestOutcomeFailed(status.lastSuccessAt, status.lastErrorAt, status.lastErrorKind)) {
+    return {
+      kind: 'issue',
+      detail: status.lastErrorKind ?? 'lastFailure',
+      ...(status.lastErrorAt === undefined ? {} : { at: status.lastErrorAt }),
+    }
+  }
+  if (status.lastSuccessAt !== undefined) {
+    return { kind: 'healthy', detail: 'lastSuccess', at: status.lastSuccessAt }
+  }
+  return { kind: 'idle', detail: '' }
+}
+
+/**
+ * Map the legacy telemetry-only health onto the same badge kinds.
+ *
+ * Used when the host cannot report runtime status at all. The detail is the
+ * recorded error code, which is exactly as much as telemetry can prove.
+ */
+function legacyStatus(telemetry: EndpointTelemetry | undefined): StatusView {
+  const health = healthOf(telemetry, true, true)
+  if (health === 'issue') {
+    return {
+      kind: 'issue',
+      detail: telemetry === undefined ? 'lastFailure' : telemetry.lastErrorCode ?? 'lastFailure',
+      ...(telemetry === undefined || telemetry.lastFailureAt === undefined ? {} : { at: telemetry.lastFailureAt }),
+    }
+  }
+  if (health === 'watch') return { kind: 'watch', detail: '' }
+  if (health === 'healthy') {
+    return {
+      kind: 'healthy',
+      detail: 'lastSuccess',
+      ...(telemetry === undefined || telemetry.lastSuccessAt === undefined ? {} : { at: telemetry.lastSuccessAt }),
+    }
+  }
+  return { kind: 'idle', detail: '' }
 }

@@ -42,6 +42,7 @@ import { createObservabilityLog } from './observability/log.js'
 import { ObservableEngine, type ObservableEngineFailure } from './observable-engine.js'
 import type { PoolApiDeps } from './pool-api.js'
 import { createPoolHandler, type ConnectionLike } from './pool-api.js'
+import { ProbeWatchdog } from './probe-watchdog.js'
 import type { PoolDocument, PoolEndpoint, PoolReferenceState } from './pool-schema.js'
 import { PoolService } from './pool-service.js'
 import { PoolStore } from './pool-store.js'
@@ -80,7 +81,7 @@ const MAX_DRAIN_TIMEOUT_MS = 5_000
 
 /** Pool-API deps plus the (task-18) recovery-probe seam, late-bound to the engine. */
 type PoolApiDepsWithProbe = PoolApiDeps & {
-  probe?: (endpointId?: string) => Promise<QuotaSnapshot>
+  probe?: (request: { endpointId?: string; endpointIds?: string[] }) => Promise<QuotaSnapshot>
 }
 
 /** Additive options for the test/integration registration seam. */
@@ -89,6 +90,11 @@ export interface ApplyWithEngineOptions {
   intervalTimer?: boolean
   /** Register the `web_fetch` fallback when the host has no `web_fetch` tool (default true). */
   registerFetchFallback?: boolean
+  /**
+   * Register the failure watchdog that re-probes endpoints whose last real call
+   * failed (default true; additionally gated by `recovery.mode`/`failureRetry`).
+   */
+  watchdog?: boolean
 }
 
 /**
@@ -230,21 +236,27 @@ export function apply(ctx: Context, config: unknown): void {
       // One recovery probe = one real search call; the engine owns the network
       // budget/cancellation. Structured errors are not swallowed: pool-api maps
       // them to its `probe-failed` response.
-      probe: (endpointId) => {
+      probe: (request) => {
         const current = exposedEngine
         if (current === undefined) {
           return Promise.reject(
             new AnySearchError('AnySearch engine is not ready for a recovery probe', { code: 'internal' }),
           )
         }
-        return current.quotaSnapshot(
-          {
-            probe: true,
-            force: true,
-            ...(endpointId === undefined ? {} : { endpointId }),
-          },
-          { requestId: randomUUID() },
-        )
+        const dto: { probe: true; force: true; endpointId?: string; endpointIds?: string[] } = {
+          probe: true,
+          force: true,
+        }
+        if (request.endpointId !== undefined) dto.endpointId = request.endpointId
+        if (request.endpointIds !== undefined) dto.endpointIds = request.endpointIds
+        return current.quotaSnapshot(dto, { requestId: randomUUID() })
+      },
+      // Local read only (no network): the page's badge must reflect the last
+      // real call recorded by the core, so it is read per view instead of cached.
+      runtimeStatus: () => {
+        const current = exposedEngine
+        if (current === undefined) return Promise.resolve(undefined)
+        return current.quotaSnapshot({}, { requestId: randomUUID() })
       },
       warn: (message) => logger.warn(message),
     }
@@ -687,12 +699,35 @@ function registerLifecycleEffect(
       timer.unref()
     }
 
+    // Failure watchdog: the core records every real call, but its own recovery
+    // round only runs while an operation is in flight. This host driver closes
+    // that gap: it re-probes endpoints whose last real call failed, at most once
+    // per recovery.failureRetryMs (5 minutes by default), even when the settings
+    // page is closed. `mode: 'off'` disables all automatic recovery.
+    let watchdog: ProbeWatchdog | undefined
+    if (options.watchdog !== false && resolved.recovery.mode !== 'off' && resolved.recovery.failureRetry) {
+      watchdog = new ProbeWatchdog({
+        snapshot: () => engine.quotaSnapshot({}, { requestId: randomUUID() }),
+        probe: (endpointIds) =>
+          engine.quotaSnapshot({ probe: true, force: true, endpointIds }, { requestId: randomUUID() }),
+        retryMs: resolved.recovery.failureRetryMs,
+        maxPerRound: resolved.recovery.maxProbeConcurrency,
+        warn: (message) => logger.warn(message),
+        debug: (message) => logger.debug(message),
+      })
+      watchdog.start()
+    }
+
     return async (): Promise<void> => {
       if (disposed) return
       disposed = true
       // Stop producing new work first, then flush state (the telemetry persister
       // flush is awaited inside the engine wrapper), then release the native core.
       stopped = true
+      if (watchdog !== undefined) {
+        watchdog.stop()
+        watchdog = undefined
+      }
       if (timer !== undefined) {
         clearInterval(timer)
         timer = undefined

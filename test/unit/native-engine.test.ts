@@ -10,6 +10,7 @@
 
 import { describe, expect, it, vi } from 'vitest'
 import { AnySearchError } from '../../src/engine.js'
+import { MAX_PROBE_TARGETS, MAX_PROBE_TARGET_CHARS } from '../../src/limits.js'
 import {
   DEFAULT_SHUTDOWN_DRAIN_TIMEOUT_MS,
   NativeEngineImpl,
@@ -31,6 +32,27 @@ function searchPayload(endpointId = 'a'): string {
       confidence: 'estimated',
       resetAt: '2026-11-08T00:00:00Z',
     },
+  })
+}
+
+/** Minimal valid `quotaSnapshot` payload (no probe entries). */
+function quotaPayload(): string {
+  return JSON.stringify({
+    generatedAt: '2026-11-10T00:00:00Z',
+    day: '2026-11-10',
+    resetAt: '2026-11-11T00:00:00Z',
+    accounts: [],
+    endpoints: [],
+    summary: {
+      accounts: 0,
+      endpoints: 0,
+      totalLimit: 0,
+      totalUsed: 0,
+      totalEstimatedRemaining: 0,
+      exhaustedAccounts: 0,
+      healthyEndpoints: 0,
+    },
+    probe: [],
   })
 }
 
@@ -265,5 +287,116 @@ describe('NativeEngineImpl shutdown lifecycle', () => {
     engine.cancel('unknown-id')
     expect(core.cancels).toEqual(['unknown-id'])
     expect(vi.isMockFunction(core.cancel)).toBe(false)
+  })
+})
+
+describe('NativeEngineImpl quotaSnapshot DTO', () => {
+  /** Engine whose core records every `quotaSnapshot` options JSON it receives. */
+  function capturing(): { engine: NativeEngineImpl; received: Array<Record<string, unknown>> } {
+    const received: Array<Record<string, unknown>> = []
+    const core = coreDouble({
+      quotaSnapshot: async (optionsJson: string) => {
+        received.push(JSON.parse(optionsJson) as Record<string, unknown>)
+        return quotaPayload()
+      },
+    })
+    return { engine: engineWith(core), received }
+  }
+
+  it('trims one endpointId and forwards the probe/force flags', async () => {
+    const { engine, received } = capturing()
+    const snapshot = await engine.quotaSnapshot(
+      { endpointId: ' k1 ', probe: true, force: true },
+      { requestId: 'req-1', signal: SIGNAL() },
+    )
+    expect(snapshot.generatedAt).toBe('2026-11-10T00:00:00Z')
+    expect(received).toEqual([{ endpointId: 'k1', probe: true, force: true }])
+  })
+
+  it('dedupes an explicit batch while preserving its order', async () => {
+    const { engine, received } = capturing()
+    await engine.quotaSnapshot(
+      { endpointIds: [' b ', 'a', 'b', ' a '], probe: true, force: true },
+      { requestId: 'req-2', signal: SIGNAL() },
+    )
+    expect(received).toEqual([{ endpointIds: ['b', 'a'], probe: true, force: true }])
+  })
+
+  it('defaults the flags to false and omits both target fields for a plain read', async () => {
+    const { engine, received } = capturing()
+    await engine.quotaSnapshot({}, { requestId: 'req-3', signal: SIGNAL() })
+    expect(received).toEqual([{ probe: false, force: false }])
+  })
+
+  it('accepts a batch at the shared target bound and rejects one over it', async () => {
+    const atBound = capturing()
+    const ids = Array.from({ length: MAX_PROBE_TARGETS }, (_value, index) => `k${String(index)}`)
+    await atBound.engine.quotaSnapshot({ endpointIds: ids }, { requestId: 'req-4', signal: SIGNAL() })
+    expect(atBound.received).toHaveLength(1)
+    const forwarded = atBound.received[0]?.['endpointIds']
+    expect(Array.isArray(forwarded)).toBe(true)
+    expect((forwarded as string[]).length).toBe(MAX_PROBE_TARGETS)
+
+    const overBound = capturing()
+    const tooMany = [...ids, 'one-too-many']
+    await expect(
+      overBound.engine.quotaSnapshot({ endpointIds: tooMany }, { requestId: 'req-5', signal: SIGNAL() }),
+    ).rejects.toMatchObject({ code: 'invalid_request' })
+    // The core must not be asked to probe an unbounded list.
+    expect(overBound.received).toHaveLength(0)
+  })
+
+  it('rejects an endpoint id over the shared character bound', async () => {
+    const { engine, received } = capturing()
+    await expect(
+      engine.quotaSnapshot(
+        { endpointIds: ['k'.repeat(MAX_PROBE_TARGET_CHARS + 1)] },
+        { requestId: 'req-6', signal: SIGNAL() },
+      ),
+    ).rejects.toMatchObject({ code: 'invalid_request' })
+    expect(received).toHaveLength(0)
+  })
+
+  it('rejects endpointId and endpointIds together as mutually exclusive', async () => {
+    const { engine, received } = capturing()
+    await expect(
+      engine.quotaSnapshot(
+        { endpointId: 'k1', endpointIds: ['k2'] },
+        { requestId: 'req-7', signal: SIGNAL() },
+      ),
+    ).rejects.toMatchObject({ code: 'invalid_request' })
+    expect(received).toHaveLength(0)
+  })
+
+  it('rejects an empty, malformed or blank batch before touching the core', async () => {
+    const { engine, received } = capturing()
+    const cases: Array<[unknown, RegExp]> = [
+      [[], /must not be empty/u],
+      [[''], /blank/u],
+      [[42], /must contain strings/u],
+    ]
+    for (const [endpointIds, message] of cases) {
+      await expect(
+        engine.quotaSnapshot(
+          { endpointIds: endpointIds as string[] },
+          { requestId: 'req-8', signal: SIGNAL() },
+        ),
+      ).rejects.toThrow(message)
+    }
+    await expect(
+      engine.quotaSnapshot(
+        { endpointIds: 'k1' as unknown as string[] },
+        { requestId: 'req-9', signal: SIGNAL() },
+      ),
+    ).rejects.toThrow(/must be an array/u)
+    expect(received).toHaveLength(0)
+  })
+
+  it('rejects a blank endpointId', async () => {
+    const { engine, received } = capturing()
+    await expect(
+      engine.quotaSnapshot({ endpointId: '   ' }, { requestId: 'req-10', signal: SIGNAL() }),
+    ).rejects.toMatchObject({ code: 'invalid_request' })
+    expect(received).toHaveLength(0)
   })
 })
