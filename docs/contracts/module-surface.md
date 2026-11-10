@@ -410,6 +410,11 @@ Concurrency and persistence:
   serialized; every write is atomic (unique temp file + rename, lock held) and
   bumps `revision`. Lock/busy failures are mapped to this conflict result, not
   to a `500`.
+- Identity is sticky after save: an incoming endpoint with the same `id` but a
+  different `apiKeyEnv`, or the same `apiKeyEnv` but a different `id`, is rejected
+  with `400` and a field error. Renaming a saved endpoint is intentionally not
+  supported because the old credential reference would become unreferenced; add a
+  new endpoint and delete the old one instead. Add/delete/reorder remain valid.
 - The request path never calls synchronous FS. `SwappableEngine.ready()` awaits
   `PoolService.refresh()` (TTL ≈1s) before comparing the signature, so a save
   applies on the next operation and an external CLI write is observed after the
@@ -453,18 +458,19 @@ Credential rules: the page may **write** a key but never read one back. Presence
 is answered with `credentials.describe(ref).configured`, which has no value slot,
 so the plaintext never enters memory to render a badge.
 
-The browser half (`src/client/index.ts`, `page.ts`, `fields.ts`, `styles.ts`,
+The browser half (`src/client/index.ts`, `page.ts`, `fields.ts`, `identity.ts`, `notice.ts`, `styles.ts`,
 `i18n.ts`, built by `scripts/build-client.mjs` with an explicit module list into
 `client.js`) registers a `settings.section` with id `anysearch-loop`; it carries
-no key material, no polling timers and must stay ≤64,000 bytes. The page renders
-the attribution fields `account`, `baseURL`, `label`, `dailyQuota`, `priority`,
-`enabled` plus the key write/remove actions (the explicit client module list and
-build budget are enforced by `scripts/build-client.mjs`). Phase 2 user-visible
-behaviours: a per-saved-endpoint recovery-probe button that states inline that a
-successful non-empty probe consumes one call (`POST /probe`); a strategy-only
-hint when the saved document carries no endpoint rows ("using the composition
-endpoints; saving only switches the strategy"); and a 409 banner that shows the
-winning revision and reloads the document instead of silently retrying.
+no key material, no polling timers and must stay ≤88,000 bytes. The page renders
+collapsed per-key summaries with an edit form for `label`, the key write/replace
+actions and the advanced `account`, `baseURL`, `dailyQuota`, `priority`, `note`
+fields; `id`/`apiKeyEnv` are generated once and are read-only. Each saved card has
+its own save/cancel flow; the page-level save applies strategy/bulk changes. A
+row save posts the persisted baseline plus only that row (append if new), so other
+unsaved cards are neither written nor replaced. Toast feedback is fixed to the
+viewport; success is green and probe results distinguish success / failure /
+skipped. The explicit client module list and build budget are enforced by
+`scripts/build-client.mjs`.
 
 `FORBIDDEN_JSON_KEYS` is the single source of truth for reserved parameter
 names (`__proto__`, `prototype`, `constructor`): `src/tools/search.ts` and

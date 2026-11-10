@@ -1,4 +1,4 @@
-/**
+﻿/**
  * Architecture guards (ARCH-8).
  *
  * Static, fast checks that keep the ARCH-001 convergence from regressing:
@@ -244,9 +244,9 @@ describe('architecture guard: browser bundle budget and build manifest', () => {
   const clientBundle = read('client.js')
   const buildScript = read('scripts/build-client.mjs')
 
-  it('ships a parseable classic-script bundle inside the 68 KB budget', () => {
+  it('ships a parseable classic-script bundle inside the 88 KB budget', () => {
     expect(clientBundle.length).toBeGreaterThan(0)
-    expect(Buffer.byteLength(clientBundle, 'utf8')).toBeLessThanOrEqual(68_000)
+    expect(Buffer.byteLength(clientBundle, 'utf8')).toBeLessThanOrEqual(88_000)
     expect(() => new Function(clientBundle)).not.toThrow()
   })
 
@@ -283,7 +283,7 @@ describe('architecture guard: browser bundle budget and build manifest', () => {
     const entry = indexOfOrFail(buildScript, "'src/client/index.ts'", 'client entry')
     expect(rules).toBeLessThan(schema)
     expect(schema).toBeLessThan(entry)
-    expect(buildScript).toContain('const MAX_BYTES = 68_000')
+    expect(buildScript).toContain('const MAX_BYTES = 88_000')
     expect(buildScript).toContain('if (bytes > MAX_BYTES)')
   })
 })

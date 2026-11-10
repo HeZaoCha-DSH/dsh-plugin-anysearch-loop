@@ -1,6 +1,6 @@
 # 验收记录（ACCEPTANCE）
 
-版本：v0.3.2
+版本：v0.3.3
 状态：**通过（`node scripts/quality.mjs` 19/19 PASS；严格 perf/soak 通过；1h soak 与 live E2E 作为验收执行项单独记录）**
 日期：2026-11-07
 验收人：Lead
@@ -48,6 +48,7 @@
 | A1-10 | 模块/D6 证据 | host/settings/core 模块评审与修复证据归档 | PASS：`test-output/team-reviews/{host,settings,core}/report.md` |
 | A1-11 | Phase 2（v0.3.0）最终门禁 | 严格阈值、负例、CI、覆盖率与构建全部通过 | **PASS（2026-11-07 23:35 final）**：`node scripts/quality.mjs` **19/19 PASS**（新增 oxlint 步骤）；`pnpm test` **579 passed/8 skipped**；`test:contract` **24**；`test:native` **50**（含 HMR 20 轮）；`test:dsh` **22/0/0**；`test:e2e` **12+1 skip**；coverage **93.73/85.37/90.75/91.2**；`package:check` **ok（client.js 62,876 B / 64,000，margin 1,124 B）**；scan-secrets **0（174 files）**；`cargo test` **191 passed**；`pnpm build` 成功（native 4,589,568 B / v0.3.0，FFI 探针 7/7）；严格 perf/soak 见 A1-09；CI/quality.yml 已接入 strict perf（expose-gc）与 1h soak 定时+手动；ARCH-6 负例 23 例；ARCH-G-06 严格守卫。证据：`test-output/team-reviews/quality/phase2-P2-QUAL-01.md`、`test-output/quality/2026-11-07T15-38-43-466Z/` |
 | A1-12 | v0.3.2 探活修复 | 定向探活实际请求、skipped 不误报、auth_failed 可恢复、旧宿主可诊断 | **PASS（2026-11-10）**：`quality.mjs` **19/19**；TS **587/8**、Rust **195**、native **50**、contract **24**、dsh **22**、E2E **12+1**；coverage **91.08/85.08/90.75/93.61**；client.js **65,373/68,000**；native **4,591,616 B / coreVersion 0.3.2**，FFI **7/7**；真实 Key 在线探活待用户重启后手工复核 | 日志 `test-output/quality/2026-11-10T01-21-31-293Z/` |
+| A1-13 | v0.3.3 设置页 UX 重构 | 身份只读、行级保存、完整折叠、Toast、字段精简、探活成功绿色 | **PASS（自动化部分，2026-11-10）**：`quality.mjs` **19/19**；TS **613/8**、Rust **195**、native **50**、contract **24**、dsh **22**、E2E **12+1**；coverage **91.22/85.23/90.78/93.74**；client.js **82,639/88,000**；native **4,591,616 B / coreVersion 0.3.3**，FFI **7/7**；真实浏览器视觉验收待重启后人工确认 | 日志 `test-output/quality/2026-11-10T03-04-25-105Z/` |
 
 ## 3. 功能验收
 

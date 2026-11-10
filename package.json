@@ -1,6 +1,6 @@
 {
   "name": "@harnessagent/anysearch-loop",
-  "version": "0.3.2",
+  "version": "0.3.3",
   "private": true,
   "type": "module",
   "sideEffects": false,
@@ -108,7 +108,7 @@
     "@vitest/coverage-v8": "^4.1.8",
     "knip": "^6.44.1",
     "oxlint": "^1.92.0",
-    "publint": "^0.3.25",
+    "publint": "^0.3.35",
     "typescript": "^6.0.3",
     "vitest": "^4.1.8"
   }

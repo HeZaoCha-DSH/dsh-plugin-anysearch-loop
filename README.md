@@ -13,7 +13,7 @@ AnySearch 配额感知与多端点轮询插件，面向 **DeepSeek Harness（DSH
 
 > **配额诚实性声明**：AnySearch 公共 API **不暴露**"账号今日剩余次数"。插件报告的每日剩余是**本地计量估算**，不是权威用量；只有收到 HTTP 402 时，该账号才被标记为**权威耗尽**。限流余量来自响应头 `X-Ratelimit-*`，收到过头样本后属于权威值；尚未收到响应头时只能给出本地令牌桶估算。任何界面/文档/输出都不得把估算写成"权威每日剩余"。
 
-> **状态**：v0.3.2（Phase 2 + 探活修复；新 Key 可定向探活并区分跳过/失败/成功；Phase 3 backlog 见 QUALITY-REPORT）。DSH 仍处于 developer preview，兼容性以仓库锁定的包版本为准。
+> **状态**：v0.3.3（Phase 2 + 探活修复；新 Key 可定向探活并区分跳过/失败/成功；Phase 3 backlog 见 QUALITY-REPORT）。DSH 仍处于 developer preview，兼容性以仓库锁定的包版本为准。
 
 ## 工具一览
 

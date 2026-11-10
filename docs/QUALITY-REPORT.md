@@ -1,6 +1,6 @@
 # 质量报告（QUALITY-REPORT）
 
-版本：v0.3.2
+版本：v0.3.3
 状态：**最终版（`node scripts/quality.mjs` 19/19 PASS；严格 perf/soak 见 §0.1；1h soak 与 live E2E 见验收记录）**
 日期：2026-11-07
 负责人：docs-quality（文档与质量评审）；最终结论由 Lead 确认
@@ -55,7 +55,7 @@
 | CI | `ci.yml` 接入 `test:contract`/`test:native`/`test:dsh`/`test:e2e`/`package:check --require-native`/`scan-secrets`/`cargo doc`；`quality.yml` 加 llvm-cov 阈值、coverage、perf（expose-gc）与 1h soak 定时/手动 | `scripts/quality.mjs` 在 `ANYSEARCH_PERF/SOAK=1` 时把 perf/soak 纳为必需步骤，perf 自动加 `--expose-gc` |
 | 架构守卫 | `test/unit/architecture.test.ts` ARCH-G-06 严格守卫（禁止倍率/重试/5% 残留；文档与断言一致） | 28 tests 全绿 |
 
-**环境说明（已收敛）**：`lib/` 与 `client.js` 已重建，`package:check` 绿；`scan-secrets` 由 arch-host 修复后 0 findings；本机 `pnpm test` 全绿。**未放宽 Vitest/覆盖阈值**；client.js 预算在 v0.3.2 经探活 UI 功能评审后从 64,000 B 调整为 68,000 B（当前 65,373 B，margin 2,627 B），后续再增页面功能仍需预算评审。
+**环境说明（已收敛）**：`lib/` 与 `client.js` 已重建，`package:check` 绿；`scan-secrets` 由 arch-host 修复后 0 findings；本机 `pnpm test` 全绿。**未放宽 Vitest/覆盖阈值**；client.js 预算在 v0.3.3 UI 重构后从 68,000 B 调整为 88,000 B（当前 82,639 B，margin 5,361 B），后续再增页面功能仍需预算评审。
 
 ## 0.2 v0.3.2 探活修复门禁（2026-11-10）
 
@@ -70,6 +70,20 @@
 | 探活行为 | 健康端点定向 force 探活实际发出 1 次请求并返回 `recovered:true`；disabled 返回 `skipped:true` 且 0 请求；auth_failed 后成功探活恢复 Healthy | Rust mock 测试；页面/API 跳过/空结果/404 分支测试 |
 
 **结论**：v0.3.2 门禁通过；剩余真实 Key 的在线探活由用户在重启后的设置页手工执行（自动化测试不调用真实 API）。
+
+## 0.3 v0.3.3 设置页 UI/UX 重构门禁（2026-11-10）
+
+| 项目 | 结果 | 备注 |
+|---|---|---|
+| 聚合门禁 | `node scripts/quality.mjs` **19/19 PASS**（日志 `test-output/quality/2026-11-10T03-04-25-105Z/`） | 含 cargo 7 项、typecheck/lint/oxlint、build、test/native/contract/dsh/e2e、coverage、package、scan |
+| 全量测试 | `pnpm test` **613 passed / 8 skipped（43+2 files）**；Rust `cargo test --workspace --locked` **195 passed** | 新增 4 个 UI 回归（Key 保留、折叠、行级保存、成功色调）、identity/notice 测试 |
+| 覆盖率 | statements **91.22%** / branches **85.23%** / functions **90.78%** / lines **93.74%** | 阈值未变 |
+| 原生 / 契约 / E2E | native **50**、contract **24**、DSH **22/0/0**、E2E **12+1 skip** | 全通过 |
+| 打包 / 预算 | client.js **82,639 B** / **88,000 B**（margin 5,361）；36 sources / 72 artifacts；0 warning | 经 UI 重构评审后预算从 68,000 调整为 88,000；未放宽测试/覆盖阈值 |
+| native | **4,591,616 B / coreVersion 0.3.3**；FFI **7/7** | 无 Rust 逻辑变化，仅版本对齐 |
+| UI 行为 | 已保存行默认折叠；Key 输入后改显示名称不丢失；行级保存只提交目标行；成功 Toast 为 success tone；id/ref 只读；服务端拒绝身份改名 | unit/component 测试 |
+
+**结论**：v0.3.3 自动门禁通过。真实浏览器视觉验收（Toast 位置、折叠/展开、深浅色、移动端）需在主 checkout 重启后人工确认；未调用真实 AnySearch API。
 
 ## 1. 评审范围与方法
 

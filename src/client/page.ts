@@ -10,16 +10,18 @@ import {
   POOL_LIMITS,
   POOL_STRATEGIES,
   validatePoolDocument,
+  type PoolEndpoint,
   type PoolFieldError,
   type PoolStrategy,
   type PoolView,
 } from '../pool-schema.js'
 import type { EndpointTelemetry, TelemetrySnapshot } from '../telemetry.js'
 import { NS } from './i18n.js'
+import { nextIdentity } from './identity.js'
+import { createNoticeView, type Notice as NoticeItem } from './notice.js'
 import {
   formatTime,
   healthOf,
-  nextSuffix,
   nextUid,
   strategyLabel,
   toEndpoints,
@@ -27,6 +29,8 @@ import {
   type KeyDraft,
   type Row,
 } from './fields.js'
+
+type Tone = 'success' | 'error' | 'warning' | 'info'
 
 /** Structural subset of one `ProbeResult` inside a quota snapshot. */
 interface ProbeOutcome {
@@ -70,6 +74,7 @@ export interface ClientContext {
  */
 export function createSettingsPage(React: ReactLike): (props: Record<string, unknown>) => unknown {
   const h = React.createElement
+  const noticeView = createNoticeView({ createElement: h })
 
     function SettingsPage(props: Record<string, unknown>): unknown {
     const ctx = props.ctx as ClientContext
@@ -79,12 +84,27 @@ export function createSettingsPage(React: ReactLike): (props: Record<string, unk
     const [rows, setRows] = React.useState<Row[]>([])
     const [strategy, setStrategy] = React.useState<PoolStrategy>('round-robin')
     const [banner, setBanner] = React.useState('')
+    const [bannerTone, setBannerTone] = React.useState<Tone>('error')
     const [saving, setSaving] = React.useState(false)
+    const [savingUid, setSavingUid] = React.useState('')
     const [expanded, setExpanded] = React.useState<string>('')
     const [drafts, setDrafts] = React.useState<Record<string, KeyDraft>>({})
+    const [keyEditor, setKeyEditor] = React.useState<Record<string, boolean>>({})
+    const [advancedOpen, setAdvancedOpen] = React.useState<Record<string, boolean>>({})
+    const [technicalOpen, setTechnicalOpen] = React.useState<Record<string, boolean>>({})
+    const [callsOpen, setCallsOpen] = React.useState<string>('')
+    const [lastProbe, setLastProbe] = React.useState<Record<string, { tone: Tone; text: string; at: string }>>({})
     const [pendingDelete, setPendingDelete] = React.useState<string>('')
+    const [pendingCancel, setPendingCancel] = React.useState<string>('')
     /** Row id whose recovery probe is in flight (at most one at a time). */
     const [probingId, setProbingId] = React.useState('')
+
+    const notify = (tone: Tone, message: string): void => {
+      setBannerTone(tone)
+      setBanner(message)
+    }
+
+    const clearNotice = (): void => setBanner('')
 
     const adopt = (next: PoolView): void => {
       setView(next)
@@ -111,19 +131,20 @@ export function createSettingsPage(React: ReactLike): (props: Record<string, unk
           endpoints: next.endpoints,
           refs: next.refs,
           warnings: next.warnings,
+          capabilities: next.capabilities,
         }
       })
     }
 
     const load = (): void => {
-      setBanner('')
+      clearNotice()
       void fetch('/api/anysearch-loop/pool', { headers: { accept: 'application/json' } })
         .then(async (response) => {
           if (!response.ok) throw new Error(t('failed') + ' (' + String(response.status) + ')')
           return (await response.json()) as PoolView
         })
         .then(adopt)
-        .catch((error: unknown) => setBanner(error instanceof Error ? error.message : String(error)))
+        .catch((error: unknown) => notify('error', error instanceof Error ? error.message : String(error)))
       void fetch('/api/anysearch-loop/telemetry', { headers: { accept: 'application/json' } })
         .then(async (response) => (response.ok ? ((await response.json()) as TelemetrySnapshot) : undefined))
         .then((snapshot) => setTelemetry(snapshot))
@@ -134,6 +155,21 @@ export function createSettingsPage(React: ReactLike): (props: Record<string, unk
       load()
       return undefined
     }, [])
+
+    /** Refresh baselines/metrics without discarding unsaved row drafts. */
+    const refresh = (): void => {
+      void fetch('/api/anysearch-loop/pool', { headers: { accept: 'application/json' } })
+        .then(async (response) => {
+          if (!response.ok) throw new Error(t('failed') + ' (' + String(response.status) + ')')
+          return (await response.json()) as PoolView
+        })
+        .then((next) => mergeRefs(next))
+        .catch((error: unknown) => notify('error', error instanceof Error ? error.message : String(error)))
+      void fetch('/api/anysearch-loop/telemetry', { headers: { accept: 'application/json' } })
+        .then(async (response) => (response.ok ? ((await response.json()) as TelemetrySnapshot) : undefined))
+        .then((snapshot) => setTelemetry(snapshot))
+        .catch(() => setTelemetry(undefined))
+    }
 
     const validation = React.useMemo(() => {
       const result = validatePoolDocument({
@@ -216,7 +252,7 @@ export function createSettingsPage(React: ReactLike): (props: Record<string, unk
       setDrafts((current) => {
         const next: Record<string, KeyDraft> = {}
         for (const [uid, draft] of Object.entries(current)) {
-          if (uids.has(uid)) next[uid] = draft
+          if (!uids.has(uid)) next[uid] = draft
         }
         return next
       })
@@ -230,7 +266,7 @@ export function createSettingsPage(React: ReactLike): (props: Record<string, unk
      * its credential reference, while keeping the user's unsaved draft intact.
      */
     const persistDocument = async (document: NonNullable<typeof validation.document>): Promise<PoolView | undefined> => {
-      setBanner('')
+      clearNotice()
       try {
         const response = await fetch('/api/anysearch-loop/pool', {
           method: 'POST',
@@ -245,7 +281,10 @@ export function createSettingsPage(React: ReactLike): (props: Record<string, unk
             typeof payload.revision === 'number' && Number.isSafeInteger(payload.revision)
               ? payload.revision
               : undefined
-          setBanner(t('conflictRevision').replace('{revision}', revision === undefined ? '?' : String(revision)))
+          notify(
+            'warning',
+            t('conflictRevision').replace('{revision}', revision === undefined ? '?' : String(revision)),
+          )
           return undefined
         }
         if (!response.ok) {
@@ -256,50 +295,127 @@ export function createSettingsPage(React: ReactLike): (props: Record<string, unk
         }
         return (await response.json()) as PoolView
       } catch (error) {
-        setBanner(error instanceof Error ? error.message : String(error))
+        notify('error', error instanceof Error ? error.message : String(error))
         return undefined
       }
     }
 
-    const saveKey = (row: Row): void => {
+    const normalizedEndpoint = (endpoint: PoolEndpoint): Record<string, unknown> => ({
+      id: endpoint.id,
+      apiKeyEnv: endpoint.apiKeyEnv,
+      baseURL: endpoint.baseURL ?? '',
+      account: endpoint.account ?? '',
+      dailyQuota: endpoint.dailyQuota === undefined ? '' : String(endpoint.dailyQuota),
+      priority: endpoint.priority === undefined ? '' : String(endpoint.priority),
+      label: endpoint.label ?? '',
+      note: endpoint.note ?? '',
+      enabled: endpoint.enabled !== false,
+    })
+
+    const rowDirty = (row: Row): boolean => {
+      if (view === undefined) return true
+      const current = view.endpoints.find((endpoint) => endpoint.id === row.id)
+      if (current === undefined) return true
+      const target = toEndpoints([row])[0] as PoolEndpoint | undefined
+      if (target === undefined) return true
+      return JSON.stringify(normalizedEndpoint(target)) !== JSON.stringify(normalizedEndpoint(current))
+    }
+
+    /** Build a document containing only this row's current values. */
+    const buildRowDocument = (row: Row): NonNullable<typeof validation.document> | undefined => {
+      if (view === undefined) return undefined
+      const target = toEndpoints([row])[0] as PoolEndpoint | undefined
+      if (target === undefined) return undefined
+      let replaced = false
+      const endpoints = view.endpoints.map((endpoint) => {
+        if (endpoint.id !== row.id) return endpoint
+        replaced = true
+        return target
+      })
+      if (!replaced) endpoints.push(target)
+      const result = validatePoolDocument({ revision: view.revision, strategy: view.strategy, endpoints })
+      return result.ok ? result.document : undefined
+    }
+
+    const saveRow = (row: Row): void => {
+      if (saving || savingUid !== '') return
       const draft = drafts[row.uid]
-      if (draft === undefined || draft.value.trim().length === 0 || draft.saving) return
-      markKeyDraft(row.uid, { saving: true, error: '', done: false })
+      const dirty = rowDirty(row)
+      if (!dirty && (draft === undefined || draft.value.trim().length === 0)) {
+        setExpanded('')
+        return
+      }
+      setSavingUid(row.uid)
       void (async () => {
         try {
-          // A newly added row is not on disk yet; the key route only accepts
-          // references that belong to a persisted endpoint. Save the valid
-          // document first, without replacing the editor's row identities.
           if (dirty) {
-            if (validation.document === undefined) {
-              markKeyDraft(row.uid, { saving: false, error: t('invalid') })
+            const document = buildRowDocument(row)
+            if (document === undefined) {
+              notify('error', t('invalid'))
               return
             }
-            const saved = await persistDocument(validation.document)
-            if (saved === undefined) {
-              markKeyDraft(row.uid, { saving: false, error: t('failed') })
-              return
+            const next = await persistDocument(document)
+            if (next === undefined) return
+            mergeRefs(next)
+          }
+          if (draft !== undefined && draft.value.trim().length > 0) {
+            const response = await fetch('/api/anysearch-loop/key', {
+              method: 'POST',
+              headers: { 'content-type': 'application/json', accept: 'application/json' },
+              body: JSON.stringify({ ref: row.apiKeyEnv, value: draft.value }),
+            })
+            if (!response.ok) {
+              const payload = (await response.json().catch(() => ({}))) as {
+                fields?: PoolFieldError[]
+                message?: string
+              }
+              const fields = payload.fields === undefined ? [] : payload.fields
+              const detail = fields.map((field) => field.message).join('; ')
+              throw new Error(
+                detail.length > 0 ? detail : payload.message ?? t('failed') + ' (' + String(response.status) + ')',
+              )
             }
-            mergeRefs(saved)
+            mergeRefs((await response.json()) as PoolView)
+            markKeyDraft(row.uid, { value: '', saving: false, done: true })
+            setKeyEditor((current) => ({ ...current, [row.uid]: false }))
           }
-          const response = await fetch('/api/anysearch-loop/key', {
-            method: 'POST',
-            headers: { 'content-type': 'application/json', accept: 'application/json' },
-            body: JSON.stringify({ ref: row.apiKeyEnv, value: draft.value }),
-          })
-          if (!response.ok) {
-            const payload = (await response.json().catch(() => ({}))) as { fields?: PoolFieldError[]; message?: string }
-            const fields = payload.fields === undefined ? [] : payload.fields
-            const detail = fields.map((field) => field.message).join('; ')
-            throw new Error(detail.length > 0 ? detail : payload.message ?? t('failed') + ' (' + String(response.status) + ')')
-          }
-          // Only the credential view may change: unsaved row edits stay put.
-          mergeRefs((await response.json()) as PoolView)
-          markKeyDraft(row.uid, { value: '', saving: false, done: true })
+          notify('success', t('rowSaved'))
+          setExpanded('')
+          setPendingCancel('')
         } catch (error) {
-          markKeyDraft(row.uid, { saving: false, error: error instanceof Error ? error.message : String(error) })
+          notify('error', error instanceof Error ? error.message : String(error))
+        } finally {
+          setSavingUid('')
         }
       })()
+    }
+
+    const cancelRow = (row: Row): void => {
+      if (pendingCancel !== row.uid) {
+        setPendingCancel(row.uid)
+        return
+      }
+      setPendingCancel('')
+      const draft = drafts[row.uid]
+      const hasScratch = rowDirty(row) || (draft !== undefined && draft.value.trim().length > 0)
+      if (!hasScratch) {
+        setExpanded('')
+        return
+      }
+      if (view === undefined || !view.endpoints.some((endpoint) => endpoint.id === row.id)) {
+        setRows((current) => current.filter((entry) => entry.uid !== row.uid))
+        forgetDrafts(new Set([row.uid]))
+        setExpanded('')
+        return
+      }
+      const baseline = view.endpoints.find((endpoint) => endpoint.id === row.id)
+      if (baseline !== undefined) {
+        const [replacement] = toRows([baseline])
+        setRows((current) => current.map((entry) => (entry.uid === row.uid ? replacement ?? entry : entry)))
+      }
+      markKeyDraft(row.uid, { value: '', error: '', done: false })
+      setKeyEditor((current) => ({ ...current, [row.uid]: false }))
+      setExpanded('')
     }
 
     const removeKey = (row: Row): void => {
@@ -328,7 +444,10 @@ export function createSettingsPage(React: ReactLike): (props: Record<string, unk
       void (async () => {
         try {
           const next = await persistDocument(validation.document as NonNullable<typeof validation.document>)
-          if (next !== undefined) adopt(next)
+          if (next !== undefined) {
+            mergeRefs(next)
+            notify('success', t('saved'))
+          }
         } finally {
           setSaving(false)
         }
@@ -345,13 +464,14 @@ export function createSettingsPage(React: ReactLike): (props: Record<string, unk
     const probeEndpoint = (row: Row): void => {
       if (probingId !== '' || !persistedById.has(row.id)) return
       if (!supportsProbe) {
-        setBanner(t('probeUnsupported'))
+        notify('warning', t('probeUnsupported'))
         return
       }
-      setBanner('')
+      clearNotice()
       setProbingId(row.id)
       void (async () => {
         let message: string
+        let tone: Tone = 'error'
         try {
           const response = await fetch('/api/anysearch-loop/probe', {
             method: 'POST',
@@ -383,11 +503,13 @@ export function createSettingsPage(React: ReactLike): (props: Record<string, unk
           const result = results.find((entry) => entry.endpointId === row.id)
           if (result === undefined) {
             message = t('probeEmptyResult')
+            tone = 'warning'
           } else if (result.skipped === true) {
             const code = typeof result.errorCode === 'string' ? result.errorCode : ''
             const detail = typeof result.message === 'string' ? result.message : ''
             message =
               [t('probeSkipped'), code, detail].filter((part) => part.length > 0).join(' · ') || t('probeSkipped')
+            tone = 'warning'
           } else {
             const recovered = result.recovered === true
             const consumed = result.consumedQuota === true
@@ -403,15 +525,22 @@ export function createSettingsPage(React: ReactLike): (props: Record<string, unk
                 ]
                   .filter((part) => part.length > 0)
                   .join(' · ')
+            tone = recovered ? 'success' : 'error'
           }
         } catch (error) {
           message = error instanceof Error ? error.message : String(error)
+          tone = 'error'
         } finally {
           setProbingId('')
         }
-        // A probe changes counters and may recover an account; refresh both views.
-        load()
-        setBanner(message)
+        // A probe changes counters and may recover an account; refresh both views
+        // without replacing the editor rows (a new unsaved row must survive).
+        refresh()
+        setLastProbe((current) => ({
+          ...current,
+          [row.uid]: { tone, text: message, at: new Date().toISOString() },
+        }))
+        notify(tone, message)
       })()
     }
 
@@ -431,14 +560,14 @@ export function createSettingsPage(React: ReactLike): (props: Record<string, unk
     }
 
     const addRow = (): void => {
+      const uid = nextUid()
       setRows((current) => {
-        const suffix = nextSuffix(current)
+        const identity = nextIdentity(current)
         return [
           ...current,
           {
-            uid: nextUid(),
-            id: 'key-' + String(suffix),
-            apiKeyEnv: 'ANYSEARCH_KEY_' + String(suffix),
+            uid,
+            ...identity,
             baseURL: '',
             account: '',
             dailyQuota: '',
@@ -449,6 +578,8 @@ export function createSettingsPage(React: ReactLike): (props: Record<string, unk
           },
         ]
       })
+      setExpanded(uid)
+      setKeyEditor((current) => ({ ...current, [uid]: true }))
     }
 
     const fieldError = (index: number, field: string): string | undefined =>
@@ -599,6 +730,9 @@ export function createSettingsPage(React: ReactLike): (props: Record<string, unk
       const isOpen = expanded === row.uid
       const draft = drafts[row.uid]
 
+      const persisted = persistedById.get(row.id)
+      const rowHasChanges = rowDirty(row)
+      const probeState = lastProbe[row.uid]
       const configuredBits: string[] = []
       if (entry !== undefined) {
         configuredBits.push(t('calls') + ': ' + String(entry.total))
@@ -607,156 +741,122 @@ export function createSettingsPage(React: ReactLike): (props: Record<string, unk
         if (entry.lastErrorCode !== undefined) configuredBits.push(t('lastError') + ': ' + entry.lastErrorCode)
       }
 
-      const fields = h(
-        'div',
-        { className: 'axl-grid' },
-        h(
+      const inputField = (
+        key: string,
+        label: string,
+        value: string,
+        onChange: (value: string) => void,
+        hint?: string,
+        numeric = false,
+        placeholder = '',
+      ): unknown => {
+        const error = fieldError(index, key)
+        return h(
           'div',
           { className: 'axl-field' },
-          h('label', { htmlFor: 'axl-id-' + String(index) }, t('id')),
+          h('label', { htmlFor: 'axl-' + key + '-' + String(index) }, label),
           h('input', {
-            id: 'axl-id-' + String(index),
+            id: 'axl-' + key + '-' + String(index),
             className: 'axl-input',
-            'data-bad': fieldError(index, 'id') === undefined ? '0' : '1',
-            value: row.id,
-            onChange: (event: { target: { value: string } }) => update(index, { id: event.target.value }),
+            'data-bad': error === undefined ? '0' : '1',
+            value,
+            placeholder,
+            ...(numeric ? { inputMode: 'numeric' } : {}),
+            'aria-describedby': 'axl-' + key + '-hint-' + String(index),
+            'aria-invalid': error === undefined ? 'false' : 'true',
+            onChange: (event: { target: { value: string } }) => onChange(event.target.value),
           }),
-          fieldError(index, 'id') === undefined ? null : h('div', { className: 'axl-err', role: 'alert' }, fieldError(index, 'id')),
+          h('small', { className: 'axl-hint', id: 'axl-' + key + '-hint-' + String(index) }, hint ?? ''),
+          error === undefined ? null : h('div', { className: 'axl-err', role: 'alert' }, error),
+        )
+      }
+
+      const labelField = inputField('label', t('label'), row.label, (value) => update(index, { label: value }), t('labelHint'))
+      const advancedFields = h(
+        'details',
+        {
+          className: 'axl-group',
+          open: advancedOpen[row.uid] === true,
+          onToggle: (event: { target: { open?: boolean } }) =>
+            setAdvancedOpen((current) => ({ ...current, [row.uid]: event.target.open === true })),
+        },
+        h('summary', null, t('advanced')),
+        h(
+          'div',
+          { className: 'axl-group-body' },
+          h(
+            'div',
+            { className: 'axl-grid' },
+            inputField('account', t('account'), row.account, (value) => update(index, { account: value }), t('accountHint')),
+            inputField('dailyQuota', t('quota'), row.dailyQuota, (value) => update(index, { dailyQuota: value }), t('quotaHint'), true, '1000'),
+            inputField('priority', t('priority'), row.priority, (value) => update(index, { priority: value }), t('priorityHint'), true, '0'),
+            inputField('baseURL', t('baseURL'), row.baseURL, (value) => update(index, { baseURL: value }), t('baseURLHint'), false, 'https://api.anysearch.com'),
+          ),
+          inputField('note', t('note'), row.note, (value) => update(index, { note: value }), t('noteHint')),
         ),
+      )
+      const technicalFields = h(
+        'details',
+        {
+          className: 'axl-group',
+          open: technicalOpen[row.uid] === true,
+          onToggle: (event: { target: { open?: boolean } }) =>
+            setTechnicalOpen((current) => ({ ...current, [row.uid]: event.target.open === true })),
+        },
+        h('summary', null, t('technical')),
         h(
           'div',
-          { className: 'axl-field' },
-          h('label', { htmlFor: 'axl-ref-' + String(index) }, t('reference')),
-          h('input', {
-            id: 'axl-ref-' + String(index),
-            className: 'axl-input',
-            'data-bad': fieldError(index, 'apiKeyEnv') === undefined ? '0' : '1',
-            value: row.apiKeyEnv,
-            onChange: (event: { target: { value: string } }) => update(index, { apiKeyEnv: event.target.value }),
-          }),
-          fieldError(index, 'apiKeyEnv') === undefined
-            ? null
-            : h('div', { className: 'axl-err', role: 'alert' }, fieldError(index, 'apiKeyEnv')),
-        ),
-        h(
-          'div',
-          { className: 'axl-field' },
-          h('label', { htmlFor: 'axl-base-' + String(index) }, t('baseURL')),
-          h('input', {
-            id: 'axl-base-' + String(index),
-            className: 'axl-input',
-            'data-bad': fieldError(index, 'baseURL') === undefined ? '0' : '1',
-            value: row.baseURL,
-            placeholder: t('baseURLHint'),
-            onChange: (event: { target: { value: string } }) => update(index, { baseURL: event.target.value }),
-          }),
-          fieldError(index, 'baseURL') === undefined
-            ? null
-            : h('div', { className: 'axl-err', role: 'alert' }, fieldError(index, 'baseURL')),
-        ),
-        h(
-          'div',
-          { className: 'axl-field' },
-          h('label', { htmlFor: 'axl-label-' + String(index) }, t('label')),
-          h('input', {
-            id: 'axl-label-' + String(index),
-            className: 'axl-input',
-            'data-bad': fieldError(index, 'label') === undefined ? '0' : '1',
-            value: row.label,
-            placeholder: t('labelHint'),
-            onChange: (event: { target: { value: string } }) => update(index, { label: event.target.value }),
-          }),
-          fieldError(index, 'label') === undefined ? null : h('div', { className: 'axl-err', role: 'alert' }, fieldError(index, 'label')),
-        ),
-        h(
-          'div',
-          { className: 'axl-field' },
-          h('label', { htmlFor: 'axl-account-' + String(index) }, t('account')),
-          h('input', {
-            id: 'axl-account-' + String(index),
-            className: 'axl-input',
-            'data-bad': fieldError(index, 'account') === undefined ? '0' : '1',
-            value: row.account,
-            onChange: (event: { target: { value: string } }) => update(index, { account: event.target.value }),
-          }),
-          fieldError(index, 'account') === undefined
-            ? null
-            : h('div', { className: 'axl-err', role: 'alert' }, fieldError(index, 'account')),
-        ),
-        h(
-          'div',
-          { className: 'axl-field' },
-          h('label', { htmlFor: 'axl-quota-' + String(index) }, t('quota')),
-          h('input', {
-            id: 'axl-quota-' + String(index),
-            className: 'axl-input',
-            'data-bad': fieldError(index, 'dailyQuota') === undefined ? '0' : '1',
-            value: row.dailyQuota,
-            inputMode: 'numeric',
-            placeholder: '1000',
-            onChange: (event: { target: { value: string } }) => update(index, { dailyQuota: event.target.value }),
-          }),
-          fieldError(index, 'dailyQuota') === undefined
-            ? null
-            : h('div', { className: 'axl-err', role: 'alert' }, fieldError(index, 'dailyQuota')),
-        ),
-        h(
-          'div',
-          { className: 'axl-field' },
-          h('label', { htmlFor: 'axl-priority-' + String(index) }, t('priority')),
-          h('input', {
-            id: 'axl-priority-' + String(index),
-            className: 'axl-input',
-            'data-bad': fieldError(index, 'priority') === undefined ? '0' : '1',
-            value: row.priority,
-            inputMode: 'numeric',
-            placeholder: '0',
-            onChange: (event: { target: { value: string } }) => update(index, { priority: event.target.value }),
-          }),
-          fieldError(index, 'priority') === undefined
-            ? null
-            : h('div', { className: 'axl-err', role: 'alert' }, fieldError(index, 'priority')),
+          { className: 'axl-group-body' },
+          h('p', { className: 'axl-hint' }, t('systemIdHint')),
+          h('p', { className: 'axl-hint' }, t('id') + ': ' + row.id),
+          h('p', { className: 'axl-hint' }, t('reference') + ': ' + row.apiKeyEnv),
         ),
       )
 
-      const noteField = h(
-        'div',
-        { className: 'axl-field' },
-        h('label', { htmlFor: 'axl-note-' + String(index) }, t('note')),
-        h('input', {
-          id: 'axl-note-' + String(index),
-          className: 'axl-input',
-          'data-bad': fieldError(index, 'note') === undefined ? '0' : '1',
-          value: row.note,
-          placeholder: t('noteHint'),
-          onChange: (event: { target: { value: string } }) => update(index, { note: event.target.value }),
-        }),
-        fieldError(index, 'note') === undefined ? null : h('div', { className: 'axl-err', role: 'alert' }, fieldError(index, 'note')),
-      )
-
+      const keyEditing = keyEditor[row.uid] === true || !configured
       const keyRow = h(
         'div',
         { className: 'axl-actions' },
-        h('input', {
-          className: 'axl-input',
-          style: { flex: '1 1 220px' },
-          type: 'password',
-          autoComplete: 'off',
-          'aria-label': t('apiKey') + ' ' + row.id,
-          placeholder: configured ? t('configured') : t('apiKeyHint'),
-          value: draft === undefined ? '' : draft.value,
-          onChange: (event: { target: { value: string } }) => markKeyDraft(row.uid, { value: event.target.value, done: false }),
-        }),
-        h(
-          'button',
-          {
-            type: 'button',
-            className: 'axl-btn',
-            disabled: draft === undefined || draft.value.trim().length === 0 || draft.saving === true,
-            onClick: () => saveKey(row),
-          },
-          draft !== undefined && draft.saving === true ? t('saving') : t('saveKey'),
-        ),
+        keyEditing
+          ? [
+              h('input', {
+                key: 'key-input',
+                className: 'axl-input',
+                style: { flex: '1 1 220px' },
+                type: 'password',
+                autoComplete: 'off',
+                'aria-label': t('apiKey') + ' ' + row.id,
+                placeholder: configured ? t('keyConfiguredHint') : t('apiKeyHint'),
+                value: draft === undefined ? '' : draft.value,
+                onChange: (event: { target: { value: string } }) =>
+                  markKeyDraft(row.uid, { value: event.target.value, done: false }),
+              }),
+              configured
+                ? h(
+                    'button',
+                    {
+                      key: 'keep-key',
+                      type: 'button',
+                      className: 'axl-btn',
+                      onClick: () => setKeyEditor((current) => ({ ...current, [row.uid]: false })),
+                    },
+                    t('keepKey'),
+                  )
+                : null,
+            ]
+          : [
+              h('span', { key: 'key-status', className: 'axl-note' }, t('configured')),
+              h(
+                'button',
+                {
+                  key: 'replace-key',
+                  type: 'button',
+                  className: 'axl-btn',
+                  onClick: () => setKeyEditor((current) => ({ ...current, [row.uid]: true })),
+                },
+                t('replaceKey'),
+              ),
+            ],
         configured
           ? h(
               'button',
@@ -764,7 +864,7 @@ export function createSettingsPage(React: ReactLike): (props: Record<string, unk
                 type: 'button',
                 className: 'axl-btn',
                 'data-danger': '1',
-                disabled: draft !== undefined && draft.saving === true,
+                disabled: savingUid === row.uid,
                 onClick: () => removeKey(row),
               },
               t('removeKey'),
@@ -783,28 +883,8 @@ export function createSettingsPage(React: ReactLike): (props: Record<string, unk
         ),
       )
 
-      // Recovery probe: only for a persisted endpoint, and the cost is stated
-      // inline because a successful non-empty probe consumes one call.
-      const persisted = persistedById.get(row.id)
-      const probeRow = h(
-        'div',
-        { className: 'axl-actions' },
-        h(
-          'button',
-          {
-            type: 'button',
-            className: 'axl-btn',
-            disabled: probingId !== '' || persisted === undefined || !persisted.enabled || !supportsProbe,
-            title: supportsProbe ? t('probeCost') : t('probeUnsupported'),
-            onClick: () => probeEndpoint(row),
-          },
-          probingId === row.id ? t('probing') : t('probe'),
-        ),
-        h('span', { className: 'axl-note' }, t('probeCost')),
-      )
-
       const recentRows: unknown[] = []
-      const recent = entry === undefined || !isOpen ? [] : entry.recent
+      const recent = entry === undefined || callsOpen !== row.uid ? [] : entry.recent
       for (let position = 0; position < recent.length; position += 1) {
         const record = recent[position]
         if (record === undefined) continue
@@ -826,7 +906,7 @@ export function createSettingsPage(React: ReactLike): (props: Record<string, unk
         )
       }
 
-      const details = isOpen
+      const details = callsOpen === row.uid
         ? h(
             'div',
             null,
@@ -861,39 +941,67 @@ export function createSettingsPage(React: ReactLike): (props: Record<string, unk
       cards.push(
         h(
           'section',
-          { key: row.uid, className: 'axl-card', 'data-off': row.enabled ? '0' : '1', 'aria-label': row.id },
+          {
+            key: row.uid,
+            className: 'axl-card',
+            'data-off': row.enabled ? '0' : '1',
+            'data-expanded': isOpen ? '1' : '0',
+            'aria-label': row.id,
+          },
           h(
             'div',
-            { className: 'axl-head' },
+            { className: 'axl-card-head' },
             h(
               'div',
-              { className: 'axl-who' },
+              { className: 'axl-summary' },
               h(
-                'strong',
-                null,
-                h('span', {
-                  className: 'axl-dot',
-                  style: { background: configured ? 'var(--axl-ok)' : 'var(--axl-muted)', marginRight: '7px' },
-                  'aria-hidden': 'true',
-                }),
-                row.label.trim().length > 0 ? row.label : row.id,
-                row.label.trim().length > 0 ? ' (' + row.id + ')' : '',
-              ),
-              h(
-                'small',
-                null,
-                row.apiKeyEnv + (row.account.trim().length > 0 ? ' · ' + row.account : ''),
-              ),
-              h(
-                'span',
-                { className: 'axl-badge', style: { borderColor: healthColor } },
-                h('span', { className: 'axl-dot', style: { background: healthColor }, 'aria-hidden': 'true' }),
-                healthLabel,
+                'div',
+                { className: 'axl-who' },
+                h(
+                  'strong',
+                  null,
+                  h('span', {
+                    className: 'axl-dot',
+                    style: { background: configured ? 'var(--axl-ok)' : 'var(--axl-muted)', marginRight: '7px' },
+                    'aria-hidden': 'true',
+                  }),
+                  row.label.trim().length > 0 ? row.label : row.id,
+                  row.label.trim().length > 0 ? ' (' + row.id + ')' : '',
+                ),
+                h('small', null, row.apiKeyEnv + (row.account.trim().length > 0 ? ' · ' + row.account : '')),
+                h(
+                  'div',
+                  { className: 'axl-summary-meta' },
+                  h(
+                    'span',
+                    { className: 'axl-badge', style: { borderColor: healthColor } },
+                    h('span', { className: 'axl-dot', style: { background: healthColor }, 'aria-hidden': 'true' }),
+                    healthLabel,
+                  ),
+                  configured ? null : h('span', { className: 'axl-badge' }, t('notConfiguredShort')),
+                  rowHasChanges ? h('span', { className: 'axl-unsaved' }, t('unsaved')) : null,
+                  probeState === undefined
+                    ? null
+                    : h(
+                        'span',
+                        {
+                          className: 'axl-badge',
+                          style: {
+                            color: `var(--axl-${probeState.tone === 'success' ? 'ok' : probeState.tone === 'warning' ? 'warn' : 'bad'})`,
+                            borderColor: `var(--axl-${probeState.tone === 'success' ? 'ok' : probeState.tone === 'warning' ? 'warn' : 'bad'})`,
+                          },
+                          title: probeState.text,
+                        },
+                        (probeState.tone === 'success' ? t('probeRecentSuccess') : t('probeRecentFail')) +
+                          ' ' +
+                          formatTime(probeState.at),
+                      ),
+                ),
               ),
             ),
             h(
               'div',
-              { className: 'axl-actions' },
+              { className: 'axl-card-actions' },
               h(
                 'label',
                 { className: 'axl-switch' },
@@ -910,8 +1018,20 @@ export function createSettingsPage(React: ReactLike): (props: Record<string, unk
                 {
                   type: 'button',
                   className: 'axl-btn',
+                  disabled: probingId !== '' || persisted === undefined || !persisted.enabled || !supportsProbe,
+                  title: supportsProbe ? t('probeCost') : t('probeUnsupported'),
+                  onClick: () => probeEndpoint(row),
+                },
+                probingId === row.id ? t('probing') : t('probe'),
+              ),
+              h(
+                'button',
+                {
+                  type: 'button',
+                  className: 'axl-btn',
                   onClick: () => setExpanded(isOpen ? '' : row.uid),
                   'aria-expanded': isOpen,
+                  'aria-controls': 'axl-form-' + row.uid,
                 },
                 isOpen ? t('collapse') : t('expand'),
               ),
@@ -936,11 +1056,55 @@ export function createSettingsPage(React: ReactLike): (props: Record<string, unk
                 h('span', null, configuredBits.join('  ·  ')),
                 sparkline(entry),
               ),
-          keyRow,
-          probeRow,
-          fields,
-          noteField,
-          details,
+          isOpen
+            ? h(
+                'div',
+                { className: 'axl-card-body', id: 'axl-form-' + row.uid },
+                labelField,
+                keyRow,
+                advancedFields,
+                technicalFields,
+                h('p', { className: 'axl-hint' }, t('probeCost')),
+                h('p', { className: 'axl-hint' }, t('probeNotCounted')),
+                h(
+                  'div',
+                  { className: 'axl-row-actions' },
+                  h(
+                    'button',
+                    {
+                      type: 'button',
+                      className: 'axl-btn',
+                      onClick: () => setCallsOpen(callsOpen === row.uid ? '' : row.uid),
+                      'aria-expanded': callsOpen === row.uid,
+                    },
+                    callsOpen === row.uid ? t('hideCalls') : t('showCalls'),
+                  ),
+                  h(
+                    'button',
+                    {
+                      type: 'button',
+                      className: 'axl-btn',
+                      onClick: () => cancelRow(row),
+                      onBlur: () => setPendingCancel(''),
+                      disabled: savingUid === row.uid,
+                    },
+                    pendingCancel === row.uid ? t('confirmCancel') : t('cancel'),
+                  ),
+                  h(
+                    'button',
+                    {
+                      type: 'button',
+                      className: 'axl-btn',
+                      'data-primary': '1',
+                      disabled: savingUid === row.uid || saving,
+                      onClick: () => saveRow(row),
+                    },
+                    savingUid === row.uid ? t('saving') : t('saveRow'),
+                  ),
+                ),
+                details,
+              )
+            : null,
         ),
       )
     }
@@ -961,26 +1125,50 @@ export function createSettingsPage(React: ReactLike): (props: Record<string, unk
             h('span', null, t('invalid') + '：' + validation.global.join('；')),
           )
 
+    const noticeItems: NoticeItem[] =
+      banner.length === 0
+        ? []
+        : [
+            {
+              id: 'main',
+              tone: bannerTone,
+              label:
+                bannerTone === 'success'
+                  ? t('ok')
+                  : bannerTone === 'warning'
+                    ? t('watch')
+                    : bannerTone === 'info'
+                      ? t('noticeDismiss')
+                      : t('fail'),
+              message: banner,
+              ...(bannerTone === 'error' || bannerTone === 'warning'
+                ? { action: { label: t('reload'), onClick: load } }
+                : {}),
+            },
+          ]
+    const notice = noticeItems.length === 0 ? null : noticeView({ notices: noticeItems, onDismiss: () => clearNotice() })
+
     return h(
       'div',
       { className: 'axl-pool' },
       header,
-      banner.length === 0
-        ? null
-        : h(
-            'div',
-            { className: 'axl-banner', role: 'alert' },
-            h('span', null, banner),
-            h('button', { type: 'button', className: 'axl-btn', onClick: load }, t('reload')),
-          ),
       stats,
+      h('p', { className: 'axl-hint' }, t('probeNotCounted')),
       globalBanner,
       bar,
       strategyOnly ? h('p', { className: 'axl-note', role: 'status' }, t('strategyOnlyHint')) : null,
+      view !== undefined && view.warnings !== undefined && view.warnings.length > 0
+        ? h(
+            'p',
+            { className: 'axl-note', role: 'status', style: { color: 'var(--axl-warn)' } },
+            view.warnings.join(' · '),
+          )
+        : null,
       view !== undefined && !supportsProbe
         ? h('p', { className: 'axl-note', role: 'status' }, t('probeUnsupported'))
         : null,
       body,
+      notice,
       h('p', { className: 'axl-note' }, t('quotaNote')),
     )
   }

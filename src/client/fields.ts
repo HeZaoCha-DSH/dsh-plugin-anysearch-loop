@@ -52,13 +52,20 @@ export function nextSuffix(rows: readonly Row[]): number {
   return suffix
 }
 
+/** Stable row uid for an endpoint that is already persisted. */
+export function stableUid(endpointId: string): string {
+  return 'saved-' + endpointId
+}
+
 export function toRows(endpoints: readonly PoolEndpoint[]): Row[] {
   const rows: Row[] = []
   for (let index = 0; index < endpoints.length; index += 1) {
     const endpoint = endpoints[index]
     if (endpoint === undefined) continue
     rows.push({
-      uid: 'saved-' + String(index) + '-' + endpoint.id,
+      // Derived from the persisted id, never the array index: reordering or
+      // saving again must not restart a saved row's drafts/delete confirmation.
+      uid: stableUid(endpoint.id),
       id: endpoint.id,
       apiKeyEnv: endpoint.apiKeyEnv,
       baseURL: endpoint.baseURL ?? '',

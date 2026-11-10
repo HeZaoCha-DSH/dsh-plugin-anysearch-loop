@@ -447,6 +447,38 @@ export function createPoolHandler(deps: PoolApiDeps) {
         send(response, 400, { error: 'invalid', fields })
         return
       }
+      // Identity is sticky once a row exists. Allowing a rename here would leave
+      // the old credential under an unreferenced key (or silently point the row
+      // at a ref with no credential), so reject it even for API/CLI callers.
+      await deps.service.refresh()
+      const current = deps.service.document()
+      const identityFields: PoolFieldError[] = []
+      for (let index = 0; index < result.document.endpoints.length; index += 1) {
+        const endpoint = result.document.endpoints[index]
+        if (endpoint === undefined) continue
+        const previousById = current.endpoints.find((entry) => entry.id === endpoint.id)
+        if (previousById !== undefined && previousById.apiKeyEnv !== endpoint.apiKeyEnv) {
+          identityFields.push({
+            path: 'endpoints[' + String(index) + '].apiKeyEnv',
+            message: 'credential reference is immutable after save; add a new endpoint and delete the old one',
+          })
+          // One identity error per row: if the new reference already belongs to
+          // another endpoint, a second "id is immutable" error on the same row
+          // would point at the wrong cell.
+          continue
+        }
+        const previousByRef = current.endpoints.find((entry) => entry.apiKeyEnv === endpoint.apiKeyEnv)
+        if (previousByRef !== undefined && previousByRef.id !== endpoint.id) {
+          identityFields.push({
+            path: 'endpoints[' + String(index) + '].id',
+            message: 'endpoint id is immutable after save; add a new endpoint and delete the old one',
+          })
+        }
+      }
+      if (identityFields.length > 0) {
+        send(response, 400, { error: 'invalid', fields: identityFields })
+        return
+      }
       // CAS + serialized persist happens inside the service; the response is only
       // rendered after memory already holds the saved document.
       let saved: Awaited<ReturnType<PoolService['save']>>

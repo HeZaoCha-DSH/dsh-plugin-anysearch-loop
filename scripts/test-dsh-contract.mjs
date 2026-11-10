@@ -123,7 +123,7 @@ async function main() {
     const clientPath = join(root, 'client.js')
     assert(existsSync(clientPath), 'client.js is missing; run pnpm build:client')
     const bytes = statSync(clientPath).size
-    assert(bytes <= 68_000, 'client.js is ' + String(bytes) + ' bytes; budget is 68000')
+    assert(bytes <= 88_000, 'client.js is ' + String(bytes) + ' bytes; budget is 88000')
     const source = await readFile(clientPath, 'utf8')
     for (const needle of ['__ModuleLoader__.load(', 'settings.section', "'anysearch-loop'", "require('react')"]) {
       assert(source.includes(needle), 'client.js is missing marker: ' + needle)

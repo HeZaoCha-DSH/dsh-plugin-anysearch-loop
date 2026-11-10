@@ -1,4 +1,4 @@
-/**
+﻿/**
  * Unit/CLI: scripts/check-package.mjs validators and negative fixtures.
  *
  * Pins the release-blocking browser-half rules (ARCH-6 follow-up): the pure
@@ -125,7 +125,7 @@ describe('check-package validators: browser bundle', () => {
     expect(clientBundleBytes('任何')).toBe(6)
   })
 
-  it('rejects an oversized bundle against the 68 KB budget', () => {
+  it('rejects an oversized bundle against the 88 KB budget', () => {
     const text = validClientText()
     const problems = validateClientBundle({ text, bytes: CLIENT_BUNDLE_BUDGET + 1 })
     expect(problems.join('\n')).toContain(`budget is ${CLIENT_BUNDLE_BUDGET}`)

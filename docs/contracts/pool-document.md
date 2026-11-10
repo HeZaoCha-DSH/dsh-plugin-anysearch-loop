@@ -71,8 +71,7 @@ Do not re-declare a regex, bound or URL rule in a caller.
 | Field | Rule | Source |
 |---|---|---|
 | `id` | non-empty string, trimmed, ≤64 chars, no whitespace/control, unique in document | `ENDPOINT_LIMITS.maxIdChars`, `validateEndpointId` |
-| `apiKeyEnv` | POSIX-style env name: `/^[A-Za-z_][A-Za-z0-9_]*$/`, non-empty | `CREDENTIAL_REFERENCE_PATTERN`, `validateCredentialReference` |
-| `account` | optional; trimmed; ≤128 chars; no whitespace/control; empty = unset (use `id`) | `ENDPOINT_LIMITS.maxAccountChars`, `validateAccount` |
+| `apiKeyEnv` | POSIX-style env name: `/^[A-Za-z_][A-Za-z0-9_]*$/`, non-empty | `CREDENTIAL_REFERENCE_PATTERN`, `validateCredentialReference` || `account` | optional; trimmed; ≤128 chars; no whitespace/control; empty = unset (use `id`) | `ENDPOINT_LIMITS.maxAccountChars`, `validateAccount` |
 | `baseURL` | optional; absolute `http:`/`https:`; no userinfo/query/fragment; ≤2048 chars; trailing slash stripped; empty = unset (inherit plugin `baseURL`) | `ENDPOINT_LIMITS.maxBaseURLChars`, `normalizeBaseURL` |
 | `dailyQuota` | optional integer `1..1_000_000`; `0`/absent = unset (inherit `quota.defaultDailyLimit`) | `ENDPOINT_DAILY_QUOTA_RANGE`, `validateDailyQuota` |
 | `priority` | optional integer `0..100`, lower selected first; absent = `0` | `ENDPOINT_PRIORITY_RANGE`, `validatePriority` |
@@ -157,13 +156,20 @@ path consistent without synchronous disk I/O on the search path:
 2. Validate with `validatePoolDocument` (shared with the browser half) and the
    core-backed `validateWithCore`; a core rejection is returned as `400` and
    nothing is persisted.
-3. Compare `body.revision` with the current document revision; mismatch →
+3. Reject in-place identity changes before saving: an incoming endpoint with the
+   same `id` but a different `apiKeyEnv` → `400` on
+   `endpoints[i].apiKeyEnv`; an incoming endpoint with the same `apiKeyEnv` but a
+   different `id` → `400` on `endpoints[i].id`. Renaming an endpoint or its
+   credential reference would detach a stored key, so the supported flow is
+   "add a new endpoint, then delete the old one". Adding, deleting and reordering
+   endpoints remain valid.
+4. Compare `body.revision` with the current document revision; mismatch →
    `409 { "error": "conflict", "revision": <current> }`. The page reloads and
    asks the user to reapply.
-4. Persist atomically: write a unique temp file
+5. Persist atomically: write a unique temp file
    `<pool.json>.<pid>.<counter>.tmp`, then `rename` over the target. A failed
    write removes the temp file and returns `500`; the old document stays intact.
-5. On success bump `revision`, update the in-memory snapshot and its signature
+6. On success bump `revision`, update the in-memory snapshot and its signature
    **immediately** (before the HTTP response), then return the new `PoolView`.
 
 Saves are serialized in-process: concurrent `POST /pool` requests cannot
@@ -300,7 +306,7 @@ The browser half (`src/client/**` → `client.js`, built by
 - shows a `409` banner naming the winning revision plus a reload action;
 - never renders key material, full query text or inline imagery; language comes
   from `locale/*.json` through the shell locale service;
-- must keep `client.js` ≤64,000 bytes and parse as classic script (enforced by
+- must keep `client.js` ≤88,000 bytes and parse as classic script (enforced by
   `scripts/build-client.mjs`, `test/unit/client-lint.test.ts` and
   `scripts/check-package.mjs`). Current bundle: 62,876 B (probe button,
   strategy-only hint and the 409-revision banner included).
@@ -331,7 +337,7 @@ error code only. `telemetry.json` contains counters only.
 | Save route CAS/409 | `src/pool-api.ts` | **[已实现]** `PoolService.save` CAS → 409 with the winning revision; busy lock/rename also 409 |
 | Key-before-save rule | `src/pool-api.ts` | **[已实现]** unknown ref → 400 (refreshes first so a CLI-added endpoint works) |
 | Async telemetry persistence | `src/telemetry-persister.ts`, `src/telemetry-file.ts`, `src/observable-engine.ts` | **[已实现]** persister + async `onFlush`/`onFailure`; load-time counter read moved to `telemetry-file.ts` |
-| client module split + fields | `src/client/**`, `scripts/build-client.mjs` | **[已实现]** explicit module list, 64KB budget, six attribution fields, key-before-save, probe button, strategy-only hint; `client.js` ≤64,000 B |
+| client module split + fields | `src/client/**`, `scripts/build-client.mjs` | **[已实现]** explicit module list, 88KB budget, six attribution fields, identity read-only, per-row save/collapse/toast, key-before-save, probe button, strategy-only hint; `client.js` ≤88,000 B |
 | package/client validation | `scripts/check-package.mjs`, `scripts/test-dsh-contract.mjs` | **[已实现]** (ARCH-6, Lead) |
 | Contract tests | `test/unit/pool-lock.test.ts`, `pool-store.test.ts`, `pool-service.test.ts`, `pool-api.test.ts`, `client-page.test.ts`, `client-lint.test.ts`, `test/integration/settings-acceptance.test.ts`, `test/integration/cli-pool-lock.test.ts`, `test/unit/architecture.test.ts` | **[已实现]** 156 related tests green (pool-lock 8, pool-store 24, pool-service 28, pool-api 27, client-page 7, client-lint 12, settings-acceptance 19, CLI lock 3, architecture 28); S1–S4 each covered end to end |
 

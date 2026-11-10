@@ -1,6 +1,6 @@
 # 测试计划（TEST-PLAN）
 
-版本：v0.3.2（探活修复，随最终门禁更新）
+版本：v0.3.3（探活修复，随最终门禁更新）
 日期：2026-11-07
 
 > **配额诚实性**：所有配额相关测试必须断言"本地估算 + 402 权威耗尽 + 响应头仅在采样时刻权威、派生 QPS 不冒充权威"的语义。测试不得断言插件能获取权威每日用量；渲染器测试必须检查估算说明存在。
@@ -72,7 +72,7 @@ flowchart TD
 | DSH 契约脚本 | `pnpm test:dsh` | 22 checks | **PASS（22/0/0）** |
 | E2E profile 脚本 | `pnpm test:e2e` | 13 steps | **PASS（12 passed / 1 skipped），隔离 `DSH_HOME`；live 步骤默认 skip；未修改 desktop profile** |
 | 密钥扫描 | `node scripts/scan-secrets.mjs` | 8 patterns | **PASS**（174 files，0 findings） |
-| 类型/静态/打包 | `pnpm typecheck` / `pnpm lint` / `pnpm package:check -- --require-native` | — | **PASS**（96 files，0 lint warnings；package 0 warnings；client.js **65,373 B** / 68,000） |
+| 类型/静态/打包 | `pnpm typecheck` / `pnpm lint` / `pnpm package:check -- --require-native` | — | **PASS**（100 files，0 lint warnings；package 0 warnings；client.js **82,639 B** / 88,000） |
 | 构建 | `pnpm build` | — | **PASS**（TS + client + native；native **4,589,568 B**） |
 | Rust 门禁 | fmt/check/clippy/doc/deny/audit + `cargo test --locked` | 191 | 全部 exit 0；cargo test **191 passed**（Lead 最终门禁） |
 | 聚合门禁 | `node scripts/quality.mjs` | 18 steps | 历史 PASS 18/18（2026-11-07 08:23）；Phase 1 最终门禁由 Lead 于 19:39–19:41 分项复跑（见 docs/QUALITY-REPORT.md §0） |
@@ -303,7 +303,7 @@ Phase 1（ARCH-001）最终门禁（2026-11-07 19:39–19:41，Lead 实跑，src
 
 Phase 2（v0.3.0）复测（2026-11-07 23:21–23:22，arch-quality）：**lines 93.73% / branches 85.37% / functions 90.75% / statements 91.2%**（均 ≥ 阈值，exclusion 与阈值未变）；`pnpm test` **579 passed / 8 skipped（41+2 files）**；严格 perf/soak 实测见 §3.1 与 §8；最终门禁由 Lead 于 2026-11-07 23:26 复跑，Rust 191 passed、native 50、contract 24、test:dsh 22/0/0、package:check ok（client.js 62,876 B）、scan-secrets 0（174 files）。Rust 覆盖率由 `quality.yml` 的 `cargo llvm-cov --fail-under-lines 90 --fail-under-functions 85` 在 Linux CI 强制执行。
 
-v0.3.2 探活修复复测（2026-11-10）：`quality.mjs` **19/19**；`pnpm test` **587 passed / 8 skipped（42+2 files）**；Rust **195 passed**；native **50**、contract **24**、DSH **22/0/0**、E2E **12+1 skip**；coverage **statements 91.08% / branches 85.08% / functions 90.75% / lines 93.61%**；client.js **65,373 B / 68,000**；native 4,591,616 B / coreVersion 0.3.2，FFI 7/7。定向探活新增 3 个 Rust 测试（健康强制、禁用 skipped、auth_failed 恢复）和 5 个 UI/API 分支测试。
+v0.3.3 设置页 UX 重构复测（2026-11-10）：`quality.mjs` **19/19**；`pnpm test` **613 passed / 8 skipped（43+2 files）**；Rust **195 passed**；native **50**、contract **24**、DSH **22/0/0**、E2E **12+1 skip**；coverage **statements 91.22% / branches 85.23% / functions 90.78% / lines 93.74%**；client.js **82,639 B / 88,000**；native 4,591,616 B / coreVersion 0.3.3，FFI 7/7。新增 UI 回归：Key 输入后改显示名称不丢失、已保存行折叠、行级保存只提交目标行、探活成功使用 success tone；identity/notice 纯单元测试；真实浏览器视觉验收待人工。
 
 覆盖率不得通过排除文件、删断言或放宽阈值达标；排除项必须写入本文件与质量报告。
 

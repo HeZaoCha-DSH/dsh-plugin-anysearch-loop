@@ -12,7 +12,7 @@ import { join } from 'node:path'
 import { afterEach, describe, expect, it } from 'vitest'
 import { createPoolHandler, rejectionFor, type PoolApiDeps } from '../../src/pool-api.js'
 import { AnySearchError, type QuotaSnapshot } from '../../src/engine.js'
-import { POOL_DOCUMENT_VERSION } from '../../src/pool-schema.js'
+import { POOL_DOCUMENT_VERSION, type PoolFieldError } from '../../src/pool-schema.js'
 import { PoolService } from '../../src/pool-service.js'
 import { PoolStore } from '../../src/pool-store.js'
 
@@ -677,5 +677,120 @@ describe('pool API: recovery probe', () => {
     )
     expect(result.status).toBe(403)
     expect(called).toBe(0)
+  })
+})
+
+describe('pool API: endpoint identity is immutable after save', () => {
+  /** Persist two endpoints and return the revision the next save must carry. */
+  function savedPool(): { pool: PoolStore; revision: number } {
+    const pool = store()
+    const saved = pool.write({
+      version: POOL_DOCUMENT_VERSION,
+      revision: 0,
+      strategy: 'round-robin',
+      endpoints: [
+        { id: 'k1', apiKeyEnv: 'ANYSEARCH_KEY_1' },
+        { id: 'k2', apiKeyEnv: 'ANYSEARCH_KEY_2' },
+      ],
+    })
+    return { pool, revision: saved.revision }
+  }
+
+  /** POST one pool document through the real handler. */
+  async function save(deps: PoolApiDeps, document: unknown): Promise<Captured> {
+    return call(
+      deps,
+      fakeRequest({
+        url: '/api/anysearch-loop/pool',
+        method: 'POST',
+        headers: LOCAL,
+        body: JSON.stringify(document),
+      }),
+    )
+  }
+
+  it('rejects changing the credential reference of a saved endpoint', async () => {
+    const { pool, revision } = savedPool()
+    const result = await save(makeDeps(pool), {
+      revision,
+      strategy: 'round-robin',
+      endpoints: [
+        { id: 'k1', apiKeyEnv: 'ANYSEARCH_KEY_9' },
+        { id: 'k2', apiKeyEnv: 'ANYSEARCH_KEY_2' },
+      ],
+    })
+    expect(result.status).toBe(400)
+    const fields = (result.body as { fields: PoolFieldError[] }).fields
+    const field = fields.find((entry) => entry.path === 'endpoints[0].apiKeyEnv')
+    expect(field?.message).toMatch(/immutable after save/u)
+    expect(field?.message).toContain('add a new endpoint and delete the old one')
+    // A rejected identity edit writes nothing and does not bump the revision.
+    expect(pool.read().endpoints.map((endpoint) => endpoint.apiKeyEnv)).toEqual([
+      'ANYSEARCH_KEY_1',
+      'ANYSEARCH_KEY_2',
+    ])
+    expect(pool.read().revision).toBe(revision)
+  })
+
+  it('reports one identity error per row when it steals another endpoint reference', async () => {
+    const { pool, revision } = savedPool()
+    const result = await save(makeDeps(pool), {
+      revision,
+      strategy: 'round-robin',
+      endpoints: [{ id: 'k1', apiKeyEnv: 'ANYSEARCH_KEY_2' }],
+    })
+    expect(result.status).toBe(400)
+    const fields = (result.body as { fields: PoolFieldError[] }).fields
+    // The row both changes its reference and points at the reference owned by
+    // k2; only the edited field is reported, not a misleading id error too.
+    expect(fields.map((field) => field.path)).toEqual(['endpoints[0].apiKeyEnv'])
+  })
+
+  it('rejects moving a saved credential reference to a new endpoint id', async () => {
+    const { pool, revision } = savedPool()
+    const result = await save(makeDeps(pool), {
+      revision,
+      strategy: 'round-robin',
+      endpoints: [
+        { id: 'k9', apiKeyEnv: 'ANYSEARCH_KEY_1' },
+        { id: 'k2', apiKeyEnv: 'ANYSEARCH_KEY_2' },
+      ],
+    })
+    expect(result.status).toBe(400)
+    const fields = (result.body as { fields: PoolFieldError[] }).fields
+    const field = fields.find((entry) => entry.path === 'endpoints[0].id')
+    expect(field?.message).toMatch(/immutable after save/u)
+    expect(pool.read().endpoints.map((endpoint) => endpoint.id)).toEqual(['k1', 'k2'])
+    expect(pool.read().revision).toBe(revision)
+  })
+
+  it('still saves reordering, additions and deletions', async () => {
+    const { pool, revision } = savedPool()
+    const deps = makeDeps(pool)
+
+    // Reordering keeps every identity; only positions move.
+    const reordered = await save(deps, {
+      revision,
+      strategy: 'round-robin',
+      endpoints: [
+        { id: 'k2', apiKeyEnv: 'ANYSEARCH_KEY_2' },
+        { id: 'k1', apiKeyEnv: 'ANYSEARCH_KEY_1' },
+      ],
+    })
+    expect(reordered.status).toBe(200)
+    expect(pool.read().endpoints.map((endpoint) => endpoint.id)).toEqual(['k2', 'k1'])
+
+    // Delete k2 and add key-3 in one save: the new row uses its own generated
+    // identity instead of reusing the deleted endpoint's credential reference.
+    const changed = await save(deps, {
+      revision: revision + 1,
+      strategy: 'round-robin',
+      endpoints: [
+        { id: 'k1', apiKeyEnv: 'ANYSEARCH_KEY_1' },
+        { id: 'key-3', apiKeyEnv: 'ANYSEARCH_KEY_3' },
+      ],
+    })
+    expect(changed.status).toBe(200)
+    expect(pool.read().endpoints.map((endpoint) => endpoint.id)).toEqual(['k1', 'key-3'])
   })
 })

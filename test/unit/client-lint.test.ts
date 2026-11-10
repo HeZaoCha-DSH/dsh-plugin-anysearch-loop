@@ -12,7 +12,7 @@ import { describe, expect, it } from 'vitest'
 const BUNDLE = new URL('../../client.js', import.meta.url)
 // Roughly a seventh of the reference settings bundle (476 KB for eleven pages),
 // while this one page carries the key pool, key entry and per-key call history.
-const MAX_BYTES = 68_000
+const MAX_BYTES = 88_000
 
 function bundle(): string {
   return readFileSync(BUNDLE, 'utf8')
@@ -46,10 +46,9 @@ describe('client.js bundle', () => {
     // The acceptance criterion: each polling API carries an account (quota
     // ownership), a service base URL and a rotation priority.
     expect(source).toContain('归属账号（共享额度）')
-    expect(source).toContain('归属服务地址')
+    expect(source).toContain('服务地址（高级）')
     expect(source).toContain('轮询优先级')
-    expect(source).toContain("fieldError(index, 'baseURL')")
-    expect(source).toContain("fieldError(index, 'priority')")
+    expect(source).toContain('fieldError(index, key)')
     // A newly added row must be persisted before its key can be written.
     expect(source).toContain('persistDocument')
     expect(source).toContain('/api/anysearch-loop/key')
@@ -57,15 +56,15 @@ describe('client.js bundle', () => {
 
   it('edits and validates every v2 ownership field', () => {
     const source = bundle()
-    // Each field is an editable cell with its own error slot, not a read-only
-    // badge: the acceptance list requires per-API account/baseURL/priority.
-    expect(source).toContain('来源标注')
-    expect(source).toContain("fieldError(index, 'account')")
-    expect(source).toContain("fieldError(index, 'label')")
-    expect(source).toContain('axl-base-')
-    expect(source).toContain('axl-account-')
-    expect(source).toContain('axl-priority-')
-    expect(source).toContain('axl-label-')
+    // Advanced fields are generated from one labelled control with an error
+    // slot; the display name is the primary label.
+    expect(source).toContain('显示名称')
+    expect(source).toContain('fieldError(index, key)')
+    expect(source).toContain("'axl-' + key")
+    expect(source).toContain("inputField('account'")
+    expect(source).toContain("inputField('priority'")
+    expect(source).toContain("inputField('baseURL'")
+    expect(source).toContain("inputField('label'")
   })
 
   it('persists the pool before it writes a credential', () => {

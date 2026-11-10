@@ -111,7 +111,7 @@ flowchart LR
 | `provider.ts` / `fetch-provider.ts` | `ctx.web` registration, `WebError` mapping, result mapping | Parse vendor errors that are not DTO-safe |
 | `tools/search.ts`, `batch.ts`, `capabilities.ts` | Preserve upstream tool names/schemas/rendering; add optional `endpointId` | Change required fields or output shape |
 | `tools/quota.ts` | `anysearch_quota` snapshot rendering with honest confidence labels | Claim authoritative daily usage |
-| `client/**` | Browser half for the settings page (`settings.section` id `anysearch-loop`); no polling, no key material, ≤68 KB bundle | Require anything beyond the shell-provided React |
+| `client/**` | Browser half for the settings page (`settings.section` id `anysearch-loop`); no polling, no key material, ≤88 KB bundle | Require anything beyond the shell-provided React |
 | `scripts/build-client.mjs` etc. | TS build, native build/copy, client bundle with explicit module list and size budget, package checks | Emit stale artifacts |
 
 ### 4.2 Native binding (`crates/anysearch-napi`)
@@ -398,7 +398,7 @@ pnpm build
   -> build:ts   tsc -p tsconfig.json          -> lib/
   -> build:native  cargo build --release      -> crates/anysearch-napi/target/release/*.node
                    copy to native/<platform>-<arch>/anysearch_core.node
-  -> build:client  scripts/build-client.mjs   -> client.js (explicit module list, <=68,000 bytes)
+  -> build:client  scripts/build-client.mjs   -> client.js (explicit module list, <=88,000 bytes)
 ```
 
 - `lib/` and `native/**/*.node` are not committed; CI builds and publishes platform artifacts.

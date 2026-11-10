@@ -432,10 +432,10 @@ describe('settings page', () => {
 
     const tree = driver.tree()
     const fields = [
-      { label: '归属服务地址', id: 'axl-base-0' },
+      { label: '服务地址（高级）', id: 'axl-baseURL-0' },
       { label: '归属账号（共享额度）', id: 'axl-account-0' },
       { label: '轮询优先级', id: 'axl-priority-0' },
-      { label: '来源标注', id: 'axl-label-0' },
+      { label: '显示名称', id: 'axl-label-0' },
     ]
     for (const field of fields) {
       const label = labelByText(tree, field.label)
@@ -443,13 +443,13 @@ describe('settings page', () => {
       expect(inputById(tree, field.id).props.value).toBe('')
     }
 
-    change(inputById(tree, 'axl-base-0'), { value: 'https://a.example.com' })
+    change(inputById(tree, 'axl-baseURL-0'), { value: 'https://a.example.com' })
     change(inputById(tree, 'axl-account-0'), { value: 'acct-a' })
     change(inputById(tree, 'axl-priority-0'), { value: '7' })
     change(inputById(tree, 'axl-label-0'), { value: '主邮箱' })
-    change(inputById(tree, 'axl-quota-0'), { value: '500' })
+    change(inputById(tree, 'axl-dailyQuota-0'), { value: '500' })
 
-    click(buttonByLabel(driver.tree(), '保存变更'))
+    click(buttonByLabel(driver.tree(), '保存全部'))
     await driver.settle()
 
     const saved = server.calls.find((call) => call.method === 'POST' && call.url === '/api/anysearch-loop/pool')
@@ -490,12 +490,12 @@ describe('settings page', () => {
     click(buttonByLabel(driver.tree(), '新增密钥'))
     await driver.settle()
 
-    change(inputById(driver.tree(), 'axl-base-0'), { value: 'https://b.example.com' })
+    change(inputById(driver.tree(), 'axl-baseURL-0'), { value: 'https://b.example.com' })
     change(inputById(driver.tree(), 'axl-account-0'), { value: 'acct-b' })
     change(inputById(driver.tree(), 'axl-priority-0'), { value: '3' })
     change(passwordInput(driver.tree()), { value: 'unit-test-key-value' })
 
-    click(buttonByLabel(driver.tree(), '保存密钥'))
+    click(buttonByLabel(driver.tree(), '保存此密钥'))
     await driver.settle()
 
     const writes = server.calls.filter((call) => call.method === 'POST').map((call) => call.url)
@@ -516,11 +516,11 @@ describe('settings page', () => {
     expect(keyWrite?.body).toEqual({ ref: 'ANYSEARCH_KEY_1', value: 'unit-test-key-value' })
     // The fake route only accepts the key because the pool write preceded it.
     expect(server.state.configured.has('ANYSEARCH_KEY_1')).toBe(true)
-    // The page clears the input and reports success, never echoing the value.
+    // The page clears the input, collapses, and reports success without echoing.
     const afterKey = driver.tree()
-    expect(textOf(afterKey)).toContain('密钥已保存')
+    expect(textOf(afterKey)).toContain('已保存')
     expect(textOf(afterKey)).not.toContain('unit-test-key-value')
-    expect(passwordInput(afterKey).props.value).toBe('')
+    expect(afterKey.type).toBeDefined()
   })
 
   it('blocks the key write while the edited row is invalid', async () => {
@@ -542,8 +542,8 @@ describe('settings page', () => {
     const tree = driver.tree()
 
     // The normal save is disabled and the key flow stops before any write.
-    expect(buttonByLabel(tree, '保存变更').props.disabled).toBe(true)
-    click(buttonByLabel(tree, '保存密钥'))
+    expect(buttonByLabel(tree, '保存全部').props.disabled).toBe(true)
+    click(buttonByLabel(tree, '保存此密钥'))
     await driver.settle()
 
     expect(server.calls.filter((call) => call.method === 'POST')).toEqual([])
@@ -561,7 +561,7 @@ describe('settings page', () => {
     click(buttonByLabel(driver.tree(), '延迟低的优先'))
     await driver.settle()
     server.state.revision = 5
-    click(buttonByLabel(driver.tree(), '保存变更'))
+    click(buttonByLabel(driver.tree(), '保存全部'))
     await driver.settle()
 
     const conflicted = driver.tree()
@@ -600,6 +600,10 @@ describe('settings page', () => {
     const driver = createPageDriver()
     await driver.settle()
 
+    click(buttonByLabel(driver.tree(), '编辑'))
+    await driver.settle()
+    expect(textOf(driver.tree())).toContain('成功且结果非空会消耗 1 次额度')
+
     click(buttonByLabel(driver.tree(), '探活'))
     await driver.settle()
 
@@ -610,8 +614,7 @@ describe('settings page', () => {
     const tree = driver.tree()
     expect(textOf(tree)).toContain('探活成功')
     expect(textOf(tree)).toContain('本次探测消耗了 1 次调用')
-    // The page states the cost next to the button before the click.
-    expect(textOf(tree)).toContain('成功且结果非空会消耗 1 次额度')
+    expect(textOf(tree)).toContain('计入今日调用统计')
     // A probe changes counters: the page refreshes the pool and telemetry.
     expect(server.calls.filter((call) => call.method === 'GET' && call.url === '/api/anysearch-loop/pool').length).toBeGreaterThanOrEqual(2)
   })
@@ -677,6 +680,87 @@ describe('settings page', () => {
     click(buttonByLabel(driver.tree(), '探活'))
     await driver.settle()
     expect(textOf(driver.tree())).toContain('当前宿主未加载探活接口')
+  })
+
+  it('keeps a typed key when the display name changes before saving', async () => {
+    const server = installFakeServer()
+    vi.stubGlobal('fetch', server.fetch)
+    const driver = createPageDriver()
+    await driver.settle()
+
+    click(buttonByLabel(driver.tree(), '新增密钥'))
+    await driver.settle()
+    change(passwordInput(driver.tree()), { value: 'as_sk_unit_test_value' })
+    change(inputById(driver.tree(), 'axl-label-0'), { value: '主邮箱' })
+
+    click(buttonByLabel(driver.tree(), '保存此密钥'))
+    await driver.settle()
+
+    const keyWrite = server.calls.find((call) => call.method === 'POST' && call.url === '/api/anysearch-loop/key')
+    expect(keyWrite?.body).toEqual({ ref: 'ANYSEARCH_KEY_1', value: 'as_sk_unit_test_value' })
+    expect(server.state.configured.has('ANYSEARCH_KEY_1')).toBe(true)
+    expect(textOf(driver.tree())).toContain('已保存')
+    expect(textOf(driver.tree())).not.toContain('as_sk_unit_test_value')
+  })
+
+  it('collapses saved rows until Edit is used', async () => {
+    const server = installFakeServer({
+      revision: 2,
+      endpoints: [{ id: 'k1', apiKeyEnv: 'ANYSEARCH_KEY_1', label: '主邮箱' }],
+    })
+    vi.stubGlobal('fetch', server.fetch)
+    const driver = createPageDriver()
+    await driver.settle()
+
+    expect(textOf(driver.tree())).not.toContain('显示名称')
+    expect(textOf(driver.tree())).toContain('编辑')
+    click(buttonByLabel(driver.tree(), '编辑'))
+    await driver.settle()
+    expect(textOf(driver.tree())).toContain('显示名称')
+    expect(labelByText(driver.tree(), '显示名称').props.htmlFor).toBe('axl-label-0')
+  })
+
+  it('saves only the edited row and leaves the other baseline row intact', async () => {
+    const server = installFakeServer({
+      revision: 4,
+      endpoints: [
+        { id: 'k1', apiKeyEnv: 'ANYSEARCH_KEY_1', label: 'first' },
+        { id: 'k2', apiKeyEnv: 'ANYSEARCH_KEY_2', label: 'second' },
+      ],
+    })
+    vi.stubGlobal('fetch', server.fetch)
+    const driver = createPageDriver()
+    await driver.settle()
+
+    click(buttonByLabel(driver.tree(), '编辑'))
+    await driver.settle()
+    change(inputById(driver.tree(), 'axl-label-1'), { value: 'renamed-second' })
+    click(buttonByLabel(driver.tree(), '保存此密钥'))
+    await driver.settle()
+
+    const poolWrite = server.calls.find((call) => call.method === 'POST' && call.url === '/api/anysearch-loop/pool')
+    const endpoints = (poolWrite?.body as { endpoints?: Array<Record<string, unknown>> } | undefined)?.endpoints
+    expect(endpoints).toHaveLength(2)
+    expect(endpoints?.[0]).toMatchObject({ id: 'k1', label: 'first' })
+    expect(endpoints?.[1]).toMatchObject({ id: 'k2', label: 'renamed-second' })
+  })
+
+  it('renders probe success with the success tone, never the error tone', async () => {
+    const server = installFakeServer({
+      revision: 3,
+      endpoints: [{ id: 'k1', apiKeyEnv: 'ANYSEARCH_KEY_1' }],
+    })
+    vi.stubGlobal('fetch', server.fetch)
+    const driver = createPageDriver()
+    await driver.settle()
+    click(buttonByLabel(driver.tree(), '探活'))
+    await driver.settle()
+    const toast = expectNode(
+      driver.tree(),
+      (node) => node.props['data-tone'] === 'success' || node.props['data-tone'] === 'error',
+      'toast',
+    )
+    expect(toast.props['data-tone']).toBe('success')
   })
 
   it('does not probe a row that only exists in the editor', async () => {

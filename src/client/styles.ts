@@ -1,9 +1,11 @@
-/**
+﻿/**
  * CSS for the AnySearch key-pool settings page.
  *
  * Injected once per plugin load through ctx.effect; every colour is a shell
  * theme variable so a light theme keeps working.
  */
+
+import { NOTICE_CSS } from './notice.js'
 
 export const CSS = [
   ".axl-pool{--axl-bg:var(--dsw-alias-settings-card-fill,transparent);--axl-stroke:var(--dsw-alias-settings-card-stroke,var(--dsw-alias-border-l2,#334155));--axl-primary:var(--dsw-alias-button-primary-fill,#e5e7eb);--axl-focus:var(--dsw-alias-state-business-primary,#3b82f6);--axl-ok:var(--dsw-alias-state-success-primary,#22c55e);--axl-warn:var(--dsw-alias-state-warn-primary,#f59e0b);--axl-bad:var(--dsw-alias-state-error-primary,#ef4444);--axl-border:var(--dsw-alias-border-l2,#334155);--axl-muted:var(--dsw-alias-label-tertiary,rgba(148,163,184,.9));display:flex;flex-direction:column;gap:16px;font:inherit;color:inherit}",
@@ -24,7 +26,25 @@ export const CSS = [
   ".axl-btn[data-primary='1']{border-color:var(--axl-focus);background:var(--dsw-alias-button-primary-dimmed,color-mix(in srgb,var(--axl-focus) 18%,transparent));font-weight:600}",
   ".axl-btn[data-danger='1']{color:var(--axl-bad);border-color:color-mix(in srgb,var(--axl-bad) 55%,var(--axl-border))}",
   ".axl-card{border:1px solid var(--axl-stroke);border-radius:12px;padding:14px;display:flex;flex-direction:column;gap:12px;background:var(--axl-bg)}",
+  ".axl-card[data-expanded='1']{border-color:color-mix(in srgb,var(--axl-focus) 45%,var(--axl-stroke))}",
   ".axl-card[data-off='1']{opacity:.62}",
+  ".axl-card-head{display:flex;align-items:center;gap:12px;justify-content:space-between;flex-wrap:wrap}",
+  ".axl-summary{display:flex;align-items:center;gap:10px;min-width:0;flex:1 1 360px}",
+  ".axl-summary strong{font-size:14px;overflow-wrap:anywhere}",
+  ".axl-summary small{font-size:12px;color:var(--axl-muted);overflow-wrap:anywhere}",
+  ".axl-summary-meta{display:flex;align-items:center;gap:8px;flex-wrap:wrap;margin-top:3px}",
+  ".axl-card-actions{display:flex;gap:8px;align-items:center;flex-wrap:wrap;justify-content:flex-end}",
+  ".axl-card-body{display:flex;flex-direction:column;gap:12px;border-top:1px solid color-mix(in srgb,var(--axl-border) 65%,transparent);padding-top:12px}",
+  ".axl-group{border:1px solid color-mix(in srgb,var(--axl-border) 70%,transparent);border-radius:10px;padding:0 12px;background:color-mix(in srgb,var(--axl-card-bg) 45%,transparent)}",
+  ".axl-group>summary{cursor:pointer;padding:9px 0;font-size:12px;font-weight:600;color:var(--axl-muted);list-style:none}",
+  ".axl-group>summary::-webkit-details-marker{display:none}",
+  ".axl-group>summary::before{content:'▸';display:inline-block;width:14px;color:var(--axl-muted);transition:transform .15s ease}",
+  ".axl-group[open]>summary::before{transform:rotate(90deg)}",
+  ".axl-group-body{padding:0 0 12px;display:flex;flex-direction:column;gap:10px}",
+  ".axl-hint{font-size:11px;line-height:1.45;color:var(--axl-muted)}",
+  ".axl-row-actions{display:flex;gap:8px;align-items:center;justify-content:flex-end;flex-wrap:wrap}",
+  ".axl-unsaved{display:inline-flex;align-items:center;gap:4px;color:var(--axl-warn);font-size:11px}",
+  ".axl-unsaved::before{content:'';width:6px;height:6px;border-radius:50%;background:var(--axl-warn)}",
   ".axl-head{display:flex;gap:12px;align-items:flex-start;justify-content:space-between;flex-wrap:wrap}",
   ".axl-who{display:flex;flex-direction:column;gap:2px;min-width:0}",
   ".axl-who strong{font-size:14px}",
@@ -55,4 +75,5 @@ export const CSS = [
   ".axl-switch input::after{content:'';position:absolute;top:2px;left:2px;width:11px;height:11px;border-radius:50%;background:var(--dsw-alias-switch-thumb,#ffffff);transition:transform .15s ease}",
   ".axl-switch input:focus-visible{outline:2px solid var(--axl-focus);outline-offset:2px}",
   ".axl-actions{display:flex;gap:8px;align-items:center;flex-wrap:wrap}",
+  ...NOTICE_CSS,
 ].join('')
