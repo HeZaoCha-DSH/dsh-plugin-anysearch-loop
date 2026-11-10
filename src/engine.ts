@@ -149,6 +149,8 @@ export interface QuotaHint {
 export interface QuotaSnapshotRequest {
   endpointId?: string
   probe?: boolean
+  /** Force a targeted probe even when the endpoint is healthy/auth-failed. */
+  force?: boolean
 }
 
 /** Account-level quota state. */
@@ -201,6 +203,8 @@ export interface QuotaSummary {
 export interface ProbeResult {
   endpointId: string
   recovered: boolean
+  /** True when the probe was deliberately not executed (disabled/busy/budget). */
+  skipped?: boolean
   errorCode?: AnySearchErrorCode
   message: string
   consumedQuota: boolean

@@ -983,6 +983,123 @@ async fn engine_probe_modes_and_manual_probe() {
 }
 
 #[tokio::test]
+async fn targeted_force_probe_executes_a_healthy_endpoint() {
+    let config = engine_config(
+        json!({ "maxAttempts": 1, "requestTimeoutMs": 1000, "operationBudgetMs": 3000 }),
+        json!({ "mode": "off", "probeQuery": "probe", "probeMaxResults": 1 }),
+        json!({ "persist": false }),
+        default_endpoints(),
+    );
+    let transport = MockTransport::new(vec![Scripted::Respond {
+        status: 200,
+        body: envelope(json!([])),
+    }]);
+    let engine = mock_engine(config, Arc::clone(&transport));
+    let snapshot: Value = serde_json::from_str(
+        &engine
+            .quota_snapshot(
+                &json!({ "probe": true, "endpointId": "primary", "force": true }).to_string(),
+                "{}",
+                "req-force-healthy",
+            )
+            .await
+            .expect("snapshot"),
+    )
+    .expect("snapshot json");
+    let probe = snapshot["probe"].as_array().expect("probe array");
+    assert_eq!(probe.len(), 1);
+    assert_eq!(probe[0]["endpointId"], "primary");
+    assert_eq!(probe[0]["skipped"], false);
+    assert_eq!(probe[0]["recovered"], true);
+    assert_eq!(probe[0]["consumedQuota"], false);
+    assert_eq!(transport.calls(), 1);
+}
+
+#[tokio::test]
+async fn targeted_force_probe_reports_disabled_without_http() {
+    let config = engine_config(
+        json!({ "maxAttempts": 1, "requestTimeoutMs": 1000, "operationBudgetMs": 3000 }),
+        json!({ "mode": "off" }),
+        json!({ "persist": false }),
+        json!([{ "id": "primary", "baseURL": "https://api.example.com", "enabled": false }]),
+    );
+    let transport = MockTransport::new(Vec::new());
+    let engine = mock_engine(config, Arc::clone(&transport));
+    let snapshot: Value = serde_json::from_str(
+        &engine
+            .quota_snapshot(
+                &json!({ "probe": true, "endpointId": "primary", "force": true }).to_string(),
+                "{}",
+                "req-force-disabled",
+            )
+            .await
+            .expect("snapshot"),
+    )
+    .expect("snapshot json");
+    let probe = snapshot["probe"].as_array().expect("probe array");
+    assert_eq!(probe.len(), 1);
+    assert_eq!(probe[0]["skipped"], true);
+    assert_eq!(probe[0]["recovered"], false);
+    assert_eq!(probe[0]["errorCode"], "invalid_request");
+    assert_eq!(transport.calls(), 0);
+}
+
+#[tokio::test]
+async fn targeted_force_probe_bypasses_and_clears_auth_failure() {
+    let config = engine_config(
+        json!({ "maxAttempts": 1, "requestTimeoutMs": 1000, "operationBudgetMs": 3000 }),
+        json!({ "mode": "off" }),
+        json!({ "persist": false }),
+        default_endpoints(),
+    );
+    let transport = MockTransport::new(vec![
+        Scripted::Respond {
+            status: 401,
+            body: String::new(),
+        },
+        Scripted::Respond {
+            status: 200,
+            body: envelope(json!([])),
+        },
+    ]);
+    let engine = mock_engine(config, Arc::clone(&transport));
+    let error = engine
+        .search(&json!({ "query": "q" }).to_string(), "{}", "req-auth-fail")
+        .await
+        .expect_err("401");
+    assert_eq!(error.code, ErrorCode::AuthFailed);
+    let snapshot: Value = serde_json::from_str(
+        &engine
+            .quota_snapshot(
+                &json!({ "probe": true, "endpointId": "primary", "force": true }).to_string(),
+                "{}",
+                "req-auth-recover",
+            )
+            .await
+            .expect("snapshot"),
+    )
+    .expect("snapshot json");
+    let probe = snapshot["probe"].as_array().expect("probe array");
+    assert_eq!(probe[0]["recovered"], true);
+    assert_eq!(probe[0]["skipped"], false);
+    assert_eq!(transport.calls(), 2);
+
+    let healthy: Value = serde_json::from_str(
+        &engine
+            .quota_snapshot(
+                &json!({ "endpointId": "primary" }).to_string(),
+                "{}",
+                "req-health-after-recovery",
+            )
+            .await
+            .expect("snapshot"),
+    )
+    .expect("snapshot json");
+    let endpoints = healthy["endpoints"].as_array().expect("endpoints");
+    assert_eq!(endpoints[0]["health"], "healthy");
+}
+
+#[tokio::test]
 async fn engine_on_demand_probe_recovers_an_exhausted_account() {
     let config = engine_config(
         json!({ "maxAttempts": 2, "requestTimeoutMs": 1000, "operationBudgetMs": 5000, "retryBaseDelayMs": 100, "retryMaxDelayMs": 100 }),

@@ -160,12 +160,12 @@ describe('test-dsh-contract CLI: honest failure on a broken client half', () => 
   it('fails the bundle check when client.js exceeds the budget', () => {
     const root = fixtureWith({
       'package.json': JSON.stringify(validManifest()),
-      'client.js': `${validClientText()}\n/* ${'x'.repeat(64_000)} */`,
+      'client.js': `${validClientText()}\n/* ${'x'.repeat(68_000)} */`,
     })
     const { status, report } = runContract(root)
     expect(status).toBe(1)
     expect(checkNamed(report, CLIENT_BUNDLE_CHECK)?.status).toBe('fail')
-    expect(checkNamed(report, CLIENT_BUNDLE_CHECK)?.detail).toContain('budget is 64000')
+    expect(checkNamed(report, CLIENT_BUNDLE_CHECK)?.detail).toContain('budget is 68000')
   })
 
   it('fails the bundle check when client.js is not a classic script', () => {

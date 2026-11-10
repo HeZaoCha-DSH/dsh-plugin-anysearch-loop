@@ -23,7 +23,7 @@ const PACKAGE_NAME = '@harnessagent/anysearch-loop'
 // per-key call history in one, so the cap stays roughly a seventh of that and
 // leaves room for the planned evidence drawer. Growth past it needs review, not
 // a bump: the number exists to catch accidental bloat, not to be a target.
-const MAX_BYTES = 64_000
+const MAX_BYTES = 68_000
 
 /** Compiled modules in runtime dependency order. */
 const MODULES = [

@@ -238,7 +238,11 @@ export function apply(ctx: Context, config: unknown): void {
           )
         }
         return current.quotaSnapshot(
-          { probe: true, ...endpointId === undefined ? {} : { endpointId } },
+          {
+            probe: true,
+            force: true,
+            ...(endpointId === undefined ? {} : { endpointId }),
+          },
           { requestId: randomUUID() },
         )
       },

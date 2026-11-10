@@ -181,6 +181,7 @@ export function createPoolHandler(deps: PoolApiDeps) {
       limits: POOL_LIMITS,
       warnings: deps.service.warnings(),
       strategyOnly: deps.service.strategyOnly(),
+      capabilities: ['probe', 'strategyOnly'],
     }
   }
 
@@ -245,6 +246,14 @@ export function createPoolHandler(deps: PoolApiDeps) {
       }
       if (value.length < 8) {
         fields.push({ path: 'value', message: 'is too short to be an API key' })
+      }
+      // `key_...` is the API key id from the console, not the secret value
+      // (`as_sk_...`). Storing an id would merely produce 401s later.
+      if (value.startsWith('key_')) {
+        fields.push({
+          path: 'value',
+          message: 'looks like the key id (key_...); paste the secret value starting with as_sk_',
+        })
       }
       if (fields.length > 0) {
         send(response, 400, { error: 'invalid', fields })
@@ -353,18 +362,50 @@ export function createPoolHandler(deps: PoolApiDeps) {
       // A CLI may have added the endpoint seconds ago; refresh before deciding it
       // is unknown (the TTL keeps the settings path cheap).
       await deps.service.refresh()
+      let target: { id: string; apiKeyEnv: string } | undefined
       if (endpointId !== undefined) {
-        const known = deps.service.document().endpoints.some((endpoint) => endpoint.id === endpointId)
-        if (!known) {
+        target = deps.service.document().endpoints.find((endpoint) => endpoint.id === endpointId)
+        if (target === undefined) {
           send(response, 400, {
             error: 'invalid',
             fields: [{ path: 'endpointId', message: 'is not configured in the pool document' }],
           })
           return
         }
+        if (target.apiKeyEnv.length > 0) {
+          const [reference] = await deps.describeReferences([target.apiKeyEnv])
+          if (reference?.configured !== true) {
+            send(response, 409, {
+              error: 'credential-missing',
+              message: 'this endpoint has no configured API key; configure it before probing',
+            })
+            return
+          }
+        }
       }
       try {
         const snapshot = await probe(endpointId)
+        // Older native artifacts ignore `force` and return an empty probe array
+        // for a healthy endpoint. Never answer "not recovered" for a probe that
+        // was not actually attempted; make the mismatch explicit instead.
+        if (endpointId !== undefined) {
+          const result = snapshot.probe?.find((entry) => entry.endpointId === endpointId)
+          if (result === undefined) {
+            deps.warn?.(`recovery probe skipped (endpointId=${endpointId}, reason=no-result)`)
+            send(response, 502, {
+              error: 'probe-skipped',
+              code: 'probe_skipped',
+              message:
+                'the target endpoint was not probed; rebuild the native addon and restart DeepSeek Harness',
+            })
+            return
+          }
+          if (result.skipped === true) {
+            deps.warn?.(
+              `recovery probe skipped (endpointId=${endpointId}, code=${result.errorCode ?? 'unknown'})`,
+            )
+          }
+        }
         send(response, 200, { ok: true, snapshot })
       } catch (error) {
         const code = error instanceof AnySearchError ? error.code : 'internal'

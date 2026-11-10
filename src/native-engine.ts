@@ -458,9 +458,16 @@ function normalizeBatchItems(items: BatchItem[]): BatchItem[] {
   })
 }
 
-function normalizeQuotaSnapshotRequest(request: QuotaSnapshotRequest): { endpointId?: string; probe: boolean } {
+function normalizeQuotaSnapshotRequest(request: QuotaSnapshotRequest): {
+  endpointId?: string
+  probe: boolean
+  force: boolean
+} {
   if (typeof request !== 'object' || request === null) throw invalid('quota request must be an object')
-  const dto: { endpointId?: string; probe: boolean } = { probe: request.probe === true }
+  const dto: { endpointId?: string; probe: boolean; force: boolean } = {
+    probe: request.probe === true,
+    force: request.force === true,
+  }
   if (request.endpointId !== undefined) {
     if (typeof request.endpointId !== 'string' || request.endpointId.trim().length === 0) {
       throw invalid('endpointId must be a non-empty string')
@@ -737,6 +744,10 @@ function parseProbeResult(value: unknown, path: string): ProbeResult {
     consumedQuota: requireBoolean(record, 'consumedQuota', path),
   }
   if (record.errorCode !== undefined) result.errorCode = requireErrorCode(record, 'errorCode', path)
+  if (record.skipped !== undefined) {
+    if (typeof record.skipped !== 'boolean') throw invalidPayload(`${path}.skipped must be a boolean`)
+    result.skipped = record.skipped
+  }
   return result
 }
 

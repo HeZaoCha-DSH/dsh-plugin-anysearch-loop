@@ -641,8 +641,14 @@ impl Engine {
                 budget: OperationBudget::new(self.config.pool.operation_budget),
             };
             probe = Some(
-                self.probe_round(&ctx, &credentials, options.endpoint_id.as_deref(), true)
-                    .await,
+                self.probe_round(
+                    &ctx,
+                    &credentials,
+                    options.endpoint_id.as_deref(),
+                    true,
+                    options.force,
+                )
+                .await,
             );
         }
         let snapshot = self.build_snapshot(options.endpoint_id.as_deref(), &credentials, probe);
@@ -672,7 +678,13 @@ impl Engine {
             budget: OperationBudget::new(self.config.pool.operation_budget),
         };
         let results = self
-            .probe_round(&ctx, &credentials, options.endpoint_id.as_deref(), true)
+            .probe_round(
+                &ctx,
+                &credentials,
+                options.endpoint_id.as_deref(),
+                true,
+                options.force,
+            )
             .await;
         serialize_json(&results)
     }
@@ -820,7 +832,7 @@ impl Engine {
                 && !exhausted_accounts.is_empty()
             {
                 state.on_demand_probe_done = true;
-                let _ = self.probe_round(ctx, credentials, None, false).await;
+                let _ = self.probe_round(ctx, credentials, None, false, false).await;
                 return Ok(LeaseStep::Retry);
             }
             // Capacity (per-endpoint concurrency, QPS bucket or a short cooldown)
@@ -1329,11 +1341,22 @@ impl Engine {
         credentials: &Credentials,
         only: Option<&str>,
         manual: bool,
+        force: bool,
     ) -> Vec<ProbeResultView> {
         if !manual && self.config.recovery.mode != ProbeMode::OnDemand {
             return Vec::new();
         }
+        let force_target = force && only.is_some();
         let Some(_round) = self.probes.try_begin_round().await else {
+            if let Some(endpoint_id) = only
+                && let Some(endpoint) = self.config.endpoint(endpoint_id)
+            {
+                return vec![probe_skipped(
+                    endpoint,
+                    ErrorCode::RateLimited,
+                    "another probe is already in progress",
+                )];
+            }
             return Vec::new();
         };
         let now = self.clock.now();
@@ -1341,6 +1364,7 @@ impl Engine {
         let min_interval = to_time_duration(self.config.recovery.min_probe_interval);
         let exhausted_accounts = self.quota.lock().exhausted_accounts();
 
+        let mut results: Vec<ProbeResultView> = Vec::new();
         let mut candidates: Vec<Endpoint> = Vec::new();
         {
             let pool = self.pool.lock();
@@ -1351,17 +1375,29 @@ impl Engine {
                 {
                     continue;
                 }
-                if !endpoint.enabled || state.health.is_auth_failed() {
+                if !endpoint.enabled {
+                    if force_target {
+                        results.push(probe_skipped(
+                            endpoint,
+                            ErrorCode::InvalidRequest,
+                            "endpoint is disabled",
+                        ));
+                    }
                     continue;
                 }
-                let health = state
-                    .health
-                    .health(now, exhausted_accounts.contains(&endpoint.account));
-                if health == Health::Healthy {
-                    continue;
-                }
-                if !self.probes.endpoint_due(&endpoint.id, now, min_interval) {
-                    continue;
+                if !force_target {
+                    if state.health.is_auth_failed() {
+                        continue;
+                    }
+                    let health = state
+                        .health
+                        .health(now, exhausted_accounts.contains(&endpoint.account));
+                    if health == Health::Healthy {
+                        continue;
+                    }
+                    if !self.probes.endpoint_due(&endpoint.id, now, min_interval) {
+                        continue;
+                    }
                 }
                 candidates.push(endpoint.clone());
             }
@@ -1371,9 +1407,19 @@ impl Engine {
             .max(1);
         candidates.truncate(limit);
 
-        let mut results = Vec::with_capacity(candidates.len());
         for endpoint in candidates {
             if ctx.token.is_cancelled() || ctx.budget.remaining() < MIN_BUDGET_REMAINING {
+                if force_target {
+                    results.push(probe_skipped(
+                        &endpoint,
+                        if ctx.token.is_cancelled() {
+                            ErrorCode::Aborted
+                        } else {
+                            ErrorCode::RateLimited
+                        },
+                        "probe was not executed: operation budget or cancellation",
+                    ));
+                }
                 break;
             }
             self.probes.mark_endpoint_probed(&endpoint.id, now);
@@ -1403,6 +1449,7 @@ impl Engine {
                 return ProbeResultView {
                     endpoint_id: endpoint.id.clone(),
                     recovered: false,
+                    skipped: true,
                     error_code: Some(error.code.as_str().to_owned()),
                     message: error.message.to_string(),
                     consumed_quota: false,
@@ -1519,6 +1566,7 @@ impl Engine {
                     // A successful probe means the endpoint is usable again,
                     // whether or not the account had been marked exhausted.
                     recovered: true,
+                    skipped: false,
                     error_code: None,
                     message: "probe succeeded; endpoint is usable".to_owned(),
                     consumed_quota,
@@ -1535,6 +1583,7 @@ impl Engine {
                 ProbeResultView {
                     endpoint_id: endpoint.id.clone(),
                     recovered: false,
+                    skipped: false,
                     error_code: Some(error.code.as_str().to_owned()),
                     message: error.message.to_string(),
                     consumed_quota: false,
@@ -1548,6 +1597,19 @@ fn probe_failure(endpoint: &Endpoint, code: ErrorCode, message: &str) -> ProbeRe
     ProbeResultView {
         endpoint_id: endpoint.id.clone(),
         recovered: false,
+        skipped: false,
+        error_code: Some(code.as_str().to_owned()),
+        message: message.to_owned(),
+        consumed_quota: false,
+    }
+}
+
+/// Result for a probe that was deliberately not executed.
+fn probe_skipped(endpoint: &Endpoint, code: ErrorCode, message: &str) -> ProbeResultView {
+    ProbeResultView {
+        endpoint_id: endpoint.id.clone(),
+        recovered: false,
+        skipped: true,
         error_code: Some(code.as_str().to_owned()),
         message: message.to_owned(),
         consumed_quota: false,

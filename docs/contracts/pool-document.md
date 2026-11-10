@@ -251,7 +251,7 @@ bypassing it.
 |---|---|---|
 | `GET /pool` | `PoolView` | document + `refs[]` (configured booleans only) + `limits` + `warnings[]` + `strategyOnly` |
 | `POST /pool` | validate + persist | 400 field errors, 409 stale revision / busy lock, 500 write failure |
-| `POST /key` | write one key via `ctx.credentials.set` | ref must already exist in the pool (key-before-save); value ≥8 chars; never echoed |
+| `POST /key` | write one key via `ctx.credentials.set` | ref must already exist in the pool (key-before-save); value ≥8 chars; must not be a `key_...` key id (use the `as_sk_...` secret); never echoed |
 | `POST /key/remove` | `ctx.credentials.unset` | endpoint falls back to anonymous access; no value returned |
 | `POST /probe` | run one recovery probe | admission fence first; optional body `{ "endpointId"?: string }`; id must be a saved endpoint; `501` when no live engine, `400` bad id/body, `502 { error:'probe-failed', code }` for a structured engine failure, `500` for an unexpected one; `200 { ok: true, snapshot }` |
 | `GET /telemetry` | per-endpoint counters + daily totals | no query/URL/key fields |

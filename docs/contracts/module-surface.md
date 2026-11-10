@@ -309,7 +309,7 @@ export const POOL_STRATEGIES / POOL_LIMITS // POOL_LIMITS derives from ENDPOINT_
 export const POOL_DOCUMENT_VERSION = 2
 export interface PoolEndpoint { id; apiKeyEnv; account?; baseURL?; dailyQuota?; priority?; label?; note?; enabled? }
 export interface PoolDocument { version: number; revision: number; strategy: PoolStrategy; endpoints: PoolEndpoint[] }
-export interface PoolView { version; revision; strategy; endpoints; refs; limits; warnings; strategyOnly: boolean }
+export interface PoolView { version; revision; strategy; endpoints; refs; limits; warnings; strategyOnly: boolean; capabilities?: string[] }
 export function validatePoolDocument(input: unknown): { ok: true; document } | { ok: false; fields }
 export function emptyPoolDocument(): PoolDocument
 
@@ -431,16 +431,23 @@ same admission fence the kernel applies to `/api`):
 | `GET /api/anysearch-loop/telemetry` | per-endpoint counters, percentiles and the recent call ring |
 | `POST /api/anysearch-loop/probe` | run one recovery probe through the live engine (body optional `{ endpointId? }`) |
 
-`POST /probe` semantics (Phase 2): the same admission fence runs first; an
+`POST /probe` semantics (Phase 2, updated v0.3.2): the same admission fence runs first; an
 omitted/empty body means "let the pool pick". `endpointId` must pass the shared
 endpoint id rules and exist in the saved pool document (the handler refreshes
-first, so a CLI-added endpoint is probeable immediately). Responses: `200
-{ ok: true, snapshot }`; `501` when the deployment wired no engine probe;
-`400 { error: 'invalid', fields }` for a bad body/id; `502 { error:
-'probe-failed', code, message }` for a normalized `AnySearchError` (code plus a
-bounded message — never key material); other failures answer `500`. A probe is a
+first, so a CLI-added endpoint is probeable immediately). A targeted probe requires
+that endpoint's credential reference be configured, otherwise the route answers `409
+{ error: 'credential-missing' }` without calling the engine. A targeted probe is a
+**force probe**: it executes even for a healthy or `auth_failed` endpoint, bypasses the
+60s recovery interval, and returns a `skipped` result for a disabled endpoint or a busy
+probe round. Responses: `200 { ok: true, snapshot }` with the target present in
+`snapshot.probe`; `501` when the deployment wired no engine probe; `400 { error:
+'invalid', fields }` for a bad body/id; `502 { error: 'probe-skipped', code:
+'probe_skipped' }` when the target result is absent (for example an old native artifact);
+`502 { error: 'probe-failed', code, message }` for a normalized `AnySearchError` (code
+plus a bounded message — never key material); other failures answer `500`. A probe is a
 **real search call**: a successful non-empty probe consumes one chargeable call,
-which the settings page discloses.
+which the settings page discloses. `skipped: true` means the probe was not executed,
+never that upstream returned 402.
 
 Credential rules: the page may **write** a key but never read one back. Presence
 is answered with `credentials.describe(ref).configured`, which has no value slot,

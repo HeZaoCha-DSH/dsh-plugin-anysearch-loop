@@ -170,6 +170,8 @@ pub struct ProbeResultView {
     pub endpoint_id: String,
     /// Whether the probe succeeded.
     pub recovered: bool,
+    /// Whether the probe was deliberately not executed (disabled, busy, budget).
+    pub skipped: bool,
     /// Failure category when the probe failed.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub error_code: Option<String>,

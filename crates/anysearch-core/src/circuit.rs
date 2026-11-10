@@ -151,6 +151,9 @@ impl EndpointHealth {
         self.consecutive_failures = 0;
         self.cooldown_until = None;
         self.circuit_open_until = None;
+        // A successful request after a key rotation must un-latch auth_failed,
+        // otherwise the endpoint would never be selected again.
+        self.auth_failed = false;
         self.last_success_at = Some(now);
         self.observe_latency(latency);
     }
@@ -340,6 +343,16 @@ mod tests {
         health.mark_auth_failed(now());
         assert_eq!(health.health(now(), false), Health::AuthFailed);
         assert!(!health.is_ready(now() + Duration::days(30)));
+    }
+
+    #[test]
+    fn success_after_auth_failure_clears_the_latch() {
+        let mut health = EndpointHealth::default();
+        health.mark_auth_failed(now());
+        health.record_success(now(), Duration::milliseconds(20));
+        assert!(!health.is_auth_failed());
+        assert_eq!(health.health(now(), false), Health::Healthy);
+        assert!(health.is_ready(now()));
     }
 
     #[test]

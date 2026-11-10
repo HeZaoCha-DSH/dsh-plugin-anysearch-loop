@@ -66,6 +66,15 @@ Codes: `aborted`, `invalid_request`, `auth_failed`, `quota_exhausted`, `rate_lim
 
 `quotaSnapshot` returns an optional `warnings: string[]` (for example, same-account daily quota mismatch normalized to the minimum). It never contains secrets or query text.
 
+`quotaSnapshot` options are `{ endpointId?: string; probe?: boolean; force?: boolean }`, and `probe` takes the same options. `force` is meaningful only with a targeted `probe: true` call:
+
+- automatic/pool probe (`endpointId` absent): only non-healthy endpoints are considered;
+- targeted forced probe (`endpointId` + `probe: true` + `force: true`): the named endpoint is attempted even when it is healthy, `auth_failed`, cooling down, or recently probed. Disabled endpoints, an occupied probe round, and exhausted budget return a `skipped: true` result instead of an empty array.
+
+A successful forced probe clears the endpoint's process-lifetime `auth_failed` latch.
+
+Each `probe[]` entry has `endpointId`, `recovered`, `skipped`, optional `errorCode`, `message`, and `consumedQuota`. `skipped: true` means the probe was **not executed**, not that upstream returned 402.
+
 It also returns optional `stateMode: "file" | "memory"`:
 
 - `file`: the daily ledger is persisted (state file opened and its lock acquired); this is the normal mode.
@@ -81,4 +90,4 @@ The adapter registers `exec.signal` with `core.cancel(requestId)`. The core uses
 
 ## Probe
 
-`probe` must acquire the same global semaphore and per-endpoint token bucket as normal operations. It is bounded by the operation budget and never bypasses rate limiting.
+`probe` must acquire the same global semaphore and per-endpoint token bucket as normal operations. It is bounded by the operation budget and never bypasses rate limiting. A targeted forced probe additionally bypasses the recovery-health filters and the 60s minimum probe interval; it still serializes against other probe rounds and returns a skipped result when the global round is busy.

@@ -327,6 +327,7 @@ function poolView(state: FakePoolState): PoolView {
     limits: POOL_LIMITS,
     warnings: [],
     strategyOnly: state.strategyOnly,
+    capabilities: ['probe', 'strategyOnly'],
   }
 }
 
@@ -599,7 +600,7 @@ describe('settings page', () => {
     const driver = createPageDriver()
     await driver.settle()
 
-    click(buttonByLabel(driver.tree(), '探测恢复'))
+    click(buttonByLabel(driver.tree(), '探活'))
     await driver.settle()
 
     const probe = server.calls.find((call) => call.method === 'POST' && call.url === '/api/anysearch-loop/probe')
@@ -607,12 +608,75 @@ describe('settings page', () => {
     expect(probe?.body).toEqual({ endpointId: 'k1' })
 
     const tree = driver.tree()
-    expect(textOf(tree)).toContain('探测成功')
+    expect(textOf(tree)).toContain('探活成功')
     expect(textOf(tree)).toContain('本次探测消耗了 1 次调用')
     // The page states the cost next to the button before the click.
     expect(textOf(tree)).toContain('成功且结果非空会消耗 1 次额度')
     // A probe changes counters: the page refreshes the pool and telemetry.
     expect(server.calls.filter((call) => call.method === 'GET' && call.url === '/api/anysearch-loop/pool').length).toBeGreaterThanOrEqual(2)
+  })
+
+  it('shows a skipped probe as not executed instead of not recovered', async () => {
+    const server = installFakeServer({
+      revision: 3,
+      endpoints: [{ id: 'k1', apiKeyEnv: 'ANYSEARCH_KEY_1' }],
+    })
+    const baseFetch = server.fetch
+    vi.stubGlobal('fetch', async (input: string, init?: RequestInit) => {
+      if (input === '/api/anysearch-loop/probe') {
+        return respond(200, {
+          ok: true,
+          snapshot: {
+            probe: [{ endpointId: 'k1', recovered: false, skipped: true, errorCode: 'rate_limited', message: 'busy', consumedQuota: false }],
+          },
+        })
+      }
+      return baseFetch(input, init)
+    })
+    const driver = createPageDriver()
+    await driver.settle()
+    click(buttonByLabel(driver.tree(), '探活'))
+    await driver.settle()
+    const text = textOf(driver.tree())
+    expect(text).toContain('探活未执行')
+    expect(text).toContain('rate_limited')
+    expect(text).not.toContain('探活失败')
+  })
+
+  it('shows a missing target result as not executed', async () => {
+    const server = installFakeServer({
+      revision: 3,
+      endpoints: [{ id: 'k1', apiKeyEnv: 'ANYSEARCH_KEY_1' }],
+    })
+    const baseFetch = server.fetch
+    vi.stubGlobal('fetch', async (input: string, init?: RequestInit) => {
+      if (input === '/api/anysearch-loop/probe') {
+        return respond(200, { ok: true, snapshot: { probe: [] } })
+      }
+      return baseFetch(input, init)
+    })
+    const driver = createPageDriver()
+    await driver.settle()
+    click(buttonByLabel(driver.tree(), '探活'))
+    await driver.settle()
+    expect(textOf(driver.tree())).toContain('探活未执行：宿主没有返回目标端点结果')
+  })
+
+  it('reports an old host without the probe route', async () => {
+    const server = installFakeServer({
+      revision: 3,
+      endpoints: [{ id: 'k1', apiKeyEnv: 'ANYSEARCH_KEY_1' }],
+    })
+    const baseFetch = server.fetch
+    vi.stubGlobal('fetch', async (input: string, init?: RequestInit) => {
+      if (input === '/api/anysearch-loop/probe') return respond(404, { error: 'not-found' })
+      return baseFetch(input, init)
+    })
+    const driver = createPageDriver()
+    await driver.settle()
+    click(buttonByLabel(driver.tree(), '探活'))
+    await driver.settle()
+    expect(textOf(driver.tree())).toContain('当前宿主未加载探活接口')
   })
 
   it('does not probe a row that only exists in the editor', async () => {
@@ -624,7 +688,7 @@ describe('settings page', () => {
     click(buttonByLabel(driver.tree(), '新增密钥'))
     await driver.settle()
 
-    const probeButton = buttonByLabel(driver.tree(), '探测恢复')
+    const probeButton = buttonByLabel(driver.tree(), '探活')
     expect(probeButton.props.disabled).toBe(true)
     expect(server.calls.some((call) => call.url === '/api/anysearch-loop/probe')).toBe(false)
   })

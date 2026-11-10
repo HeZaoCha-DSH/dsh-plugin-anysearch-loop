@@ -96,6 +96,8 @@ export interface PoolView {
    * strategy. The page must say so instead of pretending the pool is empty.
    */
   strategyOnly: boolean
+  /** Host features the settings page may use; absent on older hosts. */
+  capabilities?: readonly string[]
 }
 
 /** Empty document used when nothing has been saved yet. */

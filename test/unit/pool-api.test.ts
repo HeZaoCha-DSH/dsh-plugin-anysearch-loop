@@ -486,6 +486,89 @@ describe('pool API: recovery probe', () => {
     expect(probed).toEqual([undefined, undefined])
   })
 
+  it('refuses a targeted probe when the key reference is not configured', async () => {
+    const pool = store()
+    pool.write({
+      version: POOL_DOCUMENT_VERSION,
+      revision: 0,
+      strategy: 'round-robin',
+      endpoints: [{ id: 'k1', apiKeyEnv: 'MISSING' }],
+    })
+    const deps = makeDeps(pool)
+    let called = false
+    deps.probe = async () => {
+      called = true
+      return quotaSnapshot()
+    }
+    const result = await call(
+      deps,
+      fakeRequest({
+        url: '/api/anysearch-loop/probe',
+        method: 'POST',
+        headers: LOCAL,
+        body: JSON.stringify({ endpointId: 'k1' }),
+      }),
+    )
+    expect(result.status).toBe(409)
+    expect((result.body as { error: string }).error).toBe('credential-missing')
+    expect(called).toBe(false)
+  })
+
+  it('rejects a probe result that does not contain the requested endpoint', async () => {
+    const pool = store()
+    pool.write({
+      version: POOL_DOCUMENT_VERSION,
+      revision: 0,
+      strategy: 'round-robin',
+      endpoints: [{ id: 'k1', apiKeyEnv: 'ANYSEARCH_KEY_1' }],
+    })
+    const deps = makeDeps(pool)
+    deps.probe = async () => quotaSnapshot('other')
+    const result = await call(
+      deps,
+      fakeRequest({
+        url: '/api/anysearch-loop/probe',
+        method: 'POST',
+        headers: LOCAL,
+        body: JSON.stringify({ endpointId: 'k1' }),
+      }),
+    )
+    expect(result.status).toBe(502)
+    expect(result.body).toMatchObject({ error: 'probe-skipped', code: 'probe_skipped' })
+  })
+
+  it('advertises probe and strategy-only capabilities in the pool view', async () => {
+    const pool = store()
+    const result = await call(makeDeps(pool), fakeRequest({ url: '/api/anysearch-loop/pool', method: 'GET', headers: LOCAL }))
+    expect((result.body as { capabilities?: string[] }).capabilities).toEqual(['probe', 'strategyOnly'])
+  })
+
+  it('rejects a console key id prefixed key_ before storing it', async () => {
+    const pool = store()
+    pool.write({
+      version: POOL_DOCUMENT_VERSION,
+      revision: 0,
+      strategy: 'round-robin',
+      endpoints: [{ id: 'k1', apiKeyEnv: 'ANYSEARCH_KEY_1' }],
+    })
+    const deps = makeDeps(pool)
+    let writes = 0
+    deps.writeSecret = async () => {
+      writes += 1
+    }
+    const result = await call(
+      deps,
+      fakeRequest({
+        url: '/api/anysearch-loop/key',
+        method: 'POST',
+        headers: LOCAL,
+        body: JSON.stringify({ ref: 'ANYSEARCH_KEY_1', value: 'key_0123456789abcdef' }),
+      }),
+    )
+    expect(result.status).toBe(400)
+    expect(writes).toBe(0)
+  })
+
   it('rejects an endpoint id outside the pool document or with invalid syntax', async () => {
     const pool = store()
     pool.write({

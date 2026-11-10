@@ -32,6 +32,9 @@ import {
 interface ProbeOutcome {
   endpointId?: unknown
   recovered?: unknown
+  skipped?: unknown
+  errorCode?: unknown
+  message?: unknown
   consumedQuota?: unknown
 }
 
@@ -176,6 +179,8 @@ export function createSettingsPage(React: ReactLike): (props: Record<string, unk
 
     /** A document that exists but carries no rows: only the strategy is overridden. */
     const strategyOnly = view !== undefined && view.strategyOnly === true
+    /** Older hosts do not expose the probe route/capability; keep the action disabled. */
+    const supportsProbe = view !== undefined && view.capabilities?.includes('probe') === true
 
     const telemetryByEndpoint = React.useMemo(() => {
       const map = new Map<string, EndpointTelemetry>()
@@ -339,6 +344,10 @@ export function createSettingsPage(React: ReactLike): (props: Record<string, unk
      */
     const probeEndpoint = (row: Row): void => {
       if (probingId !== '' || !persistedById.has(row.id)) return
+      if (!supportsProbe) {
+        setBanner(t('probeUnsupported'))
+        return
+      }
       setBanner('')
       setProbingId(row.id)
       void (async () => {
@@ -354,6 +363,7 @@ export function createSettingsPage(React: ReactLike): (props: Record<string, unk
             fields?: PoolFieldError[]
             message?: unknown
             code?: unknown
+            error?: unknown
           }
           if (!response.ok) {
             const fields = payload.fields === undefined ? [] : payload.fields
@@ -361,6 +371,8 @@ export function createSettingsPage(React: ReactLike): (props: Record<string, unk
             const detail =
               fields.map((field) => field.message).join('; ') ||
               (typeof payload.message === 'string' ? payload.message : '')
+            if (response.status === 404 || response.status === 501) throw new Error(t('probeUnsupported'))
+            if (payload.error === 'credential-missing') throw new Error(t('probeCredentialMissing'))
             throw new Error(
               [t('probeFailed'), code, detail]
                 .filter((part) => part.length > 0)
@@ -368,13 +380,30 @@ export function createSettingsPage(React: ReactLike): (props: Record<string, unk
             )
           }
           const results = payload.snapshot === undefined || payload.snapshot.probe === undefined ? [] : payload.snapshot.probe
-          const result = results.find((entry) => entry.endpointId === row.id) ?? results[0]
-          const recovered = result !== undefined && result.recovered === true
-          const consumed = result !== undefined && result.consumedQuota === true
-          message =
-            t(recovered ? 'probeRecovered' : 'probeStillExhausted') +
-            ' · ' +
-            t(consumed ? 'probeConsumed' : 'probeFree')
+          const result = results.find((entry) => entry.endpointId === row.id)
+          if (result === undefined) {
+            message = t('probeEmptyResult')
+          } else if (result.skipped === true) {
+            const code = typeof result.errorCode === 'string' ? result.errorCode : ''
+            const detail = typeof result.message === 'string' ? result.message : ''
+            message =
+              [t('probeSkipped'), code, detail].filter((part) => part.length > 0).join(' · ') || t('probeSkipped')
+          } else {
+            const recovered = result.recovered === true
+            const consumed = result.consumedQuota === true
+            const code = typeof result.errorCode === 'string' ? result.errorCode : ''
+            const detail = typeof result.message === 'string' ? result.message : ''
+            message = recovered
+              ? t('probeRecovered') + ' · ' + t(consumed ? 'probeConsumed' : 'probeFree')
+              : [
+                  t('probeNotRecovered'),
+                  code,
+                  detail,
+                  t(consumed ? 'probeConsumed' : 'probeFree'),
+                ]
+                  .filter((part) => part.length > 0)
+                  .join(' · ')
+          }
         } catch (error) {
           message = error instanceof Error ? error.message : String(error)
         } finally {
@@ -765,8 +794,8 @@ export function createSettingsPage(React: ReactLike): (props: Record<string, unk
           {
             type: 'button',
             className: 'axl-btn',
-            disabled: probingId !== '' || persisted === undefined || !persisted.enabled,
-            title: t('probeCost'),
+            disabled: probingId !== '' || persisted === undefined || !persisted.enabled || !supportsProbe,
+            title: supportsProbe ? t('probeCost') : t('probeUnsupported'),
             onClick: () => probeEndpoint(row),
           },
           probingId === row.id ? t('probing') : t('probe'),
@@ -948,6 +977,9 @@ export function createSettingsPage(React: ReactLike): (props: Record<string, unk
       globalBanner,
       bar,
       strategyOnly ? h('p', { className: 'axl-note', role: 'status' }, t('strategyOnlyHint')) : null,
+      view !== undefined && !supportsProbe
+        ? h('p', { className: 'axl-note', role: 'status' }, t('probeUnsupported'))
+        : null,
       body,
       h('p', { className: 'axl-note' }, t('quotaNote')),
     )

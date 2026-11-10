@@ -125,7 +125,7 @@ describe('check-package validators: browser bundle', () => {
     expect(clientBundleBytes('任何')).toBe(6)
   })
 
-  it('rejects an oversized bundle against the 64 KB budget', () => {
+  it('rejects an oversized bundle against the 68 KB budget', () => {
     const text = validClientText()
     const problems = validateClientBundle({ text, bytes: CLIENT_BUNDLE_BUDGET + 1 })
     expect(problems.join('\n')).toContain(`budget is ${CLIENT_BUNDLE_BUDGET}`)

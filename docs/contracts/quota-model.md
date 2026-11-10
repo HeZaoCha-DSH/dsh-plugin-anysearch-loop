@@ -21,6 +21,13 @@ Therefore daily remaining is a local estimate. It becomes authoritative only whe
 - Day rollover (UTC 00:00): `used = 0`, clear exhaustion, keep endpoint health.
 - Clock injection is required for tests; production uses `OffsetDateTime::now_utc()`.
 
+## Probe modes
+
+- **Automatic/pool recovery probe** (`quotaSnapshot({ probe: true })` without `endpointId`): only endpoints classified non-healthy are considered; healthy endpoints are skipped because they have nothing to recover.
+- **Targeted forced probe** (`{ probe: true, endpointId, force: true }`): the settings page's "探活" action. It executes even when the endpoint is healthy or has latched `auth_failed`, bypasses the 60s minimum interval, and is a real search call. Disabled endpoints and a busy probe round return `skipped: true` without a request. A successful forced probe clears `auth_failed`.
+- `skipped: true` is not a quota failure; it means the probe was not executed. Only `quota_exhausted` (HTTP 402) is authoritative exhaustion.
+- Targeted probes require a configured credential (the host checks presence without reading the value); a missing credential is rejected before the engine runs, so an anonymous success cannot be mistaken for a valid key.
+
 ## Counting details
 
 | Operation | Counts when | Notes |

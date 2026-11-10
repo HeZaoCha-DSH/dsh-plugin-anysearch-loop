@@ -568,6 +568,8 @@ describe('settings acceptance: recovery probe route (S4)', () => {
   it('probes the requested endpoint through the injected callback', async () => {
     const h = makeHarness()
     await call(h.deps, postPool(documentBody(0, [FULL_ROW])))
+    // The probe route refuses to test an endpoint without a configured key.
+    h.deps.describeReferences = async (names) => names.map((name) => ({ name, configured: true }))
     const probed: Array<string | undefined> = []
     h.deps.probe = async (endpointId) => {
       probed.push(endpointId)

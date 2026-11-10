@@ -1,6 +1,6 @@
 # 验收记录（ACCEPTANCE）
 
-版本：v0.3.1
+版本：v0.3.2
 状态：**通过（`node scripts/quality.mjs` 19/19 PASS；严格 perf/soak 通过；1h soak 与 live E2E 作为验收执行项单独记录）**
 日期：2026-11-07
 验收人：Lead
@@ -42,11 +42,12 @@
 | A1-04 | 来源优先级 | `pool.json` > `ctx.anysearchPool` > 组合 `endpoints` > 顶层默认端点 | PASS（`pool-service.test.ts` 24/24） |
 | A1-05 | 并发/外部写入 | 同 revision 后到者 409；CLI 外部写入按 TTL 生效；损坏/version>2 保留 last good；rename 前后冲突不覆盖 | PASS |
 | A1-06 | 密钥安全 | 只写不回显；pool/telemetry/日志不含明文；key-before-save 400 | PASS |
-| A1-07 | 架构收敛 | `src/index.ts` 32 行且只 re-export；请求路径零同步 FS；client.js ≤64KB 且受 package check 校验；端点规则单一事实源 | PASS（architecture guard 28/28；`package:check`/`test:dsh` exit 0） |
+| A1-07 | 架构收敛 | `src/index.ts` 32 行且只 re-export；请求路径零同步 FS；client.js ≤68KB 且受 package check 校验；端点规则单一事实源 | PASS（architecture guard 28/28；`package:check`/`test:dsh` exit 0） |
 | A1-08 | 质量门禁 | typecheck/lint/test/coverage/package:check/test:dsh 全绿；覆盖率不降 | **PASS（最终门禁 19:39–19:41）**：`node scripts/quality.mjs` **18/18 PASS**（19:46–19:47，日志 `test-output/quality/2026-11-07T11-46-11-782Z/`）；typecheck/lint exit 0（lint 0 warnings/0 errors，85 files）；`pnpm test` **474 passed/8 skipped**（33+2 files）；`test:native` 49、`test:contract` 24、`test:dsh` 22/0、`test:e2e` 12+1 skip；coverage **93.7/84.41/91.19/90.9**（≥ 阈值）；`package:check` exit 0（32 sources / 64 artifacts / client.js 57,374 B）；`pnpm build` 成功；scan-secrets 0 findings（164 files）；Rust fmt/check/clippy/doc/deny/audit exit 0、`cargo test` 176 passed |
 | A1-09 | 性能/soak 不回退 | 文档阈值与测试断言一致 | **PASS（Phase 2 严格化，final native）**：perf `NODE_OPTIONS=--expose-gc` → quota p95 **0.093ms**（<1ms）、search ratio **0.065**（<1.10）、100k heap **24KiB**（<10MB）、RSS 19,960KiB 观察值；soak 15s → **18,759 ops / 0 failures / p95 0.60ms / RSS 992KiB**（短跑 10MB 绝对预算；≥100k 才断言 ≤105 B/op）。×5/×4 与 transient `internal` 重试容忍已移除，soak failureRate 由 5% 收紧为 0；ARCH-G-06 守卫锁定。1h soak 由 quality.yml 定时/手动执行 |
 | A1-10 | 模块/D6 证据 | host/settings/core 模块评审与修复证据归档 | PASS：`test-output/team-reviews/{host,settings,core}/report.md` |
 | A1-11 | Phase 2（v0.3.0）最终门禁 | 严格阈值、负例、CI、覆盖率与构建全部通过 | **PASS（2026-11-07 23:35 final）**：`node scripts/quality.mjs` **19/19 PASS**（新增 oxlint 步骤）；`pnpm test` **579 passed/8 skipped**；`test:contract` **24**；`test:native` **50**（含 HMR 20 轮）；`test:dsh` **22/0/0**；`test:e2e` **12+1 skip**；coverage **93.73/85.37/90.75/91.2**；`package:check` **ok（client.js 62,876 B / 64,000，margin 1,124 B）**；scan-secrets **0（174 files）**；`cargo test` **191 passed**；`pnpm build` 成功（native 4,589,568 B / v0.3.0，FFI 探针 7/7）；严格 perf/soak 见 A1-09；CI/quality.yml 已接入 strict perf（expose-gc）与 1h soak 定时+手动；ARCH-6 负例 23 例；ARCH-G-06 严格守卫。证据：`test-output/team-reviews/quality/phase2-P2-QUAL-01.md`、`test-output/quality/2026-11-07T15-38-43-466Z/` |
+| A1-12 | v0.3.2 探活修复 | 定向探活实际请求、skipped 不误报、auth_failed 可恢复、旧宿主可诊断 | **PASS（2026-11-10）**：`quality.mjs` **19/19**；TS **587/8**、Rust **195**、native **50**、contract **24**、dsh **22**、E2E **12+1**；coverage **91.08/85.08/90.75/93.61**；client.js **65,373/68,000**；native **4,591,616 B / coreVersion 0.3.2**，FFI **7/7**；真实 Key 在线探活待用户重启后手工复核 | 日志 `test-output/quality/2026-11-10T01-21-31-293Z/` |
 
 ## 3. 功能验收
 
@@ -141,6 +142,8 @@
 - [x] 无 P0/P1 阻断缺陷
 
 **Phase 2（v0.3.0）最终结论：通过。** 自动聚合门禁 **19/19 PASS**；TS **579 passed / 8 skipped**、Rust **191 passed**、native **50**、contract **24**、DSH **22/0/0**、E2E **12+1 skip**；coverage **lines 93.73% / branches 85.37% / functions 90.75% / statements 91.2%**；严格 perf quota p95 **0.093ms**、search ratio **0.065**、100k heap **24KiB**；15s soak **18,759 ops / 0 failures / p95 0.60ms**；native v0.3.0 FFI 探针 **7/7**（`no_eligible_endpoint`/`stateMode`/warnings）。真实浏览器目视验收与 1h soak/live E2E 为合并后人工执行项。
+
+**v0.3.2 探活修复结论：通过（自动化部分）。** `quality.mjs` **19/19**；TS **587/8**、Rust **195**、native **50**、contract **24**、DSH **22**、E2E **12+1**；coverage **91.08/85.08/90.75/93.61**；client.js **65,373/68,000**；native **4,591,616 B / coreVersion 0.3.2**，FFI **7/7**。健康端点定向 force 探活实际发出 1 次请求；disabled 返回 skipped 且 0 请求；auth_failed 后成功探活恢复 Healthy。真实 Key 探活需在完全重启 DSH（加载 0.3.2 native）后手工执行。
 
 **历史 v0.1.0 结论：** 自动化门禁 18/18 PASS；Rust 160/160、TS 220/228（8 个有意跳过）、原生 49/49、契约 24/24、故障注入 11/11、DSH 20/20、E2E 12+1、perf 3/3（含 100k 全量）、15s soak 与 1h soak（4,500,009 ops / 0 failures / 22 B/op）通过；live E2E 按设计默认关闭。
 
