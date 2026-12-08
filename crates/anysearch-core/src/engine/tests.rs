@@ -660,7 +660,7 @@ async fn probe_recovers_an_exhausted_account() {
         "recovery": { "mode": "off", "maxProbesPerRound": 1 }
     })
     .to_string();
-    let engine = make_engine(&config, Arc::clone(&transport));
+    let engine = make_engine(&config.to_string(), Arc::clone(&transport));
     let _ = engine
         .search(&json!({"query": "q"}).to_string(), "{}", "req-1")
         .await
@@ -1122,4 +1122,157 @@ async fn pre_cancel_entries_are_bounded_and_expire() {
         .begin_request("req-old")
         .expect("an expired pre-cancel must not abort the registration");
     drop(guard);
+}
+
+#[tokio::test]
+async fn discovery_cache_serves_second_domains_call_without_network() {
+    let transport = MockTransport::new(vec![Scripted::Respond {
+        status: 200,
+        headers: Vec::new(),
+        body: json!({
+            "code": 0,
+            "message": "ok",
+            "request_id": "req-dom-1",
+            "data": { "domains": [{ "domain": "web", "description": "d", "sub_domain_count": 1 }] }
+        })
+        .to_string(),
+    }]);
+    let engine = make_engine(&one_endpoint_config(), Arc::clone(&transport));
+    let first = engine.list_domains("{}", "d-1").await.expect("first");
+    let second = engine.list_domains("{}", "d-2").await.expect("second");
+    assert_eq!(first, second);
+    assert_eq!(transport.calls(), 1);
+}
+
+#[tokio::test]
+async fn multi_endpoint_failover_skips_backoff_sleep_until_round_exhausted() {
+    let mut config: serde_json::Value = serde_json::from_str(&two_endpoint_config()).expect("json");
+    config["pool"]["retryBaseDelayMs"] = json!(10_000);
+    config["pool"]["retryMaxDelayMs"] = json!(10_000);
+    let transport = MockTransport::new(vec![
+        Scripted::Respond {
+            status: 502,
+            headers: Vec::new(),
+            body: String::new(),
+        },
+        Scripted::Respond {
+            status: 200,
+            headers: Vec::new(),
+            body: json!({
+                "code": 0,
+                "message": "ok",
+                "request_id": "req-ok",
+                "data": {
+                    "results": [{"title": "t", "url": "https://example.com"}],
+                    "metadata": {
+                        "total_results": 1,
+                        "search_time_ms": 5
+                    }
+                }
+            })
+            .to_string(),
+        },
+    ]);
+    let engine = make_engine(&config.to_string(), Arc::clone(&transport));
+    let started = std::time::Instant::now();
+    let result = engine
+        .search(r#"{"query":"fast failover"}"#, "{}", "req-failover")
+        .await;
+    assert!(result.is_ok(), "{result:?}");
+    assert_eq!(transport.calls(), 2);
+    // If backoff had slept before rotating to the second endpoint, this would take ~0-10s;
+    // immediate rotation must finish well under 1s.
+    assert!(started.elapsed() < Duration::from_secs(1));
+}
+
+#[tokio::test]
+async fn single_flight_coalesces_concurrent_identical_extract_calls() {
+    let transport = MockTransport::new(vec![Scripted::DelayThen(
+        Box::new(Scripted::Respond {
+            status: 200,
+            headers: Vec::new(),
+            body: json!({
+                "code": 0,
+                "message": "ok",
+                "request_id": "req-ext-1",
+                "data": {
+                    "url": "https://example.com/page",
+                    "title": "Example",
+                    "content": "hello single flight"
+                }
+            })
+            .to_string(),
+        }),
+        Duration::from_millis(60),
+    )]);
+    let engine = make_engine(&one_endpoint_config(), Arc::clone(&transport));
+    let req = r#"{"url":"https://example.com/page"}"#;
+    let (res1, res2) = tokio::join!(
+        engine.extract(req, "{}", "ext-1"),
+        engine.extract(req, "{}", "ext-2")
+    );
+    let r1 = res1.expect("res1");
+    let r2 = res2.expect("res2");
+    assert_eq!(r1, r2);
+    assert_eq!(transport.calls(), 1);
+}
+
+#[tokio::test]
+async fn single_flight_follower_retries_when_leader_cancels() {
+    let transport = MockTransport::new(vec![
+        Scripted::DelayThen(
+            Box::new(Scripted::Respond {
+                status: 200,
+                headers: Vec::new(),
+                body: json!({
+                    "code": 0,
+                    "message": "ok",
+                    "request_id": "req-ext-leader",
+                    "data": {
+                        "url": "https://example.com/retry",
+                        "title": "Leader",
+                        "content": "slow"
+                    }
+                })
+                .to_string(),
+            }),
+            Duration::from_millis(200),
+        ),
+        Scripted::Respond {
+            status: 200,
+            headers: Vec::new(),
+            body: json!({
+                "code": 0,
+                "message": "ok",
+                "request_id": "req-ext-follower",
+                "data": {
+                    "url": "https://example.com/retry",
+                    "title": "Follower",
+                    "content": "recovered"
+                }
+            })
+            .to_string(),
+        },
+    ]);
+    let engine = make_engine(&one_endpoint_config(), Arc::clone(&transport));
+    let req = r#"{"url":"https://example.com/retry"}"#;
+    let cancel_task = tokio::spawn({
+        let engine = Arc::clone(&engine);
+        async move {
+            tokio::time::sleep(Duration::from_millis(30)).await;
+            engine.cancel("ext-leader");
+        }
+    });
+    let (leader_res, follower_res) = tokio::join!(
+        engine.extract(req, "{}", "ext-leader"),
+        engine.extract(req, "{}", "ext-follower")
+    );
+    cancel_task.await.expect("cancel task");
+    assert_eq!(
+        leader_res.expect_err("leader aborted").code,
+        ErrorCode::Aborted
+    );
+    let follower = follower_res.expect("follower should take over and succeed");
+    assert!(follower.contains("recovered"));
+    assert_eq!(transport.calls(), 2);
 }

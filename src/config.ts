@@ -71,6 +71,8 @@ export interface ResolvedPoolConfig {
   maxConcurrentPerEndpoint: number
   maxConcurrent: number
   requestTimeoutMs: number
+  searchRequestTimeoutMs: number
+  extractRequestTimeoutMs: number
   operationBudgetMs: number
   retryBaseDelayMs: number
   retryMaxDelayMs: number
@@ -195,6 +197,8 @@ const POOL_KEYS = new Set([
   'maxConcurrentPerEndpoint',
   'maxConcurrent',
   'requestTimeoutMs',
+  'searchRequestTimeoutMs',
+  'extractRequestTimeoutMs',
   'operationBudgetMs',
   'retryBaseDelayMs',
   'retryMaxDelayMs',
@@ -274,6 +278,18 @@ export const Config: ReturnType<typeof z.object> = z.object({
     maxConcurrentPerEndpoint: z.number().step(1).min(1).max(32).default(4),
     maxConcurrent: z.number().step(1).min(1).max(128).default(32),
     requestTimeoutMs: z.number().step(1).min(1_000).max(55_000).default(20_000),
+    searchRequestTimeoutMs: z
+      .number()
+      .step(1)
+      .min(1_000)
+      .max(55_000)
+      .description('Per-attempt timeout for search and discovery (defaults to requestTimeoutMs or 20000).'),
+    extractRequestTimeoutMs: z
+      .number()
+      .step(1)
+      .min(1_000)
+      .max(55_000)
+      .description('Per-attempt timeout for extract (defaults to requestTimeoutMs or 45000).'),
     operationBudgetMs: z.number().step(1).min(1_000).max(59_000).default(55_000),
     retryBaseDelayMs: z.number().step(1).min(10).max(10_000).default(200),
     retryMaxDelayMs: z.number().step(1).min(100).max(60_000).default(2_000),
@@ -430,12 +446,30 @@ function resolvePool(value: unknown): ResolvedPoolConfig {
   const raw = optionalRecord(value, 'pool')
   assertKnownKeys(raw, POOL_KEYS, 'pool')
   const strategy = enumValue(raw.strategy, 'pool.strategy', ['round-robin', 'least-used', 'latency'] as const, 'round-robin')
+  const requestTimeoutMs = integerValue(raw.requestTimeoutMs, 'pool.requestTimeoutMs', 20_000, 1_000, 55_000)
+  const legacyTimeoutFallback = raw.requestTimeoutMs === undefined ? undefined : requestTimeoutMs
+  const searchRequestTimeoutMs = integerValue(
+    raw.searchRequestTimeoutMs,
+    'pool.searchRequestTimeoutMs',
+    legacyTimeoutFallback ?? 20_000,
+    1_000,
+    55_000,
+  )
+  const extractRequestTimeoutMs = integerValue(
+    raw.extractRequestTimeoutMs,
+    'pool.extractRequestTimeoutMs',
+    legacyTimeoutFallback ?? 45_000,
+    1_000,
+    55_000,
+  )
   const pool: ResolvedPoolConfig = {
     strategy,
     maxAttempts: integerValue(raw.maxAttempts, 'pool.maxAttempts', 3, 1, 10),
     maxConcurrentPerEndpoint: integerValue(raw.maxConcurrentPerEndpoint, 'pool.maxConcurrentPerEndpoint', 4, 1, 32),
     maxConcurrent: integerValue(raw.maxConcurrent, 'pool.maxConcurrent', 32, 1, 128),
-    requestTimeoutMs: integerValue(raw.requestTimeoutMs, 'pool.requestTimeoutMs', 20_000, 1_000, 55_000),
+    requestTimeoutMs,
+    searchRequestTimeoutMs,
+    extractRequestTimeoutMs,
     operationBudgetMs: integerValue(raw.operationBudgetMs, 'pool.operationBudgetMs', 55_000, 1_000, 59_000),
     retryBaseDelayMs: integerValue(raw.retryBaseDelayMs, 'pool.retryBaseDelayMs', 200, 10, 10_000),
     retryMaxDelayMs: integerValue(raw.retryMaxDelayMs, 'pool.retryMaxDelayMs', 2_000, 100, 60_000),
@@ -444,6 +478,16 @@ function resolvePool(value: unknown): ResolvedPoolConfig {
   if (pool.operationBudgetMs <= pool.requestTimeoutMs) {
     throw new Error(
       `pool.operationBudgetMs (${pool.operationBudgetMs}) must be greater than pool.requestTimeoutMs (${pool.requestTimeoutMs})`,
+    )
+  }
+  if (pool.operationBudgetMs <= pool.searchRequestTimeoutMs) {
+    throw new Error(
+      `pool.operationBudgetMs (${pool.operationBudgetMs}) must be greater than pool.searchRequestTimeoutMs (${pool.searchRequestTimeoutMs})`,
+    )
+  }
+  if (pool.operationBudgetMs <= pool.extractRequestTimeoutMs) {
+    throw new Error(
+      `pool.operationBudgetMs (${pool.operationBudgetMs}) must be greater than pool.extractRequestTimeoutMs (${pool.extractRequestTimeoutMs})`,
     )
   }
   if (pool.retryMaxDelayMs < pool.retryBaseDelayMs) {

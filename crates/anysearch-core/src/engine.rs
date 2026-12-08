@@ -6,7 +6,10 @@
 //! Locks are only held for short, synchronous critical sections; no mutex guard
 //! is held across an `.await`.
 
+use std::collections::hash_map::DefaultHasher;
 use std::collections::{BTreeMap, HashMap, HashSet};
+use std::future::Future;
+use std::hash::{Hash, Hasher};
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::Duration;
@@ -61,12 +64,20 @@ const SHUTDOWN_DRAIN_POLL: Duration = Duration::from_millis(10);
 const PRE_CANCEL_TTL: Duration = Duration::from_secs(5);
 /// Maximum number of remembered pre-cancelled request ids.
 const MAX_PRE_CANCELLED: usize = 64;
+/// TTL for in-memory capability discovery responses (`/v1/domains`, `/v1/sub-domains`).
+const DISCOVERY_CACHE_TTL: Duration = Duration::from_secs(300);
+/// Maximum cached capability discovery entries.
+const MAX_DISCOVERY_CACHE_ENTRIES: usize = 64;
+/// Maximum budget granted to an inline on-demand recovery probe so it cannot
+/// starve the caller's operation budget.
+const ON_DEMAND_PROBE_MAX_BUDGET: Duration = Duration::from_secs(5);
 
 /// One operation's cancellation token and deadline.
 #[derive(Debug, Clone)]
 struct OpContext {
     token: Arc<CancellationToken>,
     budget: OperationBudget,
+    request_timeout: Duration,
 }
 
 /// Removal-on-drop registration of one request id.
@@ -135,6 +146,68 @@ impl PreCancelSet {
     }
 }
 
+/// Bounded short-TTL cache for free capability discovery responses.
+#[derive(Debug, Default)]
+struct DiscoveryCache {
+    entries: Vec<(String, String, std::time::Instant)>,
+}
+
+/// Shared single-flight slot for concurrent identical read-only operations.
+#[derive(Debug, Default)]
+struct InFlightSlot {
+    notify: tokio::sync::Notify,
+    result: Mutex<Option<CoreResult<String>>>,
+}
+
+/// Ensures an in-flight single-flight entry is always removed and waiters
+/// notified on completion, cancellation, or drop.
+struct InFlightGuard<'a> {
+    map: &'a Mutex<HashMap<String, Arc<InFlightSlot>>>,
+    key: &'a str,
+    slot: &'a Arc<InFlightSlot>,
+}
+
+impl Drop for InFlightGuard<'_> {
+    fn drop(&mut self) {
+        let mut map = self.map.lock();
+        if map
+            .get(self.key)
+            .is_some_and(|existing| Arc::ptr_eq(existing, self.slot))
+        {
+            map.remove(self.key);
+        }
+        drop(map);
+        self.slot.notify.notify_waiters();
+    }
+}
+
+fn hash_str(value: &str) -> u64 {
+    let mut hasher = DefaultHasher::new();
+    value.hash(&mut hasher);
+    hasher.finish()
+}
+
+impl DiscoveryCache {
+    fn get(&mut self, key: &str, now: std::time::Instant) -> Option<String> {
+        self.entries
+            .retain(|(_, _, at)| now.saturating_duration_since(*at) < DISCOVERY_CACHE_TTL);
+        self.entries
+            .iter()
+            .find(|(entry_key, _, _)| entry_key == key)
+            .map(|(_, json, _)| json.clone())
+    }
+
+    fn insert(&mut self, key: String, json: String, now: std::time::Instant) {
+        self.entries.retain(|(entry_key, _, at)| {
+            entry_key != &key && now.saturating_duration_since(*at) < DISCOVERY_CACHE_TTL
+        });
+        while self.entries.len() >= MAX_DISCOVERY_CACHE_ENTRIES {
+            self.entries.remove(0);
+        }
+        self.entries.push((key, json, now));
+    }
+}
+
 #[derive(Debug, Default)]
 struct AttemptObservation {
     rate_limit: Option<RateLimitSample>,
@@ -159,6 +232,9 @@ struct RetryState {
     last_error: Option<CoreError>,
     /// Whether the on-demand recovery probe already ran for this operation.
     on_demand_probe_done: bool,
+    /// Whether an exponential backoff sleep is pending before rescanning
+    /// previously excluded endpoints.
+    pending_backoff: bool,
 }
 
 /// Result of reserving capacity for one attempt.
@@ -196,6 +272,8 @@ pub struct Engine {
     pre_cancelled: Mutex<PreCancelSet>,
     global: Arc<Semaphore>,
     probes: ProbeCoordinator,
+    discovery_cache: Mutex<DiscoveryCache>,
+    in_flight: Mutex<HashMap<String, Arc<InFlightSlot>>>,
     warnings: Mutex<Vec<String>>,
     shutting_down: AtomicBool,
 }
@@ -270,6 +348,8 @@ impl Engine {
             pre_cancelled: Mutex::new(PreCancelSet::default()),
             global: Arc::new(Semaphore::new(max_concurrent)),
             probes: ProbeCoordinator::new(),
+            discovery_cache: Mutex::new(DiscoveryCache::default()),
+            in_flight: Mutex::new(HashMap::new()),
             warnings: Mutex::new(warnings),
             shutting_down: AtomicBool::new(false),
         };
@@ -462,15 +542,24 @@ impl Engine {
         let ctx = OpContext {
             token: guard.token(),
             budget: OperationBudget::new(self.config.pool.operation_budget),
+            request_timeout: self.config.pool.search_request_timeout,
         };
-        let completed = self.search_once(&ctx, &request, &credentials).await?;
-        serialize_json(&protocol::SearchResponse {
-            endpoint_id: completed.endpoint_id,
-            request_id: completed.upstream_request_id,
-            results: completed.value.results,
-            metadata: completed.value.metadata,
-            quota: completed.quota,
+        let key = format!(
+            "search\0{}\0{}",
+            request_json.trim(),
+            hash_str(credentials_json)
+        );
+        self.coalesce(key, &ctx.token, || async {
+            let completed = self.search_once(&ctx, &request, &credentials).await?;
+            serialize_json(&protocol::SearchResponse {
+                endpoint_id: completed.endpoint_id,
+                request_id: completed.upstream_request_id,
+                results: completed.value.results,
+                metadata: completed.value.metadata,
+                quota: completed.quota,
+            })
         })
+        .await
     }
 
     /// Run one extract.
@@ -487,28 +576,33 @@ impl Engine {
         let ctx = OpContext {
             token: guard.token(),
             budget: OperationBudget::new(self.config.pool.operation_budget),
+            request_timeout: self.config.pool.extract_request_timeout,
         };
-        let body = protocol::build_extract_body(&request)?;
-        let max_content = self.config.http.max_extract_content_chars;
-        let parse = move |bytes: &[u8]| protocol::parse_extract(bytes, max_content);
-        let completed = self
-            .execute(
-                &ctx,
-                HttpMethod::Post,
-                "/v1/extract",
-                Some(body),
-                &credentials,
-                parse,
-            )
-            .await?;
-        serialize_json(&protocol::ExtractResponse {
-            endpoint_id: completed.endpoint_id,
-            request_id: completed.upstream_request_id,
-            url: completed.value.url,
-            title: completed.value.title,
-            content: completed.value.content,
-            quota: completed.quota,
+        let key = format!("extract\0{}\0{}", request.url, hash_str(credentials_json));
+        self.coalesce(key, &ctx.token, || async {
+            let body = protocol::build_extract_body(&request)?;
+            let max_content = self.config.http.max_extract_content_chars;
+            let parse = move |bytes: &[u8]| protocol::parse_extract(bytes, max_content);
+            let completed = self
+                .execute(
+                    &ctx,
+                    HttpMethod::Post,
+                    "/v1/extract",
+                    Some(body),
+                    &credentials,
+                    parse,
+                )
+                .await?;
+            serialize_json(&protocol::ExtractResponse {
+                endpoint_id: completed.endpoint_id,
+                request_id: completed.upstream_request_id,
+                url: completed.value.url,
+                title: completed.value.title,
+                content: completed.value.content,
+                quota: completed.quota,
+            })
         })
+        .await
     }
 
     /// List top-level capability domains (free operation).
@@ -519,9 +613,17 @@ impl Engine {
     ) -> CoreResult<String> {
         let credentials = parse_credentials(credentials_json)?;
         let guard = self.begin_request(request_id)?;
+        if let Some(cached) = self
+            .discovery_cache
+            .lock()
+            .get("/v1/domains", std::time::Instant::now())
+        {
+            return Ok(cached);
+        }
         let ctx = OpContext {
             token: guard.token(),
             budget: OperationBudget::new(self.config.pool.operation_budget),
+            request_timeout: self.config.pool.search_request_timeout,
         };
         let parse = |bytes: &[u8]| protocol::parse_domains(bytes);
         let completed = self
@@ -534,11 +636,17 @@ impl Engine {
                 parse,
             )
             .await?;
-        serialize_json(&protocol::DomainsResponse {
+        let json = serialize_json(&protocol::DomainsResponse {
             endpoint_id: completed.endpoint_id,
             request_id: completed.upstream_request_id,
             domains: completed.value.domains,
-        })
+        })?;
+        self.discovery_cache.lock().insert(
+            "/v1/domains".to_owned(),
+            json.clone(),
+            std::time::Instant::now(),
+        );
+        Ok(json)
     }
 
     /// Read sub-domain capabilities (free operation).
@@ -553,19 +661,31 @@ impl Engine {
         let path = protocol::sub_domains_path(&domains);
         let credentials = parse_credentials(credentials_json)?;
         let guard = self.begin_request(request_id)?;
+        if let Some(cached) = self
+            .discovery_cache
+            .lock()
+            .get(&path, std::time::Instant::now())
+        {
+            return Ok(cached);
+        }
         let ctx = OpContext {
             token: guard.token(),
             budget: OperationBudget::new(self.config.pool.operation_budget),
+            request_timeout: self.config.pool.search_request_timeout,
         };
         let parse = |bytes: &[u8]| protocol::parse_sub_domains(bytes);
         let completed = self
             .execute(&ctx, HttpMethod::Get, &path, None, &credentials, parse)
             .await?;
-        serialize_json(&protocol::SubDomainsResponse {
+        let json = serialize_json(&protocol::SubDomainsResponse {
             endpoint_id: completed.endpoint_id,
             request_id: completed.upstream_request_id,
             domains: completed.value.domains,
-        })
+        })?;
+        self.discovery_cache
+            .lock()
+            .insert(path, json.clone(), std::time::Instant::now());
+        Ok(json)
     }
 
     /// Run a bounded batch of independent searches, preserving order.
@@ -589,6 +709,7 @@ impl Engine {
             let ctx = OpContext {
                 token: Arc::clone(&token),
                 budget,
+                request_timeout: self.config.pool.search_request_timeout,
             };
             let credentials = &credentials;
             async move {
@@ -633,6 +754,7 @@ impl Engine {
             let ctx = OpContext {
                 token: guard.token(),
                 budget: OperationBudget::new(self.config.pool.operation_budget),
+                request_timeout: self.config.pool.search_request_timeout,
             };
             probe = Some(
                 self.probe_round(
@@ -665,6 +787,7 @@ impl Engine {
         let ctx = OpContext {
             token: guard.token(),
             budget: OperationBudget::new(self.config.pool.operation_budget),
+            request_timeout: self.config.pool.search_request_timeout,
         };
         let results = self
             .probe_round(
@@ -709,6 +832,68 @@ impl Engine {
     // ------------------------------------------------------------------
     // Operation plumbing
     // ------------------------------------------------------------------
+
+    /// Coalesce concurrent identical read-only operations (Single-Flight).
+    ///
+    /// Followers respect their own `CancellationToken`: if the leader is
+    /// cancelled, followers fall back and retry rather than inheriting the
+    /// leader's `aborted` error.
+    async fn coalesce<F, Fut>(
+        &self,
+        key: String,
+        token: &CancellationToken,
+        work: F,
+    ) -> CoreResult<String>
+    where
+        F: Fn() -> Fut,
+        Fut: Future<Output = CoreResult<String>>,
+    {
+        loop {
+            if token.is_cancelled() {
+                return Err(CoreError::aborted());
+            }
+            let leader_or_existing = {
+                let mut map = self.in_flight.lock();
+                if let Some(slot) = map.get(&key) {
+                    Err(Arc::clone(slot))
+                } else {
+                    let slot = Arc::new(InFlightSlot::default());
+                    map.insert(key.clone(), Arc::clone(&slot));
+                    Ok(slot)
+                }
+            };
+            match leader_or_existing {
+                Ok(slot) => {
+                    let _guard = InFlightGuard {
+                        map: &self.in_flight,
+                        key: &key,
+                        slot: &slot,
+                    };
+                    let outcome = work().await;
+                    if !matches!(&outcome, Err(err) if err.code == ErrorCode::Aborted) {
+                        *slot.result.lock() = Some(outcome.clone());
+                    }
+                    return outcome;
+                }
+                Err(slot) => {
+                    let notified = slot.notify.notified();
+                    tokio::pin!(notified);
+                    notified.as_mut().enable();
+                    if let Some(outcome) = slot.result.lock().clone() {
+                        return outcome;
+                    }
+                    tokio::select! {
+                        biased;
+                        _ = token.cancelled() => return Err(CoreError::aborted()),
+                        _ = &mut notified => {}
+                    }
+                    if let Some(outcome) = slot.result.lock().clone() {
+                        return outcome;
+                    }
+                }
+            }
+        }
+    }
 
     async fn search_once(
         &self,
@@ -837,11 +1022,27 @@ impl Engine {
         if ctx.token.is_cancelled() {
             return Err(CoreError::aborted());
         }
+        let slot_notify = self.pool.lock().slot_notify();
+        let notified = slot_notify.notified();
+        tokio::pin!(notified);
+        notified.as_mut().enable();
         let now = self.clock.now();
         let exhausted_accounts = self.quota.lock().exhausted_accounts();
         let Some(lease) = pool::lease(&self.pool, now, &state.excluded, &exhausted_accounts) else {
             if !state.excluded.is_empty() {
                 state.excluded.clear();
+                if state.pending_backoff {
+                    state.pending_backoff = false;
+                    if state.attempts >= policy.max_attempts() {
+                        return Ok(LeaseStep::Exhausted);
+                    }
+                    let delay = policy.backoff(state.attempts);
+                    if !ctx.budget.allows(delay + MIN_BUDGET_REMAINING)
+                        || !self.sleep_or_abort(ctx, delay).await?
+                    {
+                        return Ok(LeaseStep::Exhausted);
+                    }
+                }
                 return Ok(LeaseStep::Retry);
             }
             if !state.on_demand_probe_done
@@ -849,9 +1050,18 @@ impl Engine {
                 && !exhausted_accounts.is_empty()
             {
                 state.on_demand_probe_done = true;
-                let _ = self
-                    .probe_round(ctx, credentials, None, &[], false, false)
-                    .await;
+                let probe_budget_limit =
+                    (ctx.budget.remaining() / 3).min(ON_DEMAND_PROBE_MAX_BUDGET);
+                if probe_budget_limit >= MIN_BUDGET_REMAINING {
+                    let probe_ctx = OpContext {
+                        token: Arc::clone(&ctx.token),
+                        budget: OperationBudget::new(probe_budget_limit),
+                        request_timeout: ctx.request_timeout.min(probe_budget_limit),
+                    };
+                    let _ = self
+                        .probe_round(&probe_ctx, credentials, None, &[], false, false)
+                        .await;
+                }
                 return Ok(LeaseStep::Retry);
             }
             // Capacity (per-endpoint concurrency, QPS bucket or a short cooldown)
@@ -866,11 +1076,13 @@ impl Engine {
             };
             let wait = Duration::from_millis(duration_millis(wait).max(POLL_INTERVAL_MS));
             let retry_after_ms = u64::try_from(wait.as_millis()).unwrap_or(u64::MAX);
-            if state.attempts < policy.max_attempts()
-                && ctx.budget.allows(wait)
-                && self.sleep_or_abort(ctx, wait).await?
-            {
-                return Ok(LeaseStep::Retry);
+            if state.attempts < policy.max_attempts() && ctx.budget.allows(wait) {
+                tokio::select! {
+                    biased;
+                    _ = ctx.token.cancelled() => return Err(CoreError::aborted()),
+                    _ = &mut notified => return Ok(LeaseStep::Retry),
+                    _ = tokio::time::sleep(wait) => return Ok(LeaseStep::Retry),
+                }
             }
             return Err(Self::capacity_error(
                 "rate limit or concurrency capacity is saturated",
@@ -995,14 +1207,8 @@ impl Engine {
                         if state.attempts >= policy.max_attempts() {
                             return Ok(AttemptOutcome::Stop);
                         }
-                        let delay = policy.backoff(state.attempts);
-                        if !ctx.budget.allows(delay + MIN_BUDGET_REMAINING) {
-                            return Ok(AttemptOutcome::Stop);
-                        }
-                        if !self.sleep_or_abort(ctx, delay).await? {
-                            return Ok(AttemptOutcome::Stop);
-                        }
                         state.excluded.insert(endpoint.id.clone());
+                        state.pending_backoff = true;
                         Ok(AttemptOutcome::Retry)
                     }
                 }
@@ -1025,7 +1231,7 @@ impl Engine {
         P: Fn(&[u8]) -> CoreResult<Parsed<T>> + Send + Sync,
     {
         let url = endpoint.url_for(path)?;
-        let timeout = ctx.budget.request_timeout(self.config.pool.request_timeout);
+        let timeout = ctx.budget.request_timeout(ctx.request_timeout);
         if timeout < MIN_BUDGET_REMAINING {
             return Err(CoreError::new(
                 ErrorCode::Timeout,

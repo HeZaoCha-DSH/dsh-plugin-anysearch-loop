@@ -28,6 +28,8 @@ fn settings(strategy: Strategy) -> PoolSettings {
         max_concurrent_per_endpoint: 2,
         max_concurrent: 32,
         request_timeout: std::time::Duration::from_secs(20),
+        search_request_timeout: std::time::Duration::from_secs(20),
+        extract_request_timeout: std::time::Duration::from_secs(45),
         operation_budget: std::time::Duration::from_secs(55),
         retry_base_delay: std::time::Duration::from_millis(200),
         retry_max_delay: std::time::Duration::from_secs(2),
@@ -160,6 +162,23 @@ fn round_robin_reaches_every_endpoint_within_one_cycle() {
     }
     let unique: HashSet<&String> = seen.iter().collect();
     assert_eq!(unique.len(), 4, "round-robin starved endpoints: {seen:?}");
+}
+
+#[test]
+fn latency_strategy_does_not_interleave_slow_accounts() {
+    let mut pool = make_pool(
+        Strategy::Latency,
+        vec![endpoint("fast", "acc-a", 0), endpoint("slow", "acc-b", 0)],
+    );
+    pool.record_success("fast", now(), time::Duration::milliseconds(20));
+    pool.record_success("slow", now(), time::Duration::milliseconds(500));
+    let none = HashSet::new();
+    let exhausted = HashSet::new();
+    for _ in 0..3 {
+        let selected = pool.select(now(), &none, &exhausted).expect("select");
+        assert_eq!(selected.endpoint.id, "fast");
+        pool.release("fast");
+    }
 }
 
 #[test]

@@ -35,6 +35,8 @@ fn main() {
         max_concurrent_per_endpoint: 32,
         max_concurrent: 64,
         request_timeout: Duration::from_secs(20),
+        search_request_timeout: Duration::from_secs(20),
+        extract_request_timeout: Duration::from_secs(45),
         operation_budget: Duration::from_secs(55),
         retry_base_delay: Duration::from_millis(200),
         retry_max_delay: Duration::from_secs(2),

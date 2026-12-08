@@ -149,8 +149,12 @@ pub struct PoolSettings {
     pub max_concurrent_per_endpoint: u32,
     /// Maximum concurrent in-flight requests across the pool.
     pub max_concurrent: u32,
-    /// Per-attempt request timeout.
+    /// Per-attempt request timeout (legacy/default).
     pub request_timeout: Duration,
+    /// Per-attempt timeout for search and discovery operations.
+    pub search_request_timeout: Duration,
+    /// Per-attempt timeout for extract operations.
+    pub extract_request_timeout: Duration,
     /// Total operation budget shared by retries and failover.
     pub operation_budget: Duration,
     /// Base retry delay before jitter.
@@ -396,6 +400,22 @@ fn resolve_pool(raw: &RawPool) -> CoreResult<PoolSettings> {
         1_000,
         55_000,
     )?;
+    let search_request_timeout_ms = range_u64(
+        "pool.searchRequestTimeoutMs",
+        raw.search_request_timeout_ms
+            .or(raw.request_timeout_ms)
+            .unwrap_or(20_000),
+        1_000,
+        55_000,
+    )?;
+    let extract_request_timeout_ms = range_u64(
+        "pool.extractRequestTimeoutMs",
+        raw.extract_request_timeout_ms
+            .or(raw.request_timeout_ms)
+            .unwrap_or(45_000),
+        1_000,
+        55_000,
+    )?;
     let operation_budget_ms = range_u64(
         "pool.operationBudgetMs",
         raw.operation_budget_ms.unwrap_or(55_000),
@@ -406,6 +426,18 @@ fn resolve_pool(raw: &RawPool) -> CoreResult<PoolSettings> {
         return Err(field_error(
             "pool.operationBudgetMs",
             "must be greater than pool.requestTimeoutMs",
+        ));
+    }
+    if operation_budget_ms <= search_request_timeout_ms {
+        return Err(field_error(
+            "pool.operationBudgetMs",
+            "must be greater than pool.searchRequestTimeoutMs",
+        ));
+    }
+    if operation_budget_ms <= extract_request_timeout_ms {
+        return Err(field_error(
+            "pool.operationBudgetMs",
+            "must be greater than pool.extractRequestTimeoutMs",
         ));
     }
     let retry_base_delay_ms = range_u64(
@@ -432,6 +464,8 @@ fn resolve_pool(raw: &RawPool) -> CoreResult<PoolSettings> {
         max_concurrent_per_endpoint,
         max_concurrent,
         request_timeout: Duration::from_millis(request_timeout_ms),
+        search_request_timeout: Duration::from_millis(search_request_timeout_ms),
+        extract_request_timeout: Duration::from_millis(extract_request_timeout_ms),
         operation_budget: Duration::from_millis(operation_budget_ms),
         retry_base_delay: Duration::from_millis(retry_base_delay_ms),
         retry_max_delay: Duration::from_millis(retry_max_delay_ms),
@@ -789,6 +823,8 @@ pub struct RawPool {
     pub max_concurrent_per_endpoint: Option<i64>,
     pub max_concurrent: Option<i64>,
     pub request_timeout_ms: Option<i64>,
+    pub search_request_timeout_ms: Option<i64>,
+    pub extract_request_timeout_ms: Option<i64>,
     pub operation_budget_ms: Option<i64>,
     pub retry_base_delay_ms: Option<i64>,
     pub retry_max_delay_ms: Option<i64>,

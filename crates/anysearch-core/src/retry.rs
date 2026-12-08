@@ -155,6 +155,8 @@ mod tests {
             max_concurrent_per_endpoint: 4,
             max_concurrent: 32,
             request_timeout: Duration::from_secs(20),
+            search_request_timeout: Duration::from_secs(20),
+            extract_request_timeout: Duration::from_secs(45),
             operation_budget: Duration::from_secs(55),
             retry_base_delay: Duration::from_millis(100),
             retry_max_delay: Duration::from_millis(400),

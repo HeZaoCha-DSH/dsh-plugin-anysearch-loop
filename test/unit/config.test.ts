@@ -64,6 +64,8 @@ describe('config defaults', () => {
       maxConcurrentPerEndpoint: 4,
       maxConcurrent: 32,
       requestTimeoutMs: 20_000,
+      searchRequestTimeoutMs: 20_000,
+      extractRequestTimeoutMs: 45_000,
       operationBudgetMs: 55_000,
       retryBaseDelayMs: 200,
       retryMaxDelayMs: 2_000,
@@ -409,5 +411,25 @@ describe('toCoreConfig', () => {
         enabled: true,
       },
     ])
+  })
+
+  it('supports searchRequestTimeoutMs / extractRequestTimeoutMs with legacy requestTimeoutMs fallback', () => {
+    const defaults = resolve({})
+    expect(defaults.pool.requestTimeoutMs).toBe(20_000)
+    expect(defaults.pool.searchRequestTimeoutMs).toBe(20_000)
+    expect(defaults.pool.extractRequestTimeoutMs).toBe(45_000)
+
+    const legacy = resolve({ pool: { requestTimeoutMs: 12_000 } })
+    expect(legacy.pool.searchRequestTimeoutMs).toBe(12_000)
+    expect(legacy.pool.extractRequestTimeoutMs).toBe(12_000)
+
+    const split = resolve({
+      pool: { requestTimeoutMs: 12_000, searchRequestTimeoutMs: 15_000, extractRequestTimeoutMs: 50_000 },
+    })
+    expect(split.pool.searchRequestTimeoutMs).toBe(15_000)
+    expect(split.pool.extractRequestTimeoutMs).toBe(50_000)
+    expect(() => resolve({ pool: { extractRequestTimeoutMs: 55_000, operationBudgetMs: 55_000 } })).toThrow(
+      /pool\.operationBudgetMs/u,
+    )
   })
 })

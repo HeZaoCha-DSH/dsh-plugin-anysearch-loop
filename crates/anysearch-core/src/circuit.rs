@@ -159,10 +159,13 @@ impl EndpointHealth {
     }
 
     /// Record one transport/5xx failure and open the breaker when warranted.
-    pub fn record_failure(&mut self, now: OffsetDateTime, code: ErrorCode, latency: Duration) {
+    ///
+    /// Failure durations (e.g. fast 502/connection-refused) are not fed into
+    /// `latency_ewma_ms` so a fast-failing endpoint never looks faster than a
+    /// healthy one under `Strategy::Latency`.
+    pub fn record_failure(&mut self, now: OffsetDateTime, code: ErrorCode, _latency: Duration) {
         self.last_error_kind = Some(code);
         self.last_error_at = Some(now);
-        self.observe_latency(latency);
         if !code.may_backoff() {
             return;
         }
@@ -269,16 +272,17 @@ mod tests {
         health.record_failure(now(), ErrorCode::Timeout, Duration::milliseconds(100));
         health.record_failure(now(), ErrorCode::Timeout, Duration::milliseconds(100));
         assert_eq!(health.consecutive_failures(), 2);
+        // Failures do not feed into routing latency EWMA; the first success seeds it at 50 ms.
+        assert!(health.latency_ewma_ms().is_none());
         health.record_success(now(), Duration::milliseconds(50));
         assert_eq!(health.consecutive_failures(), 0);
         assert!(health.is_ready(now()));
         assert!(health.last_success_at().is_some());
-        // EWMA starts at 100 ms (two failures) then smooths toward 50 ms.
         let first = health.latency_ewma_ms().expect("ewma");
-        assert!((first - 90.0).abs() < 1e-9, "{first}");
+        assert!((first - 50.0).abs() < 1e-9, "{first}");
         health.record_success(now(), Duration::milliseconds(100));
         let second = health.latency_ewma_ms().expect("ewma");
-        assert!((second - 92.0).abs() < 1e-9, "{second}");
+        assert!((second - 60.0).abs() < 1e-9, "{second}");
     }
 
     #[test]

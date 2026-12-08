@@ -24,6 +24,8 @@ All keys are camelCase. §baseURL§ keeps the uppercase URL spelling. Unknown ke
     "maxConcurrentPerEndpoint": 4,
     "maxConcurrent": 32,
     "requestTimeoutMs": 20000,
+    "searchRequestTimeoutMs": 20000,
+    "extractRequestTimeoutMs": 45000,
     "operationBudgetMs": 55000,
     "retryBaseDelayMs": 200,
     "retryMaxDelayMs": 2000,

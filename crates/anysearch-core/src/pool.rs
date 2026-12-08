@@ -46,6 +46,8 @@ pub struct Pool {
     /// Per-account rotation counter, so an account with several endpoints
     /// cycles through all of them instead of always yielding the first.
     account_cursor: HashMap<String, usize>,
+    /// Wakes waiters immediately when an in-flight endpoint slot is released.
+    slot_notify: Arc<tokio::sync::Notify>,
 }
 
 /// Shared pool handle used by leases and the engine.
@@ -146,6 +148,7 @@ impl Pool {
             strategy: settings.strategy,
             last_account: None,
             account_cursor: HashMap::new(),
+            slot_notify: Arc::new(tokio::sync::Notify::new()),
         }
     }
 
@@ -252,19 +255,24 @@ impl Pool {
             Strategy::LeastUsed => group.sort_unstable_by_key(|index| {
                 (self.endpoints[*index].selection_count, rank(*index))
             }),
-            Strategy::Latency => group.sort_unstable_by(|left, right| {
-                let left_latency = self.endpoints[*left]
-                    .health
-                    .latency_ewma_ms()
-                    .unwrap_or(0.0);
-                let right_latency = self.endpoints[*right]
-                    .health
-                    .latency_ewma_ms()
-                    .unwrap_or(0.0);
-                left_latency
-                    .total_cmp(&right_latency)
-                    .then_with(|| rank(*left).cmp(&rank(*right)))
-            }),
+            Strategy::Latency => {
+                group.sort_unstable_by(|left, right| {
+                    let left_latency = self.endpoints[*left]
+                        .health
+                        .latency_ewma_ms()
+                        .unwrap_or(0.0);
+                    let right_latency = self.endpoints[*right]
+                        .health
+                        .latency_ewma_ms()
+                        .unwrap_or(0.0);
+                    left_latency
+                        .total_cmp(&right_latency)
+                        .then_with(|| rank(*left).cmp(&rank(*right)))
+                });
+                // Preserve strict latency ordering instead of forcing cross-account
+                // interleaving with slower endpoints.
+                return;
+            }
         }
         self.spread_accounts(group);
     }
@@ -388,10 +396,16 @@ impl Pool {
         self.release(endpoint_id);
     }
 
+    /// Shared notifier signaled whenever an endpoint slot is released.
+    pub fn slot_notify(&self) -> Arc<tokio::sync::Notify> {
+        Arc::clone(&self.slot_notify)
+    }
+
     /// Release one in-flight slot.
     pub fn release(&mut self, endpoint_id: &str) {
         if let Some(state) = self.endpoint_mut(endpoint_id) {
             state.inflight = state.inflight.saturating_sub(1);
+            self.slot_notify.notify_waiters();
         }
     }
 

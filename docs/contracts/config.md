@@ -68,8 +68,10 @@ Rules:
 | `maxAttempts` | `3` | 1..10 |
 | `maxConcurrentPerEndpoint` | `4` | 1..32 |
 | `maxConcurrent` | `32` | 1..128 |
-| `requestTimeoutMs` | `20000` | 1000..55000 |
-| `operationBudgetMs` | `55000` | 1000..59000; must be > request timeout |
+| `requestTimeoutMs` | `20000` | 1000..55000; legacy fallback when `searchRequestTimeoutMs` / `extractRequestTimeoutMs` are omitted |
+| `searchRequestTimeoutMs` | `20000` | 1000..55000; per-attempt timeout for search and discovery |
+| `extractRequestTimeoutMs` | `45000` | 1000..55000; per-attempt timeout for extract |
+| `operationBudgetMs` | `55000` | 1000..59000; must be > `searchRequestTimeoutMs` and `extractRequestTimeoutMs` |
 | `retryBaseDelayMs` | `200` | 10..10000 |
 | `retryMaxDelayMs` | `2000` | 100..60000 |
 | `respectRetryAfter` | `true` | Honor Retry-After / X-Ratelimit-Reset |
@@ -106,7 +108,7 @@ Rules:
 
 ## Cross-field validation
 
-- `operationBudgetMs` must be greater than `requestTimeoutMs`.
+- `operationBudgetMs` must be greater than `requestTimeoutMs`, `searchRequestTimeoutMs`, and `extractRequestTimeoutMs`.
 - `providerId` and `fetchProviderId` must match `^[a-z][a-z0-9-]*$`.
 - Same-`account` endpoints should use the same `dailyQuota`. If they differ, `resolveConfig` normalizes the account limit to the minimum and emits a warning (logged by TS and exposed in `quotaSnapshot.warnings`); plugin startup is not failed for this benign mismatch.
 - `http.extraCaFile` must be an absolute path when provided.
