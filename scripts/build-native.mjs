@@ -12,6 +12,7 @@
  */
 import { spawnSync } from 'node:child_process'
 import { copyFileSync, existsSync, mkdirSync, statSync } from 'node:fs'
+import { homedir } from 'node:os'
 import { join, resolve } from 'node:path'
 import { fileURLToPath } from 'node:url'
 
@@ -42,7 +43,15 @@ const cargoArgs = [
 ]
 
 const cargo = process.env.CARGO ?? 'cargo'
-const build = spawnSync(cargo, cargoArgs, { cwd: root, stdio: 'inherit' })
+const env = { ...process.env }
+if (profile === 'release') {
+  // Panic locations in prebuilt addons otherwise expose the builder's local paths.
+  const cargoHome = resolve(root, env.CARGO_HOME || join(homedir(), '.cargo'))
+  const flags = env.CARGO_ENCODED_RUSTFLAGS?.split('\x1f') ?? (env.RUSTFLAGS ?? '').split(' ')
+  flags.push(`--remap-path-prefix=${cargoHome}=/cargo`, `--remap-path-prefix=${root}=/anysearch-loop`)
+  env.CARGO_ENCODED_RUSTFLAGS = flags.filter(Boolean).join('\x1f')
+}
+const build = spawnSync(cargo, cargoArgs, { cwd: root, stdio: 'inherit', env })
 if (build.error !== undefined) {
   console.error(
     `build:native failed to start cargo: ${build.error.message}. ` +

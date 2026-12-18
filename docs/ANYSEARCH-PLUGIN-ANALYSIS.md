@@ -4,7 +4,7 @@ Baseline: `[@anysearch/anysearch-dsh](https://github.com/anysearch-team/anysearc
 
 Sources checked on 2026-11-07:
 
-- npm package installed at `C:/Users/huangzc/.dsh/profiles/desktop/node_modules/@anysearch/anysearch-dsh` (v0.1.8).
+- npm package installed at `$DSH_HOME/profiles/desktop/node_modules/@anysearch/anysearch-dsh` (v0.1.8).
 - GitHub repository `anysearch-team/anysearch-dsh` at commit `d20ab97727b36b4341977e53d7c9b7d2e93d3d03`.
 - License: MIT (see [NOTICE](../NOTICE)).
 

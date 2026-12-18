@@ -5,6 +5,8 @@ export const CLIENT_BUNDLE_MARKERS: readonly string[]
 
 export function clientBundleBytes(text: string): number
 
+export function dshEngineProblem(range: unknown, runtimeVersion?: string): string | undefined
+
 export function validatePackageManifest(pkg: Record<string, any>): string[]
 
 export function validateClientBundle(input: {

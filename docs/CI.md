@@ -3,6 +3,7 @@
 Workflows:
 
 - `.github/workflows/ci.yml`: Rust fmt/clippy/test and Node typecheck/lint/build/test/package-check on Windows, Linux and macOS.
+- The `assemble` job combines four native builds and compares the archive with the build outputs. The `install` matrix installs that same archive in isolated DSH profiles on all four target platforms and loads the installed native module. Only after all four jobs pass does `market` provide the `anysearch-loop-market` artifact for publication. The temporary `market-candidate` archive is for verification only. The workflow has read-only repository permissions and never publishes packages or changes repository visibility.
 - `.github/workflows/quality.yml`: weekly/manual coverage run (cargo-llvm-cov + vitest coverage).
 
 The CI uses only local mock servers. It never calls the real AnySearch API and never needs credentials. Coverage/latency thresholds are documented in [TEST-PLAN.md](TEST-PLAN.md); the weekly job records numbers but the acceptance gate is manual until a threshold-enforcing script lands.
@@ -26,4 +27,8 @@ pnpm package:check
 node scripts/quality.mjs   # 聚合门禁 + 每步日志
 ```
 
-Windows is the primary target (DSH desktop host). Linux/macOS are best-effort CI targets.
+Local development checks the current host. A market release requires Windows x64, Linux x64 and both macOS architectures. The release check compares npm's latest DSH with the pinned CLI. Run `pnpm package:market` after collecting all four builds in `native/`, then `pnpm test:e2e --strict --tarball dist/anysearch-loop-<version>.tgz`.
+
+For the market check, set `DSH_BIN` to the full path to the npm-installed CLI launcher in `node_modules/.bin`. Run `node scripts/test-market-install.mjs <archive.tgz> <platform-arch>` using one of `win32-x64`, `linux-x64`, `darwin-x64`, or `darwin-arm64`. The DSH parser selects an exact version from a format 1 test index. A loopback registry must receive the tarball request. Each runner checks the archive hash, compares the installed files, loads the native module and imports the plugin and settings with DSH's package resolver.
+
+After publication, download the [community index](https://cdn.jsdelivr.net/npm/dsh-plugin-catalog/index.json) without credentials or redirects. Expect HTTP 200 and apply the [DSH default limit](https://github.com/deepseek-ai/deepseek-harness/blob/dsh-v0.3.0-rc.3/docs/user/guide/plugin-market.md) of 128 MiB. Supply that JSON file as the third argument to the same command on each host to check the public npm source. Use the verified release artifact as the reference. A loopback pass alone does not establish public availability.

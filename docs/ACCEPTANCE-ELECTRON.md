@@ -11,15 +11,15 @@
 | DeepSeek Harness | 0.2.2-rc.1（Electron 桌面端） |
 | 宿主 | Electron 44.7.0 / Node 24.21.0 / N-API 10 |
 | 系统 | Windows 11 x64（MSVC 14.44） |
-| Profile | `C:\Users\huangzc\.dsh\profiles\desktop` |
+| Profile | `$DSH_HOME/profiles/desktop` |
 | 隔离副本（仅用于 `--dump-config`） | DSH_HOME + `desktop-accept` 目录联接，验证后删除 |
-| 插件源码 | `C:\Users\huangzc\Projects\HarnessAgent\plugins\anysearch-loop` |
+| 插件源码 | `<插件仓库绝对路径>` |
 
 ## 安装步骤（实际执行）
 
 1. 构建：`pnpm install --frozen-lockfile`、`pnpm build`（TypeScript + native addon）。
 2. 安装并自动启用 bundle：
-   `dsh plugin --profile desktop add link:C:/Users/huangzc/Projects/HarnessAgent/plugins/anysearch-loop`
+   `dsh plugin --profile desktop add link:<插件仓库绝对路径>`
    —— 该命令同时写入 `dependencies` 与 `dsh.profile.bundles`，并执行 pnpm 安装。
 3. 替换搜索配置（`profiles/desktop/cordis.patch.yml`）：
    - 保留 `web` 的 `searchProvider: anysearch` / `fetchProvider: anysearch`；
@@ -66,7 +66,7 @@
 | 连续调用 | 同一配置下连续两次真实搜索成功 |
 | 本机耗时 | 单次搜索约 1.3–1.7 s（含重试/渲染预算，远低于 55 s 操作预算） |
 
-证据文件：`C:\Users\huangzc\.dsh\storages\anysearch-loop\quota-state.json`（仅含端点/账号/计数/延迟，
+证据文件位于 `$DSH_HOME/storages/anysearch-loop/quota-state.json`（仅含端点/账号/计数/延迟，
 不含查询、URL 或凭据）。
 
 ## 验收中发现并修复的问题
@@ -109,7 +109,7 @@
 
 ## 回滚
 
-1. 恢复 profile 备份：`C:\Users\huangzc\.dsh\backups\anysearch-loop-20261107-095505\`
+1. 恢复 profile 备份 `$DSH_HOME/backups/anysearch-loop-<备份时间>/`
    （`package.json`、`cordis.patch.yml`、`pnpm-lock.yaml`）。
 2. `dsh plugin --profile desktop remove @harnessagent/anysearch-loop`。
 3. 重新安装上游：`dsh plugin --profile desktop add @anysearch/anysearch-dsh`，并恢复其 bundle 条目。

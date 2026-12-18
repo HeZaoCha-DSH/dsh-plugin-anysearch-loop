@@ -15,10 +15,10 @@ jobs:
   coverage:
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v6
       - uses: dtolnay/rust-toolchain@stable
         with:
-          toolchain: '1.98.0'
+          toolchain: '1.100.1'
           components: llvm-tools-preview
       - run: sudo apt-get update && sudo apt-get install -y libssl-dev pkg-config
       - run: cargo install cargo-llvm-cov --locked
@@ -28,13 +28,12 @@ jobs:
         run: >-
           cargo llvm-cov --workspace --locked --summary-only
           --fail-under-lines 90 --fail-under-functions 85
-      - uses: pnpm/action-setup@v4
-        with:
-          version: 11.28.5
-      - uses: actions/setup-node@v4
+      - uses: actions/setup-node@v6
         with:
           node-version: '24'
-          cache: pnpm
+      - uses: pnpm/action-setup@v6
+        with:
+          cache: true
       - run: pnpm install --frozen-lockfile
       - run: pnpm build
       # TS budgets live in vitest.config.ts (lines 85 / branches 80 / functions 85 /
@@ -46,18 +45,17 @@ jobs:
     runs-on: ubuntu-latest
     timeout-minutes: 30
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v6
       - uses: dtolnay/rust-toolchain@stable
         with:
-          toolchain: '1.98.0'
+          toolchain: '1.100.1'
       - run: sudo apt-get update && sudo apt-get install -y libssl-dev pkg-config
-      - uses: pnpm/action-setup@v4
-        with:
-          version: 11.28.5
-      - uses: actions/setup-node@v4
+      - uses: actions/setup-node@v6
         with:
           node-version: '24'
-          cache: pnpm
+      - uses: pnpm/action-setup@v6
+        with:
+          cache: true
       - run: pnpm install --frozen-lockfile
       - run: pnpm build
       # Strict documented budgets (no tolerance multipliers): quota p95 < 1 ms,
@@ -74,18 +72,17 @@ jobs:
     runs-on: ubuntu-latest
     timeout-minutes: 90
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v6
       - uses: dtolnay/rust-toolchain@stable
         with:
-          toolchain: '1.98.0'
+          toolchain: '1.100.1'
       - run: sudo apt-get update && sudo apt-get install -y libssl-dev pkg-config
-      - uses: pnpm/action-setup@v4
-        with:
-          version: 11.28.5
-      - uses: actions/setup-node@v4
+      - uses: actions/setup-node@v6
         with:
           node-version: '24'
-          cache: pnpm
+      - uses: pnpm/action-setup@v6
+        with:
+          cache: true
       - run: pnpm install --frozen-lockfile
       - run: pnpm build
       # Strict soak: 0 failures and <= 105 B/op on the 1 h run.

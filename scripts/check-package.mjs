@@ -11,10 +11,10 @@
  *   is **fresh** (not older than any of its inputs);
  * - the bundle patch, migration overlay, and locale files exist and are valid;
  * - the native addon exists for this host (warning by default; `--require-native`
- *   turns it into an error for release verification).
+ *   turns it into an error). `--market` requires every supported release target.
  *
  * Usage:
- *   node scripts/check-package.mjs [--root <dir>] [--require-native] [--json]
+ *   node scripts/check-package.mjs [--root <dir>] [--require-native] [--market] [--json]
  *
  * The pure validators below are exported so `test/unit/package-check.test.ts`
  * can pin the rules and drive negative fixtures without depending on a build.
@@ -22,6 +22,8 @@
 import { existsSync, readFileSync, readdirSync, statSync } from 'node:fs'
 import { join, resolve } from 'node:path'
 import { fileURLToPath, pathToFileURL } from 'node:url'
+import dshWeb from '@deepseek-ai/dsh-web/package.json' with { type: 'json' }
+import semver from 'semver'
 
 /** Browser-half size budget; mirrored by scripts/build-client.mjs. */
 export const CLIENT_BUNDLE_BUDGET = 100_000
@@ -34,11 +36,22 @@ export const CLIENT_BUNDLE_MARKERS = [
   "require('react')",
 ]
 
-/** Maximum bytes for one on-disk package document; unrelated to client.js. */
+const marketTargets = ['win32-x64', 'linux-x64', 'darwin-x64', 'darwin-arm64']
 
 /** Byte size of one client bundle text in UTF-8. */
 export function clientBundleBytes(text) {
   return Buffer.byteLength(text, 'utf8')
+}
+
+/** DSH checks its own version, including prereleases, before loading any bundle patches. */
+export function dshEngineProblem(range, runtimeVersion = dshWeb.version) {
+  if (typeof range !== 'string' || !range.trim()) return 'package.json engines.dsh must be declared'
+  if (!semver.valid(runtimeVersion)) return 'invalid DSH runtime version'
+  for (const version of new Set([dshWeb.version, runtimeVersion])) {
+    if (!semver.satisfies(version, range, { includePrerelease: true })) {
+      return `package.json engines.dsh excludes supported DSH ${version}`
+    }
+  }
 }
 
 /**
@@ -54,6 +67,9 @@ export function validatePackageManifest(pkg) {
   if (pkg?.name !== '@harnessagent/anysearch-loop') fail(`package.json name must be "@harnessagent/anysearch-loop" (got "${pkg?.name}")`)
   if (pkg?.type !== 'module') fail('package.json must declare "type": "module"')
   if (typeof pkg?.version !== 'string' || pkg.version.length === 0) fail('package.json must declare a version')
+  else if (semver.valid(pkg.version) !== pkg.version) fail('package.json version must be an exact SemVer')
+  if (pkg?.private === true) fail('DSH market indexing excludes private packages')
+  if (pkg?.publishConfig?.access !== 'public') fail('package.json publishConfig.access must be public for this scoped package')
 
   const expectedExports = {
     types: './lib/index.d.ts',
@@ -66,6 +82,9 @@ export function validatePackageManifest(pkg) {
   }
   if (pkg?.main !== 'lib/index.js') fail(`package.json main must be "lib/index.js" (got "${String(pkg?.main)}")`)
   if (pkg?.types !== 'lib/index.d.ts') fail(`package.json types must be "lib/index.d.ts" (got "${String(pkg?.types)}")`)
+
+  if (pkg?.exports?.['./settings']?.import !== './lib/settings.js') fail('package.json must export ./settings')
+  if (pkg?.exports?.['./locale/*.json'] !== './locale/*.json') fail('package.json must export ./locale/*.json')
 
   // Browser half: the settings page disappears silently when this export or the
   // dsh.client declaration is missing, so both are release-blocking.
@@ -98,14 +117,18 @@ export function validatePackageManifest(pkg) {
     '@deepseek-ai/dsh-tool-web',
     '@deepseek-ai/dsh-tools',
     '@deepseek-ai/dsh-web',
+    '@deepseek-ai/schemastery',
   ]
   for (const peer of expectedPeers) {
-    if (typeof pkg?.peerDependencies?.[peer] !== 'string') fail(`package.json peerDependencies must declare "${peer}"`)
+    const range = pkg?.peerDependencies?.[peer]
+    if (typeof range !== 'string' || !range.trim()) fail(`package.json peerDependencies must declare "${peer}"`)
+    else if (peer.startsWith('@deepseek-ai/dsh-') && !semver.satisfies(dshWeb.version, range)) {
+      fail(`package.json peerDependencies for ${peer} must accept DSH ${dshWeb.version} with npm SemVer`)
+    }
+    if (pkg?.dependencies?.[peer] !== undefined) fail(`host package ${peer} must only be a peer dependency at runtime`)
   }
-  if (typeof pkg?.dependencies?.['@deepseek-ai/schemastery'] !== 'string') {
-    fail('package.json dependencies must declare "@deepseek-ai/schemastery"')
-  }
-  if (typeof pkg?.engines?.dsh !== 'string') fail('package.json engines.dsh must be declared')
+  const engineProblem = dshEngineProblem(pkg?.engines?.dsh)
+  if (engineProblem) fail(engineProblem)
   if (pkg?.dsh?.bundle?.patch !== './cordis.patch.yml') fail('package.json dsh.bundle.patch must be "./cordis.patch.yml"')
 
   for (const script of ['build', 'build:ts', 'build:native', 'typecheck', 'package:check']) {
@@ -213,9 +236,10 @@ function resolveRoot() {
 /** Run the full package check. Exported for tests; stops on fatal I/O errors. */
 export function main() {
   const requireNative = process.argv.includes('--require-native')
+  const market = process.argv.includes('--market')
   const json = process.argv.includes('--json')
   if (process.argv.includes('--help') || process.argv.includes('-h')) {
-    process.stdout.write('usage: check-package.mjs [--root <dir>] [--require-native] [--json]\n')
+    process.stdout.write('usage: check-package.mjs [--root <dir>] [--require-native] [--market] [--json]\n')
     return 0
   }
   const problems = []
@@ -272,6 +296,7 @@ export function main() {
   const requiredArtifacts = [
     'lib/index.js',
     'lib/index.d.ts',
+    'lib/settings.js',
     'client.js',
     'cordis.patch.yml',
     'migration/disable-anysearch.patch.yml',
@@ -355,20 +380,21 @@ export function main() {
   }
 
   // Native addon
-  const platformArch = `${process.platform}-${process.arch}`
-  const addonRelative = join('native', platformArch, 'anysearch_core.node')
-  const addonPath = join(ROOT, addonRelative)
-  if (!existsSync(addonPath)) {
-    const message = `native addon for ${platformArch} is not built: expected ${addonRelative} (run pnpm build:native)`
-    if (requireNative) fail(message)
-    else warn(message)
-  } else {
-    const size = statSync(addonPath).size
-    if (size === 0) fail(`native addon ${addonRelative} is empty`)
-    notes.push(`native addon: ${addonRelative} (${size} bytes)`)
-    for (const file of listFiles('native')) {
-      if (!file.endsWith('.node')) fail(`unexpected file under native/: ${file}`)
+  const nativeFiles = listFiles('native')
+  for (const target of market ? marketTargets : [`${process.platform}-${process.arch}`]) {
+    const file = `native/${target}/anysearch_core.node`
+    if (!nativeFiles.includes(file)) {
+      const message = `native addon for ${target} is not built: expected ${file}`
+      if (market || requireNative) fail(message)
+      else warn(message)
+      continue
     }
+    const size = statSync(join(ROOT, file)).size
+    if (size === 0) fail(`native addon ${file} is empty`)
+    notes.push(`native addon: ${file} (${size} bytes)`)
+  }
+  for (const file of nativeFiles) {
+    if (!file.endsWith('.node')) fail(`unexpected file under native/: ${file}`)
   }
 
   // Report

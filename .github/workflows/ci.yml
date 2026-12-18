@@ -2,8 +2,10 @@ name: ci
 
 on:
   push:
-    branches: [master, develop]
+    branches: [main, master, develop]
+    tags: ['v*']
   pull_request:
+  workflow_dispatch:
 
 permissions:
   contents: read
@@ -15,12 +17,12 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        os: [windows-latest, ubuntu-latest, macos-latest]
+        os: [windows-latest, ubuntu-latest, macos-15]
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v6
       - uses: dtolnay/rust-toolchain@stable
         with:
-          toolchain: '1.98.0'
+          toolchain: '1.100.1'
           components: rustfmt, clippy
       - uses: Swatinem/rust-cache@v2
       - name: Format
@@ -40,19 +42,18 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        os: [windows-latest, ubuntu-latest, macos-latest]
+        os: [windows-latest, ubuntu-latest, macos-15-intel, macos-15]
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v6
       - uses: dtolnay/rust-toolchain@stable
         with:
-          toolchain: '1.98.0'
-      - uses: pnpm/action-setup@v4
-        with:
-          version: 11.28.5
-      - uses: actions/setup-node@v4
+          toolchain: '1.100.1'
+      - uses: actions/setup-node@v6
         with:
           node-version: '24'
-          cache: pnpm
+      - uses: pnpm/action-setup@v6
+        with:
+          cache: true
       - name: Install Linux TLS prerequisites
         if: runner.os == 'Linux'
         run: sudo apt-get update && sudo apt-get install -y libssl-dev pkg-config
@@ -78,3 +79,114 @@ jobs:
         run: pnpm package:check -- --require-native
       - name: Secret scan
         run: node scripts/scan-secrets.mjs
+      - uses: actions/upload-artifact@v7
+        with:
+          name: native-${{ matrix.os }}
+          path: native/
+          if-no-files-found: error
+
+  assemble:
+    name: Assemble DSH package
+    outputs:
+      sha256: ${{ steps.pack.outputs.sha256 }}
+    needs: [rust, node]
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v6
+      - uses: actions/setup-node@v6
+        with:
+          node-version: '24'
+      - uses: pnpm/action-setup@v6
+        with:
+          cache: true
+      - run: pnpm install --frozen-lockfile
+      - run: pnpm build:ts && pnpm build:client
+      - uses: actions/download-artifact@v8
+        with:
+          pattern: native-*
+          path: native/
+          merge-multiple: true
+      - name: Check the pinned DSH against the public npm release
+        run: |
+          latest=$(npm view @deepseek-ai/dsh dist-tags.latest --registry=https://registry.npmjs.org --fetch-retries=1 --fetch-timeout=15000)
+          pinned=$(node -p "require('./package.json').devDependencies['@deepseek-ai/dsh-web']")
+          echo "DSH latest $latest, pinned $pinned"
+          test "$pinned" = "$latest"
+      - name: Pack and verify the exact files users will download
+        id: pack
+        run: |
+          if [[ "$GITHUB_REF_TYPE" == tag ]]; then
+            test "$GITHUB_REF_NAME" = "v$(node -p "require('./package.json').version")"
+          fi
+          pnpm package:market
+          sha256sum dist/*.tgz | tee dist/SHA256SUMS.txt
+          echo "sha256=$(cut -d' ' -f1 dist/SHA256SUMS.txt)" >> "$GITHUB_OUTPUT"
+          tar -xzf dist/*.tgz -C "$RUNNER_TEMP"
+          for file in native/*/anysearch_core.node lib/index.js lib/settings.js client.js cordis.patch.yml locale/*.json LICENSE NOTICE; do
+            cmp "$file" "$RUNNER_TEMP/package/$file"
+          done
+      - uses: actions/upload-artifact@v7
+        with:
+          name: market-candidate
+          path: |
+            dist/*.tgz
+            dist/SHA256SUMS.txt
+          if-no-files-found: error
+          retention-days: 1
+
+  install:
+    name: DSH install (${{ matrix.target }})
+    timeout-minutes: 18
+    needs: assemble
+    runs-on: ${{ matrix.os }}
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { os: windows-latest, target: win32-x64 }
+          - { os: ubuntu-latest, target: linux-x64 }
+          - { os: macos-15-intel, target: darwin-x64 }
+          - { os: macos-15, target: darwin-arm64 }
+    steps:
+      - uses: actions/checkout@v6
+      - uses: actions/setup-node@v6
+        with:
+          node-version: '24'
+      - uses: pnpm/action-setup@v6
+        with:
+          cache: true
+      - run: pnpm install --frozen-lockfile
+      - uses: actions/download-artifact@v8
+        with:
+          name: market-candidate
+          path: dist/
+      - name: Verify the candidate and install with the DSH market parser and CLI
+        shell: bash
+        env:
+          EXPECTED_SHA256: ${{ needs.assemble.outputs.sha256 }}
+          DSH_AUTO_UPDATE: '0'
+        run: |
+          version=$(node -p "require('./package.json').devDependencies['@deepseek-ai/dsh-web']")
+          npm install --prefix "$RUNNER_TEMP/dsh-cli" --ignore-scripts --no-audit --no-fund --no-package-lock --fetch-retries=1 --fetch-timeout=45000 "@deepseek-ai/dsh@$version"
+          export DSH_BIN="$RUNNER_TEMP/dsh-cli/node_modules/.bin/dsh"
+          if [[ "$RUNNER_OS" == Windows ]]; then export DSH_BIN="$DSH_BIN.cmd"; fi
+          node scripts/test-market-install.mjs dist/*.tgz "${{ matrix.target }}"
+          node scripts/test-e2e-profile.mjs --strict --tarball dist/*.tgz
+
+  market:
+    name: Verified DSH package
+    needs: install
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/download-artifact@v8
+        with:
+          name: market-candidate
+          path: dist/
+      - run: sha256sum --check dist/SHA256SUMS.txt
+      - uses: actions/upload-artifact@v7
+        with:
+          name: anysearch-loop-market
+          path: |
+            dist/*.tgz
+            dist/SHA256SUMS.txt
+          if-no-files-found: error

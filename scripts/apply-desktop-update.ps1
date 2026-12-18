@@ -32,7 +32,7 @@ $pending = Join-Path $nativeDir "anysearch_core.node.pending"
 $target = Join-Path $nativeDir "anysearch_core.node"
 $logDir = Join-Path $repoRoot "test-output"
 $log = Join-Path $logDir "desktop-update.log"
-$exe = "C:\Users\huangzc\Softwares\DeepSeek-Harness\DeepSeek Harness.exe"
+$exe = Join-Path -Path $env:USERPROFILE -ChildPath 'Softwares\DeepSeek-Harness\DeepSeek Harness.exe'
 $processName = "DeepSeek Harness"
 
 New-Item -ItemType Directory -Force -Path $logDir | Out-Null

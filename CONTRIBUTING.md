@@ -13,11 +13,11 @@
 
 | 工具 | 版本 | 说明 |
 |---|---|---|
-| Node.js | `^22.19.0 || >=24.0.0` | 与 DSH 宿主一致 |
+| Node.js | `^22.19.0 || >=24.0.0` | 独立 DSH `0.3.0-rc.4` CLI 要求 `^24.22.3 || >=26.13.1` |
 | pnpm | 11.x | 通过 corepack 或独立安装 |
-| Rust | 1.98（见 `rust-toolchain.toml`） | edition 2024，MSRV 1.85 |
+| Rust | 1.100.1（见 `rust-toolchain.toml`） | edition 2024，MSRV 1.100.1 |
 | 平台工具链 | Windows: MSVC + Windows SDK；Linux: gcc/clang；macOS: Xcode CLT | 编译 N-API cdylib |
-| DSH | `>=0.2.2-rc.1 <0.3` | 契约/E2E 测试需要 |
+| DSH | `>=0.3.0-rc.1 <0.4` | 开发依赖锁定 `0.3.0-rc.4`，隔离测试另核对实际 CLI 版本 |
 
 ```powershell
 node --version
@@ -127,12 +127,18 @@ chore(deps): 升级 napi-rs 到 3.16.1
 
 ## 发布流程（维护者）
 
+发布前对照 [DSH 官方发布记录](https://github.com/deepseek-ai/deepseek-harness/releases)、`npm view @deepseek-ai/dsh dist-tags` 和 `dsh --version`。用与项目锁定版本一致的 CLI 运行 `pnpm test:e2e -- --strict`（或 `node scripts/test-e2e-profile.mjs --strict`）。收窄 `engines.dsh` 前，先确认旧用户能下载并构建最后验证过的插件标签（如 `v0.4.0`），在 README 记录宿主范围、标签和安装步骤。历史标签保持不变。
+
 1. 版本号遵循 SemVer；`0.x` 阶段允许 minor 破坏性变更，但必须在 CHANGELOG 与迁移说明中写清。
 2. 更新 [CHANGELOG.md](CHANGELOG.md)、README 与契约。
 3. 全量门禁 + 覆盖率 + 性能/soak 结果归档。
 4. 构建并验证各平台原生产物：`win32-x64`, `linux-x64`, `darwin-arm64`, `darwin-x64`。
-5. `pnpm package:check` 通过后由 Lead 打标签并发布。
+5. 使用同一提交的四个平台产物运行 `pnpm package:market`。CI 的 `anysearch-loop-market` 附件包含 `dist/anysearch-loop-<版本>.tgz` 生成的包；单平台 `pnpm pack` 仅供本机试装。由 Lead 核对标签版本和包内版本后发布。
 6. 发布说明必须包含配额估算限制与探测成本。
+
+### 市场收录与下载验收
+
+- **DSH 内置「发现」** 按官方索引规范使用 npm 来源。确认有 `@harnessagent` 的发布权限，将上一步验收过的同一个 `.tgz` 以 public 权限发布，并按 [四平台安装验收](docs/CI.md) 在干净环境复测市场索引与公开 npm 来源，核对 npm 与 Release 的压缩包 sha256 一致，验证检索与设置双入口、宿主依赖、原生模块与 Provider 选择。
 
 ## 获取帮助与报告问题
 

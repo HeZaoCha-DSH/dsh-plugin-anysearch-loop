@@ -570,7 +570,7 @@ Windows/Linux/macOS 矩阵构建原生；Node 22.19 与 24 都至少跑一次 TS
 
 ### DSH 官方文档（本机 checkout）
 
-路径前缀：`C:/Users/huangzc/Projects/HarnessAgent/docs/Plugins/en_us/`（中文对应 `zh_cn/`）。
+路径前缀为 `<HarnessAgent 根目录>/docs/Plugins/en_us/`（中文对应 `zh_cn/`）。
 
 - 插件入门：`2-Development/1-Basics/1-Your first Harness plugin.md`
 - 工具定义：`2-Development/1-Basics/2-Build a tool.md`

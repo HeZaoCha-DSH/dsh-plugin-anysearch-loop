@@ -16,6 +16,7 @@ import { afterEach, describe, expect, it } from 'vitest'
 import {
   CLIENT_BUNDLE_BUDGET,
   clientBundleBytes,
+  dshEngineProblem,
   validateClientBundle,
   validateClientFreshness,
   validatePackageManifest,
@@ -74,8 +75,8 @@ interface CliJson {
 }
 
 /** Run the checker CLI against one fixture and parse its JSON report. */
-function runCli(root: string): { status: number; report: CliJson } {
-  const result = spawnSync(process.execPath, [SCRIPT, '--root', root, '--json'], {
+function runCli(root: string, ...args: string[]): { status: number; report: CliJson } {
+  const result = spawnSync(process.execPath, [SCRIPT, '--root', root, '--json', ...args], {
     cwd: ROOT,
     encoding: 'utf8',
     timeout: 60_000,
@@ -88,6 +89,52 @@ function runCli(root: string): { status: number; report: CliJson } {
 describe('check-package validators: package manifest', () => {
   it('accepts the repository manifest', () => {
     expect(validatePackageManifest(validManifest())).toEqual([])
+  })
+
+  it('rejects peers that exclude the pinned DSH prerelease under npm SemVer', () => {
+    const manifest = validManifest()
+    const peers = manifest['peerDependencies'] as Record<string, string>
+    peers['@deepseek-ai/dsh-web'] = '*'
+    expect(validatePackageManifest(manifest).join('\n')).toContain('npm SemVer')
+  })
+
+  it('keeps the host schema implementation out of runtime dependencies', () => {
+    const manifest = { ...validManifest(), dependencies: { '@deepseek-ai/schemastery': '~3.20.0' } }
+    expect(validatePackageManifest(manifest).join('\n')).toContain('only be a peer')
+  })
+
+  it.each([
+    [{ private: true }, 'private'],
+    [{ publishConfig: { access: 'restricted' } }, 'publishConfig.access'],
+    [{ version: 'latest' }, 'SemVer'],
+  ] as const)('rejects an unlistable public npm manifest %j', (change, reason) => {
+    expect(validatePackageManifest({ ...validManifest(), ...change }).join('\n')).toContain(reason)
+  })
+
+  it('requires both settings and locale exports for the published plugin', () => {
+    const manifest = validManifest()
+    const exports = manifest['exports'] as Record<string, unknown>
+    delete exports['./settings']
+    delete exports['./locale/*.json']
+    const problems = validatePackageManifest(manifest).join('\n')
+    expect(problems).toContain('./settings')
+    expect(problems).toContain('./locale/*.json')
+  })
+
+  it('allows targeting only the pinned DSH but still checks the actual CLI', () => {
+    const manifest = validManifest()
+    const dsh = (manifest['devDependencies'] as Record<string, string>)['@deepseek-ai/dsh-web']
+    expect(validatePackageManifest({ ...manifest, engines: { dsh } })).toEqual([])
+    expect(dshEngineProblem(dsh, '0.2.2-rc.1')).toContain('0.2.2-rc.1')
+  })
+
+  it('rejects a legacy-only range even when the local CLI is also old', () => {
+    expect(dshEngineProblem('>=0.2.2-rc.1 <0.3', '0.2.2-rc.1')).toContain('engines.dsh')
+  })
+
+  it.each(['', 'invalid', '>=0.2.2-rc.1 <0.3'])('rejects incompatible DSH range %j', (dsh) => {
+    const manifest = { ...validManifest(), engines: { dsh } }
+    expect(validatePackageManifest(manifest).join('\n')).toContain('engines.dsh')
   })
 
   it('rejects a missing client export, dsh.client metadata or files entry', () => {
@@ -178,6 +225,19 @@ describe('check-package validators: client.js freshness', () => {
 })
 
 describe('check-package CLI: negative fixtures must fail', () => {
+  it('blocks a market package with missing or empty native builds for other hosts', () => {
+    const root = fixtureRoot()
+    writeFixture(root, {
+      'package.json': JSON.stringify(validManifest()),
+      'native/darwin-arm64/anysearch_core.node': '',
+    })
+    const { status, report } = runCli(root, '--market')
+    expect(status).toBe(1)
+    for (const target of ['linux-x64', 'win32-x64', 'darwin-x64', 'darwin-arm64']) {
+      expect(report.problems.join('\n')).toContain(`native/${target}/anysearch_core.node`)
+    }
+  })
+
   it('fails when client.js is missing', () => {
     const root = fixtureRoot()
     writeFixture(root, { 'package.json': JSON.stringify(validManifest()) })

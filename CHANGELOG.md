@@ -4,6 +4,20 @@
 
 > **配额诚实性提示**：本插件的每日剩余是本地估算，只有 HTTP 402 是权威耗尽；`X-Ratelimit-*` 仅在采样时刻权威，报告的 QPS 余量由最后一次样本派生、不是权威实时值。变更日志中的“配额”能力均按此语义描述，不宣称权威每日用量。
 
+## [0.6.0] - 2026-12-18
+
+面向 DSH 0.3.x 插件市场发布：完成 `.tgz` 市场打包规范、四平台 CI 组装与真机环回安装验收，并修复 DSH 0.3 下 `web_fetch` 回退注册时序问题（保留 `v0.5.0` Rust 内核性能优化与零漏洞安全基线；主动恢复探活为真实调用，成功且非空结果消耗 1 次账号额度，失败与 402 不计费）。
+
+### Added
+
+- **插件市场发布规范与多端 CI 组装**：移除 `private: true`，补齐 `license`、`author`、`repository`、`publishConfig.access: public`、`package:market` 与 `prepublishOnly`；精简发布 `files` 白名单并将 `@deepseek-ai/schemastery` 迁入 `peerDependencies`（`~3.20.0`），同步 `semver` 检查 `peerDependencies` 与 `engines.dsh` 的 npm SemVer 兼容性。
+- **跨平台原生构建卫生**：`build-native.mjs` 在 release 构建加入 `--remap-path-prefix`，`anysearch-napi/build.rs` 在 macOS 设置 `-install_name,@rpath/anysearch_core.node`，`config/tests.rs` 改用 `std::env::temp_dir()`；`.github/workflows/ci.yml` 增加四端产物聚合（`assemble`）与四平台隔离安装矩阵（`install` + `market`）。
+- **市场包安装与双入口导入验收**：新增 `scripts/test-market-install.mjs` 与 `scripts/test-market-import.mjs`，并在 `test/unit/package-check.test.ts`、`test/unit/dsh-contract.test.ts` 与 `test/contract/plugin-surface.test.ts` 补齐市场元数据、strict 模式校验与异步 `agents` 注入回归测试。
+
+### Fixed
+
+- **DSH 0.3 `web_fetch` 回退延迟注册**：[src/bootstrap.ts](src/bootstrap.ts) 通过 `ctx.inject(webToolInject, ...)` 在宿主就绪后再按需补充 `web_fetch` 回退工具，确保 `Agents` 服务尚未就绪时不阻塞 `anysearch_*` 工具注册，并同步 `test/support/cordis.ts` / `test/support/tools.ts` 至 `NativeToolRegistry` + `ctx.provide('agents', ...)` 契约。
+
 ## [0.5.0] - 2026-12-18
 
 适配 DeepSeek Harness `0.3.0`，完成故障转移、延迟路由、并发唤醒与 Single-Flight 合并优化，并清零依赖安全通告。

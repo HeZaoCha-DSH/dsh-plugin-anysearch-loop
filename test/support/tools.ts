@@ -11,9 +11,16 @@
 import { validateJsonSchemaValue } from '@deepseek-ai/dsh-tools'
 import type { ToolDefinition, ToolRunContext } from '@deepseek-ai/dsh-tools'
 
+/** The Web registry and the executor must see the same Agent identity. */
+export const testAgent = {
+  id: 'contract-agent',
+  model: { current: () => undefined },
+  session: { requestContext: () => undefined },
+}
+
 /** Minimal tool-registry view shared by ToolsService and plain maps. */
 export interface ToolLookup {
-  get(name: string): ToolDefinition | undefined
+  get(name: string, scope?: object): ToolDefinition | undefined
 }
 
 /** Content block shape used for rendering assertions. */
@@ -30,15 +37,9 @@ export interface InvokeOptions {
   readonly callId?: string
 }
 
-/** Tool names currently registered in a registry view. */
-export function registeredToolNames(lookup: { definitions?(): readonly ToolDefinition[] }): string[] {
-  if (lookup.definitions === undefined) return []
-  return lookup.definitions().map((definition) => definition.name)
-}
-
 /** Resolve one tool definition, failing with an actionable message when absent. */
 export function requireTool(lookup: ToolLookup, name: string): ToolDefinition {
-  const definition = lookup.get(name)
+  const definition = lookup.get(name, testAgent)
   if (definition === undefined) {
     throw new Error('tool is not registered: ' + name)
   }
@@ -70,13 +71,13 @@ export async function executeDefinition(
 ): Promise<unknown> {
   const callId = options.callId ?? 'call_test_0001'
   const exec = {
+    agent: testAgent,
     callId,
     rootCallId: callId,
     name,
     arguments: args,
     signal: options.signal ?? new AbortController().signal,
     token: Symbol('tool-execution-token'),
-    agent: { id: 'test-agent', session: { requestContext: () => undefined } },
     deferContext: () => undefined,
     concludeTurn: () => undefined,
   } as unknown as ToolRunContext

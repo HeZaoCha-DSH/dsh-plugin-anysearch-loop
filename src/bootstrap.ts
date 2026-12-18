@@ -28,6 +28,7 @@ import {
   applyWebFetchTool,
   DEFAULT_FETCH_MAX_OUTPUT_CHARS,
   DEFAULT_WEB_TOOL_TIMEOUT_MS,
+  inject as webToolInject,
 } from '@deepseek-ai/dsh-tool-web'
 import { WebError } from '@deepseek-ai/dsh-web'
 import type { ResolvedConfig, ResolvedEndpoint } from './config.js'
@@ -603,7 +604,12 @@ export function applyWithEngine(
     registerProviders(ctx, resolved, engine)
 
     if (options.registerFetchFallback !== false && ctx.tools.get('web_fetch') === undefined) {
-      applyWebFetchTool(ctx, DEFAULT_WEB_TOOL_TIMEOUT_MS, DEFAULT_FETCH_MAX_OUTPUT_CHARS)
+      // The host may install web_fetch while we wait for its dependencies (Agents on DSH 0.3).
+      ctx.inject(webToolInject, (child) => {
+        if (child.tools.get('web_fetch') === undefined) {
+          applyWebFetchTool(child, DEFAULT_WEB_TOOL_TIMEOUT_MS, DEFAULT_FETCH_MAX_OUTPUT_CHARS)
+        }
+      })
     }
 
     registerAdvancedSearchTool(ctx, engine, resolved.maxRenderedContentChars)

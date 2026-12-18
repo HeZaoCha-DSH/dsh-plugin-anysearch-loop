@@ -183,15 +183,13 @@ fn http_settings_debug_redacts_proxy_credentials() {
 
 #[test]
 fn state_file_must_be_absolute() {
+    let path = std::env::temp_dir().join("quota-state.json");
     let value = serde_json::json!({
         "endpoints": [{ "id": "e" }],
-        "state": { "file": "C:/tmp/quota-state.json" }
+        "state": { "file": path }
     });
     let config = parse(value).expect("config");
-    assert_eq!(
-        config.state.file,
-        Some(PathBuf::from("C:/tmp/quota-state.json"))
-    );
+    assert_eq!(config.state.file, Some(path));
 }
 
 #[test]

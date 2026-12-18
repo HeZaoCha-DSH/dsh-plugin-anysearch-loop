@@ -18,6 +18,7 @@ import { existsSync, statSync } from 'node:fs'
 import { readdir, readFile } from 'node:fs/promises'
 import { join, relative, resolve } from 'node:path'
 import { pathToFileURL } from 'node:url'
+import { dshEngineProblem } from './check-package.mjs'
 
 const results = []
 let root = process.cwd()
@@ -133,7 +134,8 @@ async function main() {
 
   await check('package: engines declare node and dsh', () => {
     assert(typeof manifest.engines?.node === 'string', 'engines.node is missing')
-    assert(typeof manifest.engines?.dsh === 'string', 'engines.dsh is missing')
+    const problem = dshEngineProblem(manifest.engines?.dsh)
+    if (problem) throw new Error(problem)
   })
 
   const patchPath = manifest.dsh?.bundle?.patch
@@ -225,10 +227,7 @@ async function main() {
 
   await check('dependencies: runtime dependencies stay minimal (no bundled HTTP client)', () => {
     const dependencies = Object.keys(manifest.dependencies ?? {})
-    for (const allowed of ['@deepseek-ai/schemastery']) {
-      assert(dependencies.includes(allowed), 'expected runtime dependency ' + allowed)
-    }
-    assert(dependencies.length === 1, 'unexpected runtime dependencies: ' + dependencies.join(', '))
+    assert(dependencies.length === 0, 'unexpected runtime dependencies: ' + dependencies.join(', '))
   })
 
   // Entry-point surface: prefer the built artifact, fall back to source assertions.

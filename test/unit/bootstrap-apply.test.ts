@@ -66,8 +66,9 @@ describe.skipIf(skipReason !== undefined)('production apply wiring', () => {
     ]) {
       expect(names).toContain(owned)
     }
-    // The upstream-compatible fallback is registered when the host has no web_fetch.
-    expect(names).toContain('web_fetch')
+    // The fallback loads in its own Cordis fiber and DSH checks visibility for this Agent.
+    await expect.poll(() => harness?.toolNames()).toContain('web_fetch')
+    expect(harness.tools.get('web_fetch')).toBeDefined()
 
     // The quota tool exercises the native engine, the swappable holder and the
     // observable/telemetry wrappers without any network call.

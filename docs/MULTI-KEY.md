@@ -28,7 +28,7 @@
 ## 方式二：CLI（批量导入）
 
 ```powershell
-cd C:\Users\huangzc\Projects\HarnessAgent\plugins\anysearch-loop
+Set-Location -LiteralPath '<插件仓库绝对路径>'
 
 node scripts/anysearch-keys.mjs list                          # 查看当前池
 node scripts/anysearch-keys.mjs add ANYSEARCH_KEY_1 --id key-1 # 添加（只写引用名）

@@ -10,7 +10,8 @@
  */
 
 import { Context, Service, type Fiber, type Plugin } from '@deepseek-ai/cordis'
-import { ToolsService, type ToolDefinition, type ToolRegistry } from '@deepseek-ai/dsh-tools'
+import { ToolsService } from '@deepseek-ai/dsh-tools'
+import { NativeToolRegistry } from '@deepseek-ai/dsh-tools/pipeline'
 import { WebRuntime } from '@deepseek-ai/dsh-web'
 import {
   CredentialProvider,
@@ -22,7 +23,8 @@ import {
   type CredentialRef,
   type ResolvedCredential,
 } from '@deepseek-ai/dsh-credentials'
-import { applyWebFetchTool, applyWebSearchTool, WEB_SEARCH_MAX_QUERIES, WEB_SEARCH_MAX_RESULTS } from '@deepseek-ai/dsh-tool-web'
+import * as webTools from '@deepseek-ai/dsh-tool-web'
+import { testAgent } from './tools.js'
 
 /** A prompt-section registration accepted by the fake registry. */
 export interface FakePromptSection {
@@ -247,43 +249,6 @@ export interface ContractHarness {
   dispose(): Promise<void>
 }
 
-function createTestToolRegistry(): ToolRegistry {
-  const own = new Map<string, ToolDefinition>()
-  const included = new Set<Pick<ToolRegistry, 'get' | 'getAll'>>()
-  return {
-    register(tool) {
-      own.set(tool.name, tool)
-      return () => {
-        if (own.get(tool.name) === tool) own.delete(tool.name)
-      }
-    },
-    include(registry) {
-      included.add(registry)
-      return () => {
-        included.delete(registry)
-      }
-    },
-    get(name, scope) {
-      const direct = own.get(name)
-      if (direct !== undefined) return direct
-      for (const source of included) {
-        const found = source.get(name, scope)
-        if (found !== undefined) return found
-      }
-      return undefined
-    },
-    getAll(scope) {
-      const all = [...own.values()]
-      for (const source of included) {
-        for (const item of source.getAll(scope)) {
-          if (!own.has(item.name)) all.push(item)
-        }
-      }
-      return all
-    },
-  }
-}
-
 /** Build a contract harness with real tool/web services and fake seams. */
 export async function createContractHarness(options: ContractHarnessOptions = {}): Promise<ContractHarness> {
   const ctx = new Context()
@@ -301,19 +266,15 @@ export async function createContractHarness(options: ContractHarnessOptions = {}
   if (ctx.tools === undefined) {
     throw new Error('contract harness: ctx.tools did not load; ToolsService stayed pending')
   }
-  ctx.tools.setRoot(createTestToolRegistry())
-  ;(ctx as unknown as { agents: { list(): unknown[]; get(id: string): undefined } }).agents = {
-    list: () => [],
-    get: () => undefined,
-  }
-
-  if (options.registerWebTools !== false) {
-    applyWebSearchTool(ctx, WEB_SEARCH_MAX_RESULTS, WEB_SEARCH_MAX_QUERIES, 800, 30000, () => true)
-    applyWebFetchTool(ctx, 30000, 200000)
-  }
 
   const tools = ctx.tools
   const web = ctx.web
+  tools.setRoot(new NativeToolRegistry())
+  ctx.provide('agents', {
+    list: () => [testAgent],
+    get: (id: string) => id === testAgent.id ? testAgent : undefined,
+  })
+  if (options.registerWebTools !== false) await ctx.plugin(webTools, {})
 
   return {
     ctx,
@@ -322,7 +283,7 @@ export async function createContractHarness(options: ContractHarnessOptions = {}
     credentials,
     systemPrompt,
     toolNames() {
-      return tools.getAll().map((definition) => definition.name)
+      return tools.getAll(testAgent).map((definition) => definition.name)
     },
     async loadPlugin(plugin: Plugin, config?: unknown): Promise<Fiber> {
       const fiber = config === undefined ? ctx.plugin(plugin) : ctx.plugin(plugin, config as never)

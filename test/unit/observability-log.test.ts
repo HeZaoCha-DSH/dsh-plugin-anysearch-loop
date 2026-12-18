@@ -60,7 +60,7 @@ describe('sanitizeLogFields', () => {
       url: 'https://api.example.com/v1/search?q=private',
       body: 'response body',
       note: 'operator note',
-      apiKey: 'as_' + 'sk_test_placeholder',
+      apiKey: 'as_sk_' + 'a'.repeat(16),
     })
     expect(fields).toEqual({
       event: 'provider_failure',
@@ -78,7 +78,7 @@ describe('sanitizeLogFields', () => {
     expect(line).not.toContain('private search text')
     expect(line).not.toContain('response body')
     expect(line).not.toContain('operator note')
-    expect(line).not.toContain('as_' + 'sk_test_placeholder')
+    expect(line).not.toContain('as_sk_' + 'a'.repeat(16))
     expect(line).not.toContain('\n')
     expect(line).toBe(
       'event=provider_failure endpointId=key-1 host=api.example.com status=402 requestId=req_1 code=quota_exhausted attempts=2 durationMs=15 route=/api/anysearch-loop/pool revision=7',
@@ -113,7 +113,7 @@ describe('sanitizeLogFields', () => {
   })
 
   it('drops secret-looking values instead of writing them', () => {
-    expect(sanitizeTextValue('as_' + 'sk_test_0123456789abcdef', 64)).toBe('')
+    expect(sanitizeTextValue('as_sk_' + 'b'.repeat(21), 64)).toBe('')
     expect(sanitizeTextValue('Bearer abc.def.ghi', 64)).toBe('')
     expect(sanitizeTextValue('sk-0123456789abcdef', 64)).toBe('')
     expect(sanitizeTextValue('A'.repeat(48), 64)).toBe('')

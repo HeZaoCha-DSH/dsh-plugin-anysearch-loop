@@ -1,7 +1,15 @@
 {
   "name": "@harnessagent/anysearch-loop",
-  "version": "0.5.0",
-  "private": true,
+  "version": "0.6.0",
+  "license": "MIT",
+  "author": "anysearch-loop contributors",
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/HeZaoCha/anysearch-loop.git"
+  },
+  "publishConfig": {
+    "access": "public"
+  },
   "type": "module",
   "sideEffects": false,
   "description": "AnySearch quota-aware multi-endpoint rotation plugin for DeepSeek Harness",
@@ -31,9 +39,7 @@
     "cordis.patch.yml",
     "migration/**",
     "locale/*.json",
-    "docs/**",
     "README.md",
-    "AGENTS.md",
     "LICENSE",
     "NOTICE",
     "package.json"
@@ -83,18 +89,18 @@
     "test:e2e": "node scripts/test-e2e-profile.mjs",
     "coverage": "vitest run --coverage",
     "package:check": "node scripts/check-package.mjs",
+    "prepublishOnly": "node scripts/check-package.mjs --market",
+    "package:market": "node scripts/check-package.mjs --market && pnpm pack --out dist/anysearch-loop-%v.tgz",
     "quality": "pnpm typecheck && pnpm lint && pnpm test"
-  },
-  "dependencies": {
-    "@deepseek-ai/schemastery": "^3.19.0"
   },
   "peerDependencies": {
     "@deepseek-ai/cordis": ">=4.1.0 <5",
-    "@deepseek-ai/dsh-credentials": "*",
-    "@deepseek-ai/dsh-system-prompt": "*",
-    "@deepseek-ai/dsh-tool-web": "*",
-    "@deepseek-ai/dsh-tools": "*",
-    "@deepseek-ai/dsh-web": "*"
+    "@deepseek-ai/dsh-credentials": ">=0.3.0-rc.1 <0.4",
+    "@deepseek-ai/dsh-system-prompt": ">=0.3.0-rc.1 <0.4",
+    "@deepseek-ai/dsh-tool-web": ">=0.3.0-rc.1 <0.4",
+    "@deepseek-ai/dsh-tools": ">=0.3.0-rc.1 <0.4",
+    "@deepseek-ai/dsh-web": ">=0.3.0-rc.1 <0.4",
+    "@deepseek-ai/schemastery": "~3.20.0"
   },
   "devDependencies": {
     "@arethetypeswrong/cli": "^0.18.5",
@@ -104,12 +110,14 @@
     "@deepseek-ai/dsh-tool-web": "0.3.0-rc.4",
     "@deepseek-ai/dsh-tools": "0.3.0-rc.4",
     "@deepseek-ai/dsh-web": "0.3.0-rc.4",
+    "@deepseek-ai/schemastery": "~3.20.1",
     "@napi-rs/cli": "^3.10.12",
     "@types/node": "^24.0.0",
     "@vitest/coverage-v8": "^4.1.8",
     "knip": "^6.44.1",
     "oxlint": "^1.92.0",
     "publint": "^0.3.25",
+    "semver": "7.8.6",
     "typescript": "^6.0.3",
     "vitest": "^4.1.8"
   }

@@ -14,7 +14,7 @@ AnySearch 配额感知与多端点轮询插件，面向 **DeepSeek Harness（DSH
 
 > **配额诚实性声明**：AnySearch 公共 API **不暴露**"账号今日剩余次数"。插件报告的每日剩余是**本地计量估算**，不是权威用量；只有收到 HTTP 402 时，该账号才被标记为**权威耗尽**。限流余量来自响应头 `X-Ratelimit-*`，收到过头样本后属于权威值；尚未收到响应头时只能给出本地令牌桶估算。任何界面/文档/输出都不得把估算写成"权威每日剩余"。
 
-> **状态**：v0.4.0（Phase 2 + 探活修复 + 真实状态/一键测活/异常自动复测；Phase 3 backlog 见 QUALITY-REPORT）。DSH 仍处于 developer preview，兼容性以仓库锁定的包版本为准。
+> **状态**：`v0.6.0` 已面向 DSH `>=0.3.0-rc.1 <0.4`（仓库锁定 `0.3.0-rc.4`，兼容验证覆盖 `0.3.0-rc.2` / `0.3.0-rc.4`）提供插件市场规范打包与多端 CI 组装，保留 `v0.5.0` Rust 内核性能与安全修复。源码构建后运行 `node scripts/test-e2e-profile.mjs --strict` 可在隔离 Profile 中检查安装、配置与 Provider 选择。
 
 ## 工具一览
 
@@ -28,17 +28,27 @@ AnySearch 配额感知与多端点轮询插件，面向 **DeepSeek Harness（DSH
 
 ## 环境要求
 
-- Node.js `^22.19.0 || >=24.0.0`
+- Node.js `^22.19.0 || >=24.0.0`（单独运行 DSH `0.3.0-rc.4` CLI 需满足其 Node.js 要求 `^24.22.3 || >=26.13.1`）
 - pnpm（DSH 通过 pnpm 管理 profile 依赖）
-- DSH `>=0.2.2-rc.1 <0.3`
-- 从源码构建原生模块需要 Rust `1.98` + 平台工具链（Windows: MSVC Build Tools + Windows SDK；Linux: gcc/clang；macOS: Xcode CLT）
+- DSH `>=0.3.0-rc.1 <0.4`
+- 从源码构建原生模块需要 Rust `1.100.1` + 平台工具链（Windows: MSVC Build Tools + Windows SDK；Linux: gcc/clang；macOS: Xcode CLT）
 
 ## 安装
 
-### 从发布包安装（最终用户）
+### 从 DSH 插件市场安装
+
+在 DSH 的「插件」中启用「自定义插件索引」，进入「发现」添加维护者公布的索引源，搜索 `@harnessagent/anysearch-loop`。安装时核对来源、版本和宿主兼容范围；桌面版请在应用内安装，下方 `web` 命令仅影响 Web Profile。
+
+市场发布包包含 Windows x64、Linux x64、macOS Intel 和 Apple Silicon 预构建原生模块，用户无需安装 Rust；源码仓库不含预编译二进制。
+
+### 旧版 DSH（`>=0.2.2-rc.1 <0.3`）
+
+仍在使用 DSH `0.2.x` 的用户可检出或下载最后适配该范围的 `v0.4.0` 标签源码构建，使用其对应的 Rust `1.98.0` 与统一 `pool.requestTimeoutMs` 配置。
+
+### 从 npm / 发布包安装
 
 ```powershell
-dsh plugin --profile web add @harnessagent/anysearch-loop
+dsh plugin --profile web add @harnessagent/anysearch-loop@0.6.0
 dsh --profile web --dump-config
 dsh web
 ```
@@ -311,6 +321,8 @@ cargo test --workspace --locked
 10. **报表能力有限**：不提供历史趋势、跨机器合并或权威日用量。
 
 ## 文档
+
+以下链接在源码仓库中打开。市场安装包仅包含运行文件、说明与许可信息。
 
 - [开发计划](docs/PLAN.md)
 - [AnySearch 插件分析](docs/ANYSEARCH-PLUGIN-ANALYSIS.md)

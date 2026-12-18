@@ -201,6 +201,24 @@ describe('model-facing web tools', () => {
     expect(String(error.code ?? '')).toBe('WEB_PROVIDER_ERROR')
   })
 
+  it('keeps AnySearch available while the web_fetch fallback waits for Agents', async () => {
+    const harness = await createContractHarness({ registerWebTools: false, fetchProvider: 'anysearch' })
+    const ctx = harness.ctx.isolate('agents')
+    try {
+      applyWithEngine(ctx, resolvedConfigFixture({}), createFakeEngine())
+      expect(harness.toolNames()).toContain(ANYSEARCH_SEARCH_TOOL_NAME)
+      expect(harness.tools.get('web_fetch')).toBeUndefined()
+
+      const removeAgents = ctx.provide('agents', harness.ctx.get('agents'))
+      await vi.waitFor(() => expect(harness.toolNames()).toContain('web_fetch'))
+      await removeAgents()
+      expect(harness.tools.get('web_fetch')).toBeUndefined()
+      expect(harness.toolNames()).toContain(ANYSEARCH_SEARCH_TOOL_NAME)
+    } finally {
+      await harness.dispose()
+    }
+  })
+
   it('registers the web_fetch fallback only when the host has none', async () => {
     active = await mount({ registerWebTools: false })
     expect(active.harness.toolNames()).toContain('web_fetch')
