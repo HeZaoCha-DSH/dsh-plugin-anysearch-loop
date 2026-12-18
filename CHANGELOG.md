@@ -4,6 +4,22 @@
 
 > **配额诚实性提示**：本插件的每日剩余是本地估算，只有 HTTP 402 是权威耗尽；`X-Ratelimit-*` 仅在采样时刻权威，报告的 QPS 余量由最后一次样本派生、不是权威实时值。变更日志中的“配额”能力均按此语义描述，不宣称权威每日用量。
 
+## [0.5.0] - 2026-12-18
+
+适配 DeepSeek Harness `0.3.0`，完成故障转移、延迟路由、并发唤醒与 Single-Flight 合并优化，并清零依赖安全通告。
+
+### Changed
+
+- **DSH 0.3.0 兼容升级**：`engines.dsh` 更新为 `>=0.3.0-rc.1 <0.4`，`@deepseek-ai/dsh-*` 升级至 `0.3.0-rc.4`，`@deepseek-ai/cordis` 升级至 `~4.2.1`，`exports` 增补 `./cordis.patch.yml`，修复 `publint` 版本约束并同步测试桩至新版 `ToolsService` / `dsh-tool-web` 契约。
+- **Rust 1.100.1 工具链**：`rust-toolchain.toml` 与 `Cargo.toml` MSRV 对齐 `1.100.1`，清理未使用的 workspace 依赖与字段警告。
+- **Failover 与延迟路由优化**：多端点故障转移时存在健康备选端点立即切换，仅在整轮端点耗尽清空 `excluded` 后再执行指数退避；`Strategy::Latency` 不再受快速失败耗时污染且跳过跨账号强制轮询。
+- **超时拆分与传输保活**：新增 `pool.searchRequestTimeoutMs`（默认 `20000` ms）与 `pool.extractRequestTimeoutMs`（默认 `45000` ms），保留 `pool.requestTimeoutMs` 向后兼容回退；`ReqwestTransport` 启用 TCP / HTTP2 keep-alive（`30s`）。
+- **高并发唤醒、Single-Flight 与缓存**：`Pool` / `Engine` 使用 `tokio::sync::Notify` 替代固定 10 ms 轮询唤醒；为同参 `search` / `extract` 增加带独立 `CancellationToken` 隔离的 Single-Flight 合并；限制 `on-demand` 探活子预算（上限 `5s`），并为 `/v1/domains` 与 `/v1/sub-domains` 增加 5 分钟有界 TTL 缓存。
+
+### Security
+
+- 升级 `serde_json` 至 `1.0.157`（修复 `RUSTSEC-2026-0649` / `RUSTSEC-2026-0650`）、`url` 至 `2.5.9`（修复 `RUSTSEC-2026-0592`）、`serde` / `serde_core` / `serde_derive` 至 `1.0.230`、`pin-project-lite` 至 `0.2.19`、`vite` 至 `>=8.3.7`（修复 `GHSA-p4f5-76q4-ffq7`）。
+
 ## [0.4.0] - 2026-11-10
 
 密钥状态接入真实调用结果，新增「一键测活」，异常密钥每 5 分钟自动复测。

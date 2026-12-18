@@ -76,6 +76,7 @@ export async function executeDefinition(
     arguments: args,
     signal: options.signal ?? new AbortController().signal,
     token: Symbol('tool-execution-token'),
+    agent: { id: 'test-agent', session: { requestContext: () => undefined } },
     deferContext: () => undefined,
     concludeTurn: () => undefined,
   } as unknown as ToolRunContext
