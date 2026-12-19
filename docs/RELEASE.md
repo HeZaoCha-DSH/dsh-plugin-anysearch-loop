@@ -54,10 +54,17 @@
   ```
 - 确认当前仓库 `he.zaocha/Harness-Agent/anysearch-loop` 位于 CNB 密钥仓库 `secrets/npm.yml` 的 `allow_slugs` 白名单内（用于流水线发布至 `registry.npmjs.org`）。
 
-### 2. 文档同步检查
-- [ ] [`CHANGELOG.md`](../CHANGELOG.md) 已记录本次版本的 Added / Changed / Fixed / Security 及平台与配额说明。
-- [ ] [`README.md`](../README.md) 中的版本号、安装命令、平台支持矩阵与环境要求已同步。
-- [ ] 如涉及设置页交互或配置项变化，[`docs/MULTI-KEY.md`](MULTI-KEY.md) 与相关契约文档已同步。
+### 2. 文档同步与公开/闭源边界检查（重要）
+本仓库在 CNB 为**闭源私有仓库**，而 npm 包（`dsh-anysearch-loop`）面向全球开发者**公开发布**，且 tarball 仅打包 `README.md`、`LICENSE`、`NOTICE`（**不含 `docs/`、`CONTRIBUTING.md`、`CHANGELOG.md`**）。因此发版前必须核对内外边界：
+
+- [ ] **公开 `README.md` 必须 100% 自包含、零死链**：不得包含指向 `docs/*`、`CONTRIBUTING.md`、`CHANGELOG.md`、`AGENTS.md` 等包外文件的相对链接。
+- [ ] **不得暴露闭源仓库链接或虚假源码指引**：`README.md` 与 `package.json`（`repository` / `homepage`）不得挂出外部用户点击后 404/无权限的闭源仓库 URL，也不得诱导无权限的外部用户去 `git clone` 私有仓库。
+- [ ] **只写对外部用户真实有效的内容**：平台支持矩阵如实写清当前制品内置的原生架构；安装、设置页、配置字段、配额语义、迁移与排错均在 `README.md` 单页内完整说明。
+- [ ] **内部文档留在仓库内**：[`CHANGELOG.md`](../CHANGELOG.md)、[`docs/MULTI-KEY.md`](MULTI-KEY.md)、[`docs/CI.md`](CI.md) 与本文件同步更新，供维护者与 CI 追溯。
+- [ ] 发版前运行边界自检（应无任何输出）：
+  ```powershell
+  Select-String -Path README.md,package.json -Pattern "docs/|CONTRIBUTING\.md|CHANGELOG\.md|AGENTS\.md|cnb\.cool/he\.zaocha/Harness-Agent/anysearch-loop"
+  ```
 
 ### 3. 本地全量质量与安全门禁
 在插件根目录依次执行，**全部 exit code 为 0 方可放行**：
