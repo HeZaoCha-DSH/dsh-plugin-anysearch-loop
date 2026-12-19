@@ -2,7 +2,7 @@
 
 面向 **DeepSeek Harness（DSH）** 的 AnySearch 配额感知与多端点轮询插件。
 
-在完整保留 `@anysearch/anysearch-dsh` 工具契约的基础上，增加：
+在完整保留 [@anysearch/anysearch-dsh](https://github.com/anysearch-team/anysearch-dsh) 工具契约的基础上，增加：
 
 - **配额感知**：按账号 / UTC 日维护本地配额账本，报告估算剩余、置信度、重置时间与 QPS 余量。
 - **多端点轮询**：支持多账号、多密钥、多 `baseURL`，遇到 `402` / `429` / `5xx` / 超时自动切换。
@@ -23,11 +23,11 @@
 
 本插件核心为 Rust 编译的 N-API 原生模块（`native/<platform>-<arch>/anysearch_core.node`）。当前公开发布的 npm 包平台支持情况如下：
 
-| 平台 | 当前 npm 制品状态 | 说明 |
+| 平台 | npm 直接安装 | 从开源仓库本地构建（`pnpm build`） |
 |---|---|---|
-| **Linux x64** | ✅ 开箱即用 | 已内置 `native/linux-x64/anysearch_core.node` |
-| **Windows x64** | ⏳ 暂未内置 | 预编译原生模块待后续多平台版本补齐 |
-| **macOS x64 / arm64** | ⏳ 暂未内置 | 预编译原生模块待后续多平台版本补齐 |
+| **Linux x64** | ✅ 开箱即用（内置 `native/linux-x64/anysearch_core.node`） | ✅ 支持 |
+| **Windows x64** | ⏳ 预编译待四端聚合包补齐 | ✅ 支持（MSVC + Rust `1.100.1`） |
+| **macOS x64 / arm64** | ⏳ 预编译待四端聚合包补齐 | ✅ 支持（Xcode CLT + Rust `1.100.1`） |
 
 > 若当前平台缺少对应的预编译 `.node` 文件，插件在加载时会直接抛出包含当前平台与期望路径的可操作错误，**不会静默降级**。
 
@@ -56,6 +56,18 @@ dsh web
 
 - 插件条目 `id: web-search-anysearch-loop`
 - `id: web` 下的 `searchProvider: anysearch` 与 `fetchProvider: anysearch`
+
+### 从开源仓库源码构建安装（Windows / macOS / 本地开发）
+
+```bash
+git clone https://cnb.cool/he.zaocha/Harness-Agent/anysearch-loop.git
+cd anysearch-loop
+pnpm install --frozen-lockfile
+pnpm build
+dsh plugin --profile web add link:<插件仓库绝对路径>
+dsh --profile web --dump-config
+dsh web
+```
 
 ### 卸载
 
@@ -283,6 +295,18 @@ ANYSEARCH_API_KEY_BACKUP: "as_sk_..."
 
 ---
 
+## 延伸文档（开源仓库）
+
+> 以下链接均为绝对 HTTPS 地址，在 npmjs.com 与 CNB 仓库均可直接打开：
+
+- [多密钥轮询与设置页指南](https://cnb.cool/he.zaocha/Harness-Agent/anysearch-loop/-/blob/master/docs/MULTI-KEY.md)
+- [系统架构说明](https://cnb.cool/he.zaocha/Harness-Agent/anysearch-loop/-/blob/master/docs/ARCHITECTURE.md)
+- [公开契约（配置 / 配额 / 错误 / 工具 / N-API）](https://cnb.cool/he.zaocha/Harness-Agent/anysearch-loop/-/tree/master/docs/contracts)
+- [变更日志（CHANGELOG）](https://cnb.cool/he.zaocha/Harness-Agent/anysearch-loop/-/blob/master/CHANGELOG.md)
+- [贡献指南（CONTRIBUTING）](https://cnb.cool/he.zaocha/Harness-Agent/anysearch-loop/-/blob/master/CONTRIBUTING.md)
+- [标准化发布流程（Release SOP）](https://cnb.cool/he.zaocha/Harness-Agent/anysearch-loop/-/blob/master/docs/RELEASE.md)
+- [CI 与多平台构建说明](https://cnb.cool/he.zaocha/Harness-Agent/anysearch-loop/-/blob/master/docs/CI.md)
+
 ## 许可证
 
-MIT。详见包内 `LICENSE` 与 `NOTICE`（上游 `@anysearch/anysearch-dsh` 为 MIT）。
+[MIT](https://cnb.cool/he.zaocha/Harness-Agent/anysearch-loop/-/blob/master/LICENSE)。上游 [@anysearch/anysearch-dsh](https://github.com/anysearch-team/anysearch-dsh) 为 MIT，派生说明见 [NOTICE](https://cnb.cool/he.zaocha/Harness-Agent/anysearch-loop/-/blob/master/NOTICE)。

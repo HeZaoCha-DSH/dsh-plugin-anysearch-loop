@@ -4,6 +4,15 @@
 
 > **配额诚实性提示**：本插件的每日剩余是本地估算，只有 HTTP 402 是权威耗尽；`X-Ratelimit-*` 仅在采样时刻权威，报告的 QPS 余量由最后一次样本派生、不是权威实时值。变更日志中的“配额”能力均按此语义描述，不宣称权威每日用量。
 
+## [0.8.2] - 2026-12-20
+
+重构面向全球 npmjs.org 与 CNB 开源仓库的 `README.md` 与包元数据，修复 npm 页面中相对链接无法访问的问题，并补充标准化发布流程文档（`docs/RELEASE.md`）。
+
+### Changed
+
+- **自包含 `README.md` 与绝对链接规范**：将核心安装、平台支持矩阵、新版设置页指南、配置校验表、配额语义、迁移与排错全部内联到 `README.md`；所有指向开源仓库的延伸文档链接统一改为 `https://cnb.cool/he.zaocha/Harness-Agent/anysearch-loop/-/blob/master/...` 绝对 HTTPS URL，避免 npmjs.org 不重写非 GitHub 相对路径导致 404。
+- **包元数据与发布规范**：补齐 `package.json` 的 `repository`、`homepage`、`bugs`；新增 `docs/RELEASE.md` 固化发版前门禁、绝对链接检测、CNB + npmjs.org 双端核验与回滚规范。
+
 ## [0.8.1] - 2026-12-20
 
 修复 CNB 构建容器将 `.pnpm-store` 置于工作区导致 `scan-secrets.mjs` 误报第三方包文档示例的问题，触发 `dsh-anysearch-loop@0.8.1` 双端自动发布（CNB 公共 npm 制品库 + 全球 npmjs.org）。
