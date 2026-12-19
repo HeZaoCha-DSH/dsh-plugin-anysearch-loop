@@ -39,7 +39,7 @@ interface ContractReport {
 function validClientText(): string {
   return [
     'window.__ModuleLoader__.load({',
-    "  id: '@harnessagent/anysearch-loop',",
+    "  id: 'dsh-anysearch-loop',",
     '  factory: require => {',
     "    const React = require('react')",
     "    return { name: 'anysearch-loop', inject: ['slots', 'locale'], apply() {}, section: 'settings.section' }",
@@ -65,7 +65,7 @@ function baseFixtureFiles(): Record<string, string> {
       '  fetchProvider: anysearch',
       '- insert:',
       '    - id: web-search-anysearch-loop',
-      "      name: '@harnessagent/anysearch-loop'",
+      "      name: 'dsh-anysearch-loop'",
       '      config:',
       '        apiKeyEnv: ANYSEARCH_API_KEY',
       '',
@@ -167,7 +167,7 @@ it.each([
   [undefined, 'http://127.0.0.1:8080/@other', 'unexpected market registry'],
 ])('rejects a mismatched market target or registry before calling DSH (%s, %s)', (name, registry, detail) => {
   const root = fixtureWith({ 'candidate.tgz': 'test' })
-  const spec = name ?? '@harnessagent/anysearch-loop@' + String(validManifest()['version'])
+  const spec = name ?? 'dsh-anysearch-loop@' + String(validManifest()['version'])
   const { status, steps, output } = runProfile(root, [
     '--strict', '--tarball', join(root, 'candidate.tgz'), '--market', JSON.stringify({ spec, registry }),
   ])

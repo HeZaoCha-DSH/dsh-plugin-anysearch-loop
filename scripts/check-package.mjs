@@ -64,7 +64,7 @@ export function validatePackageManifest(pkg) {
   const problems = []
   const fail = (message) => problems.push(message)
 
-  if (pkg?.name !== '@harnessagent/anysearch-loop') fail(`package.json name must be "@harnessagent/anysearch-loop" (got "${pkg?.name}")`)
+  if (pkg?.name !== 'dsh-anysearch-loop') fail(`package.json name must be "dsh-anysearch-loop" (got "${pkg?.name}")`)
   if (pkg?.type !== 'module') fail('package.json must declare "type": "module"')
   if (typeof pkg?.version !== 'string' || pkg.version.length === 0) fail('package.json must declare a version')
   else if (semver.valid(pkg.version) !== pkg.version) fail('package.json version must be an exact SemVer')

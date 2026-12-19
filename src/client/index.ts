@@ -49,7 +49,7 @@ export function createPlugin(React: ReactLike) {
     }, 'anysearch: dictionaries')
     ctx.effect(() => {
       const style = document.createElement('style')
-      style.setAttribute('data-plugin', '@harnessagent/anysearch-loop')
+      style.setAttribute('data-plugin', 'dsh-anysearch-loop')
       style.setAttribute('data-plugin-css', 'anysearch-loop')
       style.textContent = CSS
       document.head.appendChild(style)

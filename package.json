@@ -1,12 +1,13 @@
 {
-  "name": "@harnessagent/anysearch-loop",
-  "version": "0.7.0",
+  "name": "dsh-anysearch-loop",
+  "version": "0.8.0",
   "license": "MIT",
-  "author": "anysearch-loop contributors",
+  "author": "HeZaoCha",
   "repository": {
     "type": "git",
-    "url": "git+https://github.com/HeZaoCha/anysearch-loop.git"
+    "url": "https://cnb.cool/he.zaocha/Harness-Agent/anysearch-loop.git"
   },
+  "homepage": "https://cnb.cool/he.zaocha/Harness-Agent/anysearch-loop",
   "publishConfig": {
     "access": "public"
   },

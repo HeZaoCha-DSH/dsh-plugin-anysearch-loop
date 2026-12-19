@@ -17,7 +17,7 @@ import { join } from 'node:path'
 import { fileURLToPath } from 'node:url'
 
 const root = fileURLToPath(new URL('..', import.meta.url))
-const PACKAGE_NAME = '@harnessagent/anysearch-loop'
+const PACKAGE_NAME = 'dsh-anysearch-loop'
 // Budget rationale: the reference settings bundle (dsh-our-free-model) ships
 // 476 KB for eleven pages. This page carries the key pool, key entry, per-key
 // call history plus the 60 s status poll and the one-click probe round, so the

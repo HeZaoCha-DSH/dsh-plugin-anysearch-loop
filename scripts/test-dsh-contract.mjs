@@ -169,8 +169,8 @@ async function main() {
   await check('bundle patch: inserts this plugin with a credential reference', () => {
     assert(patchText.includes('insert:'), 'bundle patch has no insert list')
     assert(
-      patchText.includes('@harnessagent/anysearch-loop'),
-      'bundle patch must insert @harnessagent/anysearch-loop',
+      patchText.includes('dsh-anysearch-loop'),
+      'bundle patch must insert dsh-anysearch-loop',
     )
     assert(
       patchText.includes('apiKeyEnv: ANYSEARCH_API_KEY'),

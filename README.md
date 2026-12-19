@@ -14,7 +14,7 @@ AnySearch 配额感知与多端点轮询插件，面向 **DeepSeek Harness（DSH
 
 > **配额诚实性声明**：AnySearch 公共 API **不暴露**"账号今日剩余次数"。插件报告的每日剩余是**本地计量估算**，不是权威用量；只有收到 HTTP 402 时，该账号才被标记为**权威耗尽**。限流余量来自响应头 `X-Ratelimit-*`，收到过头样本后属于权威值；尚未收到响应头时只能给出本地令牌桶估算。任何界面/文档/输出都不得把估算写成"权威每日剩余"。
 
-> **状态**：`v0.7.0` 重新设计了设置页（健康条、紧凑列表、统一保存、页内中英切换），并修复 DSH 0.3 下设置页接口返回 503 的问题；面向 DSH `>=0.3.0-rc.1 <0.4`（仓库锁定 `0.3.0-rc.4`，兼容验证覆盖 `0.3.0-rc.2` / `0.3.0-rc.4`）。源码构建后运行 `node scripts/test-e2e-profile.mjs --strict` 可在隔离 Profile 中检查安装、配置与 Provider 选择。
+> **状态**：`v0.8.0` 已更名为无 scope 公共包名 `dsh-anysearch-loop` 并接入 CNB 流水线双端发布（CNB 公共 npm 制品库 + 全球 npmjs.org）；面向 DSH `>=0.3.0-rc.1 <0.4`（仓库锁定 `0.3.0-rc.4`，兼容验证覆盖 `0.3.0-rc.2` / `0.3.0-rc.4`）。源码构建后运行 `node scripts/test-e2e-profile.mjs --strict` 可在隔离 Profile 中检查安装、配置与 Provider 选择。
 
 ## 工具一览
 
@@ -37,9 +37,9 @@ AnySearch 配额感知与多端点轮询插件，面向 **DeepSeek Harness（DSH
 
 ### 从 DSH 插件市场安装
 
-在 DSH 的「插件」中启用「自定义插件索引」，进入「发现」添加维护者公布的索引源，搜索 `@harnessagent/anysearch-loop`。安装时核对来源、版本和宿主兼容范围；桌面版请在应用内安装，下方 `web` 命令仅影响 Web Profile。
+在 DSH 的「插件」中启用「自定义插件索引」，进入「发现」添加维护者公布的索引源，搜索 `dsh-anysearch-loop`。安装时核对来源、版本和宿主兼容范围；桌面版请在应用内安装，下方 `web` 命令仅影响 Web Profile。
 
-市场发布包包含 Windows x64、Linux x64、macOS Intel 和 Apple Silicon 预构建原生模块，用户无需安装 Rust；源码仓库不含预编译二进制。
+CNB 流水线默认产出 `linux-x64` 预构建原生模块；Windows 与 macOS 用户可从源码运行 `pnpm build` 编译本机原生模块，或等待四平台 `assemble` 发布包。
 
 ### 旧版 DSH（`>=0.2.2-rc.1 <0.3`）
 
@@ -48,7 +48,7 @@ AnySearch 配额感知与多端点轮询插件，面向 **DeepSeek Harness（DSH
 ### 从 npm / 发布包安装
 
 ```powershell
-dsh plugin --profile web add @harnessagent/anysearch-loop@0.7.0
+dsh plugin --profile web add dsh-anysearch-loop@0.8.0
 dsh --profile web --dump-config
 dsh web
 ```
@@ -78,7 +78,7 @@ dsh web
 卸载：
 
 ```powershell
-dsh plugin --profile web remove @harnessagent/anysearch-loop
+dsh plugin --profile web remove dsh-anysearch-loop
 ```
 
 ## 配置
@@ -87,7 +87,7 @@ dsh plugin --profile web remove @harnessagent/anysearch-loop
 
 ```yaml
 - id: web-search-anysearch-loop
-  name: '@harnessagent/anysearch-loop'
+  name: 'dsh-anysearch-loop'
   config:
     # 兼容字段（与上游一致）
     apiKeyEnv: ANYSEARCH_API_KEY

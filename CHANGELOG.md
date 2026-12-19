@@ -4,6 +4,16 @@
 
 > **配额诚实性提示**：本插件的每日剩余是本地估算，只有 HTTP 402 是权威耗尽；`X-Ratelimit-*` 仅在采样时刻权威，报告的 QPS 余量由最后一次样本派生、不是权威实时值。变更日志中的“配额”能力均按此语义描述，不宣称权威每日用量。
 
+## [0.8.0] - 2026-12-20
+
+更名为无 scope 公共包名 `dsh-anysearch-loop` 并接入 CNB 流水线双端自动发布（CNB 公共 npm 制品库 + 全球 npmjs.org）。
+
+### Changed
+
+- **包名迁移为 `dsh-anysearch-loop`**：同步更新 `package.json`、`cordis.patch.yml`、`src/client/index.ts`、`scripts/build-client.mjs`、`scripts/check-package.mjs`、`scripts/test-dsh-contract.mjs`、`scripts/test-e2e-profile.mjs`、`scripts/test-market-import.mjs` 与相关测试及文档，便于在 npmjs.org 全球公开检索与安装（既有以 `@harnessagent/anysearch-loop` 方式安装的本地 Profile 需更新引用名）。
+- **新增 `.cnb.yml` 构建与双端发布流水线**：在 `push` / `pull_request` 执行 Rust（`1.100.1`）与 Node（`24` / `pnpm 11.28.5`）全量质量门禁；在 `v*` 标签推送时幂等发布至 CNB 公共 npm 制品库（`he.zaocha/Harness-Agent/Plugins/plugins`）与全球 `https://registry.npmjs.org/`。
+- **平台说明**：CNB SaaS 构建节点仅提供 Linux 环境，因此本次 CNB 发布的 npm 制品内含 `native/linux-x64/anysearch_core.node` 原生模块；Windows / macOS 开发者可本地 `pnpm build` 或等待四平台 `assemble` 制品。配额估算限制与主动探活消耗规则不变（每日剩余为本地估算，HTTP 402 为权威耗尽；成功且非空探活消耗 1 次额度）。
+
 ## [0.7.0] - 2026-12-19
 
 重新设计「设置 → AnySearch 密钥池」页面，并修复 DSH 0.3 下设置页所有接口返回 503 的问题。

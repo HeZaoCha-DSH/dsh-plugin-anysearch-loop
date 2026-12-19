@@ -138,7 +138,7 @@ chore(deps): 升级 napi-rs 到 3.16.1
 
 ### 市场收录与下载验收
 
-- **DSH 内置「发现」** 按官方索引规范使用 npm 来源。确认有 `@harnessagent` 的发布权限，将上一步验收过的同一个 `.tgz` 以 public 权限发布，并按 [四平台安装验收](docs/CI.md) 在干净环境复测市场索引与公开 npm 来源，核对 npm 与 Release 的压缩包 sha256 一致，验证检索与设置双入口、宿主依赖、原生模块与 Provider 选择。
+- **DSH 内置「发现」** 按官方索引规范使用 npm 来源。包名 `dsh-anysearch-loop` 通过 CNB 流水线发布至 CNB 公共制品库与全球 npmjs.org（`--access public`），四端完整发布包仍可通过 GitHub Actions `assemble` 聚合后验证。
 
 ## 获取帮助与报告问题
 

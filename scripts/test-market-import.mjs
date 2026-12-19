@@ -13,7 +13,7 @@ const resolution = await boot.createRuntimeResolution({ installAnchor, profile, 
 const context = new Context()
 try {
   new boot.PluginPackages(context, { resolution })
-  const lib = join(dir, 'node_modules', '@harnessagent', 'anysearch-loop', 'lib')
+  const lib = join(dir, 'node_modules', 'dsh-anysearch-loop', 'lib')
   const plugin = await import(pathToFileURL(join(lib, 'index.js')).href)
   const settings = await import(pathToFileURL(join(lib, 'settings.js')).href)
   assert.equal(typeof plugin.apply, 'function')

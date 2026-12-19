@@ -36,7 +36,7 @@ afterEach(() => {
 function validClientText(): string {
   return [
     'window.__ModuleLoader__.load({',
-    "  id: '@harnessagent/anysearch-loop',",
+    "  id: 'dsh-anysearch-loop',",
     '  factory: require => {',
     "    const React = require('react')",
     "    const plugin = { name: 'anysearch-loop', inject: ['slots', 'locale'], apply() {} }",

@@ -176,7 +176,7 @@ async function main() {
   if (options.market !== undefined) {
     assert(options.tarball && options.strict, '--market requires --strict and a reference --tarball')
     market = JSON.parse(options.market)
-    assert(market?.spec === '@harnessagent/anysearch-loop@' + manifest.version && /^\d+\.\d+\.\d+$/u.test(manifest.version), 'unexpected market target')
+    assert(market?.spec === 'dsh-anysearch-loop@' + manifest.version && /^\d+\.\d+\.\d+$/u.test(manifest.version), 'unexpected market target')
     const registry = market.registry ?? 'https://registry.npmjs.org/'
     assert(typeof registry === 'string' && (registry === 'https://registry.npmjs.org/' ||
       (/^http:\/\/127\.0\.0\.1:\d{4,5}\/$/u.test(registry) && URL.canParse(registry))), 'unexpected market registry')
@@ -239,11 +239,11 @@ async function main() {
     step('install: profile package.json is readable', 'pass')
 
     try {
-      const dependency = profileManifest.dependencies?.['@harnessagent/anysearch-loop']
+      const dependency = profileManifest.dependencies?.['dsh-anysearch-loop']
       if (market) assert(dependency === manifest.version, 'profile does not pin the market version')
       else assert(typeof dependency === 'string' && dependency.startsWith(protocol) && dependency.length > protocol.length, 'unexpected profile dependency')
       if (options.tarball) {
-        const dir = join(tempHome, 'profiles', options.profile, 'node_modules', '@harnessagent', 'anysearch-loop')
+        const dir = join(tempHome, 'profiles', options.profile, 'node_modules', 'dsh-anysearch-loop')
         const installed = JSON.parse(readFileSync(join(dir, 'package.json'), 'utf8'))
         assert(installed.name === manifest.name && installed.version === manifest.version, 'installed package name or version mismatch')
         const addon = `native/${process.platform}-${process.arch}/anysearch_core.node`
@@ -276,7 +276,7 @@ async function main() {
       }
       const bundles = profileManifest.dsh?.profile?.bundles
       assert(Array.isArray(bundles), 'profile dsh.profile.bundles is missing')
-      assert(bundles.includes('@harnessagent/anysearch-loop'), 'plugin was not recorded as a bundle layer')
+      assert(bundles.includes('dsh-anysearch-loop'), 'plugin was not recorded as a bundle layer')
       step('install: profile records the plugin and bundle layer', 'pass')
     } catch (error) {
       step('install: profile records the plugin and bundle layer', 'fail', error instanceof SyntaxError ? 'invalid package metadata' : error.message)

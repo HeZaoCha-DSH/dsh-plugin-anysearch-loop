@@ -11,12 +11,12 @@
 
 - insert:
     - id: web-search-anysearch-loop
-      name: '@harnessagent/anysearch-loop'
+      name: 'dsh-anysearch-loop'
       config:
         apiKeyEnv: ANYSEARCH_API_KEY
     # Key pool settings surface. Owns the user-editable endpoint list
     # (credential references only) and the rotation strategy; it appears in
     # the desktop Settings UI and is applied on the next request.
     - id: web-search-anysearch-loop-settings
-      name: '@harnessagent/anysearch-loop/settings'
+      name: 'dsh-anysearch-loop/settings'
       config: {}
