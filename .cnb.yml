@@ -60,7 +60,7 @@ $:
         - *setup-toolchain
         - *verify-all
 
-  tag_push:
+  tag_push: &release-pipelines
     - name: release-publish-dual-npm
       runner:
         tags: cnb:arch:amd64
@@ -74,24 +74,31 @@ $:
         - name: validate semantic version tag
           script: |
             set -eu
-            case "${CNB_BRANCH:-}" in
-              v*) echo "Releasing tag ${CNB_BRANCH}" ;;
-              *) echo "Skipping non-version tag: ${CNB_BRANCH:-<unknown>}"; exit 0 ;;
-            esac
             PKG_VER="$(node -p "require('./package.json').version")"
-            if [ "v${PKG_VER}" != "${CNB_BRANCH}" ]; then
-              echo "Tag ${CNB_BRANCH} does not match package.json version v${PKG_VER}"
-              exit 1
+            if [ "${CNB_EVENT:-}" = "tag_push" ]; then
+              TAG_REF="${CNB_BRANCH:-}"
+              case "$TAG_REF" in
+                v*) echo "Releasing tag ${TAG_REF}" ;;
+                *) echo "Skipping non-version tag: ${TAG_REF:-<unknown>}"; exit 0 ;;
+              esac
+              if [ "v${PKG_VER}" != "${TAG_REF}" ]; then
+                echo "Tag ${TAG_REF} does not match package.json version v${PKG_VER}"
+                exit 1
+              fi
+            else
+              echo "Manual/API publish for version v${PKG_VER} (event=${CNB_EVENT:-unknown})"
             fi
         - *setup-toolchain
         - *verify-all
         - name: publish package to CNB public npm registry (idempotent)
           script: |
             set -eu
-            case "${CNB_BRANCH:-}" in
-              v*) ;;
-              *) exit 0 ;;
-            esac
+            if [ "${CNB_EVENT:-}" = "tag_push" ]; then
+              case "${CNB_BRANCH:-}" in
+                v*) ;;
+                *) exit 0 ;;
+              esac
+            fi
             PKG_NAME="$(node -p "require('./package.json').name")"
             PKG_VER="$(node -p "require('./package.json').version")"
             REGISTRY="https://npm.cnb.cool/he.zaocha/Harness-Agent/Plugins/plugins/-/packages/"
@@ -110,10 +117,12 @@ $:
             - https://cnb.cool/he.zaocha/Harness-Agent/secrets/-/blob/main/npm.yml
           script: |
             set -eu
-            case "${CNB_BRANCH:-}" in
-              v*) ;;
-              *) exit 0 ;;
-            esac
+            if [ "${CNB_EVENT:-}" = "tag_push" ]; then
+              case "${CNB_BRANCH:-}" in
+                v*) ;;
+                *) exit 0 ;;
+              esac
+            fi
             PKG_NAME="$(node -p "require('./package.json').name")"
             PKG_VER="$(node -p "require('./package.json').version")"
             if [ -z "${NPM_TOKEN:-}" ]; then
@@ -129,3 +138,5 @@ $:
             printf "registry=https://registry.npmjs.org/\n//registry.npmjs.org/:_authToken=%s\nalways-auth=true\n" "$NPM_TOKEN" > "$TMP_NPMJS_RC"
             npm publish --ignore-scripts --userconfig "$TMP_NPMJS_RC" --registry "https://registry.npmjs.org/" --access public
             echo "Published ${PKG_NAME}@${PKG_VER} to https://registry.npmjs.org/"
+
+  api_trigger_publish: *release-pipelines
