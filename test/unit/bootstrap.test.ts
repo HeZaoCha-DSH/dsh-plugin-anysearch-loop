@@ -96,6 +96,37 @@ class FakeWebServer extends Service {
 let harness: ContractHarness | undefined
 let workspace: string | undefined
 
+/** DSH 0.3 credential verifier, published as its own nested service. */
+class FakeAuthentication extends Service {
+  constructor(ctx: Context) {
+    super(ctx, 'connection.authentication')
+  }
+
+  authenticate(request: { headers: Record<string, string> }): { peer: object } | { rejection: 401 } {
+    return request.headers['cookie'] === 'session=ok' ? { peer: {} } : { rejection: 401 }
+  }
+}
+
+/**
+ * DSH 0.3 `connection` shape: `admit()` reaches `connection.authentication`
+ * through the caller's context, which Cordis only allows when the caller
+ * injected that service too.
+ */
+class FakeConnection extends Service {
+  static inject = ['connection.authentication']
+  readonly authentication: FakeAuthentication
+
+  constructor(ctx: Context) {
+    super(ctx, 'connection')
+    // Same as dsh-client-connection 0.3: the nested service is kept as a field.
+    this.authentication = (ctx as unknown as { 'connection.authentication': FakeAuthentication })['connection.authentication']
+  }
+
+  admit(request: { headers: Record<string, string> }): { peer: object } | { rejection: 401 } {
+    return this.authentication.authenticate(request)
+  }
+}
+
 afterEach(async () => {
   await harness?.dispose()
   harness = undefined
@@ -107,13 +138,17 @@ afterEach(async () => {
 /** Invoke one captured HTTP route with a fake request/response pair. */
 async function callRoute(
   route: CapturedRoute,
-  options: { url?: string; method?: string; body?: string },
+  options: { url?: string; method?: string; body?: string; cookie?: string },
 ): Promise<{ status: number; body: unknown }> {
   const payload = options.body === undefined ? [] : [Buffer.from(options.body, 'utf8')]
   const request = {
     url: options.url ?? route.path + '/pool',
     method: options.method ?? 'GET',
-    headers: { host: '127.0.0.1:50000', origin: 'http://127.0.0.1:50000' },
+    headers: {
+      host: '127.0.0.1:50000',
+      origin: 'http://127.0.0.1:50000',
+      ...(options.cookie === undefined ? {} : { cookie: options.cookie }),
+    },
     async *[Symbol.asyncIterator]() {
       for (const chunk of payload) yield chunk
     },
@@ -132,6 +167,32 @@ async function callRoute(
 }
 
 describe('bootstrap apply', () => {
+  it('admits settings requests through a DSH 0.3 connection with nested authentication', async () => {
+    workspace = mkdtempSync(join(tmpdir(), 'anysearch-bootstrap-'))
+    harness = await createContractHarness({ registerWebTools: false })
+    await harness.ctx.plugin(FakeWebServer)
+    await harness.ctx.plugin(FakeAuthentication)
+    await harness.ctx.plugin(FakeConnection)
+    const webServer = (harness.ctx as unknown as { webServer: FakeWebServer }).webServer
+
+    apply(
+      harness.ctx,
+      rawConfigFixture({
+        state: { file: join(workspace, 'quota-state.json') },
+        quota: { persist: false },
+        recovery: { mode: 'off' },
+      }),
+    )
+    await vi.waitFor(() => expect(webServer.routes.some((entry) => entry.path === '/api/anysearch-loop')).toBe(true))
+    const route = webServer.routes.find((entry) => entry.path === '/api/anysearch-loop')
+    expect(route).toBeDefined()
+    if (route === undefined) return
+
+    // Before the fix every request failed closed with 503 (admission threw).
+    expect((await callRoute(route, { cookie: 'session=ok' })).status).toBe(200)
+    // The host's verdict still applies: no session, no pool.
+    expect((await callRoute(route, {})).status).toBe(401)
+  })
   it('wires the pool, engine, tools, providers and HTTP route, then disposes cleanly', async () => {
     workspace = mkdtempSync(join(tmpdir(), 'anysearch-bootstrap-'))
     harness = await createContractHarness({ registerWebTools: true })

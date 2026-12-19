@@ -53,7 +53,7 @@ export const NOTICE_CSS: string[] = [
   ".axl-toast[data-tone='error']{border-color:color-mix(in srgb,var(--axl-bad,#ef4444) 60%,var(--axl-border,#334155));background:color-mix(in srgb,var(--axl-bad,#ef4444) 12%,var(--dsw-alias-settings-card-fill,#111827))}",
   ".axl-toast[data-tone='warning']{border-color:color-mix(in srgb,var(--axl-warn,#f59e0b) 60%,var(--axl-border,#334155));background:color-mix(in srgb,var(--axl-warn,#f59e0b) 12%,var(--dsw-alias-settings-card-fill,#111827))}",
   ".axl-toast[data-tone='info']{border-color:color-mix(in srgb,var(--axl-focus,#3b82f6) 55%,var(--axl-border,#334155));background:color-mix(in srgb,var(--axl-focus,#3b82f6) 12%,var(--dsw-alias-settings-card-fill,#111827))}",
-  ".axl-toast__tone{flex:0 0 auto;margin-top:1px;font-size:10px;font-weight:700;line-height:1.5;letter-spacing:.08em;text-transform:uppercase;color:var(--axl-muted,rgba(148,163,184,.9))}",
+  ".axl-toast__tone{flex:0 0 auto;margin-top:1px;font-size:12px;font-weight:600;line-height:1.5;color:var(--axl-muted,rgba(148,163,184,.9))}",
   ".axl-toast[data-tone='success'] .axl-toast__tone{color:var(--axl-ok,#22c55e)}",
   ".axl-toast[data-tone='error'] .axl-toast__tone{color:var(--axl-bad,#ef4444)}",
   ".axl-toast[data-tone='warning'] .axl-toast__tone{color:var(--axl-warn,#f59e0b)}",

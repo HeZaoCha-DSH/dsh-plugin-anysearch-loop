@@ -9,6 +9,7 @@
 
 import { existsSync, readFileSync, statSync } from 'node:fs'
 import { describe, expect, it } from 'vitest'
+import { DICT } from '../../src/client/i18n.js'
 
 const BUNDLE = new URL('../../client.js', import.meta.url)
 // Roughly a fifth of the reference settings bundle (476 KB for eleven pages):
@@ -27,6 +28,19 @@ describe('client.js bundle', () => {
 
   it('stays inside the size budget', () => {
     expect(statSync(BUNDLE).size).toBeLessThanOrEqual(MAX_BYTES)
+  })
+
+  it('ships the same keys in the Chinese and English dictionaries', () => {
+    const zh = Object.keys(DICT.zh ?? {}).sort()
+    const en = Object.keys(DICT.en ?? {}).sort()
+    expect(zh.length).toBeGreaterThan(0)
+    expect(en).toEqual(zh)
+  })
+
+  it('draws the language flags inline instead of shipping emoji or images', () => {
+    const source = bundle()
+    expect(source).toContain('anysearch-loop.lang')
+    expect(source).not.toMatch(/[\u{1F1E6}-\u{1F1FF}]/u)
   })
 
   it('loads through the DSH module loader', () => {

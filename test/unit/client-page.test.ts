@@ -325,6 +325,18 @@ function statusBadge(root: VNode): VNode {
   return badges[0] as VNode
 }
 
+/** Open the (last collapsed) row so its diagnostics and probe button render. */
+async function expandRow(driver: PageDriver): Promise<void> {
+  let toggle: VNode
+  try {
+    toggle = buttonByLabel(driver.tree(), '编辑')
+  } catch {
+    return
+  }
+  click(toggle)
+  await driver.settle()
+}
+
 function change(node: VNode, patch: { value?: string; checked?: boolean }): void {
   const handler = node.props.onChange
   if (typeof handler !== 'function') throw new Error('element has no change handler')
@@ -597,7 +609,7 @@ describe('settings page', () => {
     change(inputById(tree, 'axl-label-0'), { value: '主邮箱' })
     change(inputById(tree, 'axl-dailyQuota-0'), { value: '500' })
 
-    click(buttonByLabel(driver.tree(), '保存全部'))
+    click(buttonByLabel(driver.tree(), '保存修改'))
     await driver.settle()
 
     const saved = server.calls.find((call) => call.method === 'POST' && call.url === '/api/anysearch-loop/pool')
@@ -643,7 +655,7 @@ describe('settings page', () => {
     change(inputById(driver.tree(), 'axl-priority-0'), { value: '3' })
     change(passwordInput(driver.tree()), { value: 'unit-test-key-value' })
 
-    click(buttonByLabel(driver.tree(), '保存此密钥'))
+    click(buttonByLabel(driver.tree(), '保存修改'))
     await driver.settle()
 
     const writes = server.calls.filter((call) => call.method === 'POST').map((call) => call.url)
@@ -689,9 +701,9 @@ describe('settings page', () => {
     change(passwordInput(invalid), { value: 'unit-test-key-value-2' })
     const tree = driver.tree()
 
-    // The normal save is disabled and the key flow stops before any write.
-    expect(buttonByLabel(tree, '保存全部').props.disabled).toBe(true)
-    click(buttonByLabel(tree, '保存此密钥'))
+    // The only save is disabled, the bar says why, and nothing is written.
+    expect(buttonByLabel(tree, '保存修改').props.disabled).toBe(true)
+    expect(() => click(buttonByLabel(tree, '保存修改'))).toThrow('disabled')
     await driver.settle()
 
     expect(server.calls.filter((call) => call.method === 'POST')).toEqual([])
@@ -709,7 +721,7 @@ describe('settings page', () => {
     click(buttonByLabel(driver.tree(), '延迟低的优先'))
     await driver.settle()
     server.state.revision = 5
-    click(buttonByLabel(driver.tree(), '保存全部'))
+    click(buttonByLabel(driver.tree(), '保存修改'))
     await driver.settle()
 
     const conflicted = driver.tree()
@@ -752,6 +764,7 @@ describe('settings page', () => {
     await driver.settle()
     expect(textOf(driver.tree())).toContain('成功且结果非空会消耗 1 次额度')
 
+    await expandRow(driver)
     click(buttonByLabel(driver.tree(), '探活'))
     await driver.settle()
 
@@ -786,6 +799,7 @@ describe('settings page', () => {
     })
     const driver = createPageDriver()
     await driver.settle()
+    await expandRow(driver)
     click(buttonByLabel(driver.tree(), '探活'))
     await driver.settle()
     const text = textOf(driver.tree())
@@ -808,6 +822,7 @@ describe('settings page', () => {
     })
     const driver = createPageDriver()
     await driver.settle()
+    await expandRow(driver)
     click(buttonByLabel(driver.tree(), '探活'))
     await driver.settle()
     expect(textOf(driver.tree())).toContain('探活未执行：宿主没有返回目标端点结果')
@@ -825,6 +840,7 @@ describe('settings page', () => {
     })
     const driver = createPageDriver()
     await driver.settle()
+    await expandRow(driver)
     click(buttonByLabel(driver.tree(), '探活'))
     await driver.settle()
     expect(textOf(driver.tree())).toContain('当前宿主未加载探活接口')
@@ -841,7 +857,7 @@ describe('settings page', () => {
     change(passwordInput(driver.tree()), { value: 'as_sk_unit_test_value' })
     change(inputById(driver.tree(), 'axl-label-0'), { value: '主邮箱' })
 
-    click(buttonByLabel(driver.tree(), '保存此密钥'))
+    click(buttonByLabel(driver.tree(), '保存修改'))
     await driver.settle()
 
     const keyWrite = server.calls.find((call) => call.method === 'POST' && call.url === '/api/anysearch-loop/key')
@@ -868,7 +884,7 @@ describe('settings page', () => {
     expect(labelByText(driver.tree(), '显示名称').props.htmlFor).toBe('axl-label-0')
   })
 
-  it('saves only the edited row and leaves the other baseline row intact', async () => {
+  it('saves the edited row together with the untouched baseline row', async () => {
     const server = installFakeServer({
       revision: 4,
       endpoints: [
@@ -883,7 +899,7 @@ describe('settings page', () => {
     click(buttonByLabel(driver.tree(), '编辑'))
     await driver.settle()
     change(inputById(driver.tree(), 'axl-label-1'), { value: 'renamed-second' })
-    click(buttonByLabel(driver.tree(), '保存此密钥'))
+    click(buttonByLabel(driver.tree(), '保存修改'))
     await driver.settle()
 
     const poolWrite = server.calls.find((call) => call.method === 'POST' && call.url === '/api/anysearch-loop/pool')
@@ -901,6 +917,7 @@ describe('settings page', () => {
     vi.stubGlobal('fetch', server.fetch)
     const driver = createPageDriver()
     await driver.settle()
+    await expandRow(driver)
     click(buttonByLabel(driver.tree(), '探活'))
     await driver.settle()
     const toast = expectNode(
@@ -1124,6 +1141,7 @@ describe('settings page', () => {
     // No status feed and no telemetry: nothing is proven yet.
     expect(statusBadge(driver.tree()).props['data-kind']).toBe('idle')
 
+    await expandRow(driver)
     click(buttonByLabel(driver.tree(), '探活'))
     await driver.settle()
 
@@ -1190,5 +1208,188 @@ describe('settings page', () => {
     // Unmount clears the poll instead of leaving it behind.
     driver.unmount()
     expect(timers.cleared).toHaveLength(1)
+  })
+
+  it('writes the pool once and then every typed key with a single save', async () => {
+    const server = installFakeServer({ revision: 1, endpoints: [{ id: 'k1', apiKeyEnv: 'ANYSEARCH_KEY_1' }] })
+    vi.stubGlobal('fetch', server.fetch)
+    const driver = createPageDriver()
+    await driver.settle()
+
+    // A clean page shows no save bar at all.
+    expect(nodesByClass(driver.tree(), 'axl-savebar')).toHaveLength(0)
+
+    await expandRow(driver)
+    change(passwordInput(driver.tree()), { value: 'unit-key-one' })
+    click(buttonByLabel(driver.tree(), '新增密钥'))
+    await driver.settle()
+    change(passwordInput(driver.tree()), { value: 'unit-key-two' })
+
+    const bar = nodesByClass(driver.tree(), 'axl-savebar')[0]
+    expect(bar).toBeDefined()
+    expect(textOf(bar)).toContain('有 2 处未保存修改')
+    expect(textOf(bar)).toContain('含 2 个新密钥')
+
+    click(buttonByLabel(driver.tree(), '保存修改'))
+    await driver.settle()
+
+    const writes = server.calls.filter((call) => call.method === 'POST')
+    expect(writes.map((call) => call.url)).toEqual([
+      '/api/anysearch-loop/pool',
+      '/api/anysearch-loop/key',
+      '/api/anysearch-loop/key',
+    ])
+    expect(writes[1]?.body).toEqual({ ref: 'ANYSEARCH_KEY_1', value: 'unit-key-one' })
+    expect(writes[2]?.body).toEqual({ ref: 'ANYSEARCH_KEY_2', value: 'unit-key-two' })
+    const after = driver.tree()
+    expect(textOf(after)).toContain('已保存')
+    expect(textOf(after)).not.toContain('unit-key-')
+    // Saving a new row must not leave the page looking dirty.
+    expect(nodesByClass(after, 'axl-savebar')).toHaveLength(0)
+  })
+
+  it('keeps a failed key on its row and reports it instead of claiming success', async () => {
+    const server = installFakeServer({
+      revision: 1,
+      endpoints: [
+        { id: 'k1', apiKeyEnv: 'ANYSEARCH_KEY_1' },
+        { id: 'k2', apiKeyEnv: 'ANYSEARCH_KEY_2' },
+      ],
+    })
+    const baseFetch = server.fetch
+    vi.stubGlobal('fetch', async (input: string, init?: RequestInit) => {
+      const body = init?.body === undefined ? undefined : (JSON.parse(String(init.body)) as { ref?: string })
+      if (input === '/api/anysearch-loop/key' && body?.ref === 'ANYSEARCH_KEY_2') {
+        return respond(400, { fields: [{ path: 'value', message: 'key rejected by the store' }] })
+      }
+      return baseFetch(input, init)
+    })
+    const driver = createPageDriver()
+    await driver.settle()
+
+    // Open both rows in turn and type a key into each.
+    await expandRow(driver)
+    change(passwordInput(driver.tree()), { value: 'unit-key-b' })
+    click(buttonByLabel(driver.tree(), '编辑'))
+    await driver.settle()
+    change(passwordInput(driver.tree()), { value: 'unit-key-a' })
+
+    click(buttonByLabel(driver.tree(), '保存修改'))
+    await driver.settle()
+
+    const text = textOf(driver.tree())
+    expect(text).toContain('有密钥未写入')
+    expect(text).toContain('key rejected by the store')
+    expect(text).not.toContain('已保存')
+    expect(server.state.configured.has('ANYSEARCH_KEY_1')).toBe(true)
+    expect(server.state.configured.has('ANYSEARCH_KEY_2')).toBe(false)
+  })
+
+  it('discards every edit only after a second click', async () => {
+    const server = installFakeServer({ revision: 1, endpoints: [{ id: 'k1', apiKeyEnv: 'ANYSEARCH_KEY_1', label: 'first' }] })
+    vi.stubGlobal('fetch', server.fetch)
+    const driver = createPageDriver()
+    await driver.settle()
+
+    await expandRow(driver)
+    change(inputById(driver.tree(), 'axl-label-0'), { value: 'renamed' })
+    click(buttonByLabel(driver.tree(), '放弃修改'))
+    await driver.settle()
+    expect(inputById(driver.tree(), 'axl-label-0').props.value).toBe('renamed')
+
+    click(buttonByLabel(driver.tree(), '再次点击放弃全部修改'))
+    await driver.settle()
+    expect(nodesByClass(driver.tree(), 'axl-savebar')).toHaveLength(0)
+    expect(textOf(driver.tree())).toContain('first')
+    expect(server.calls.some((call) => call.method === 'POST')).toBe(false)
+  })
+
+  it('removes a stored key only after a second click', async () => {
+    const server = installFakeServer({ revision: 1, endpoints: [{ id: 'k1', apiKeyEnv: 'ANYSEARCH_KEY_1' }] })
+    server.state.configured.add('ANYSEARCH_KEY_1')
+    vi.stubGlobal('fetch', server.fetch)
+    const driver = createPageDriver()
+    await driver.settle()
+
+    await expandRow(driver)
+    click(buttonByLabel(driver.tree(), '移除密钥'))
+    await driver.settle()
+    expect(server.calls.some((call) => call.url === '/api/anysearch-loop/key/remove')).toBe(false)
+
+    click(buttonByLabel(driver.tree(), '再次点击移除密钥'))
+    await driver.settle()
+    expect(server.calls.some((call) => call.url === '/api/anysearch-loop/key/remove')).toBe(true)
+    expect(server.state.configured.has('ANYSEARCH_KEY_1')).toBe(false)
+  })
+
+  it('switches the page language and remembers the choice', async () => {
+    const store = new Map<string, string>()
+    vi.stubGlobal('localStorage', {
+      getItem: (key: string) => store.get(key) ?? null,
+      setItem: (key: string, value: string) => store.set(key, value),
+    })
+    const server = installFakeServer({ revision: 1, endpoints: [{ id: 'k1', apiKeyEnv: 'ANYSEARCH_KEY_1' }] })
+    vi.stubGlobal('fetch', server.fetch)
+    const driver = createPageDriver()
+    await driver.settle()
+
+    expect(textOf(driver.tree())).toContain('AnySearch 密钥池')
+    const zh = buttonByLabel(driver.tree(), '中文')
+    expect(zh.props['aria-pressed']).toBe('true')
+
+    click(buttonByLabel(driver.tree(), 'English'))
+    await driver.settle()
+    const english = textOf(driver.tree())
+    expect(english).toContain('AnySearch key pool')
+    expect(english).toContain('Add key')
+    expect(buttonByLabel(driver.tree(), 'English').props['aria-pressed']).toBe('true')
+    expect(store.get('anysearch-loop.lang')).toBe('en')
+
+    // A fresh mount restores the stored language.
+    const second = createPageDriver()
+    await second.settle()
+    expect(textOf(second.tree())).toContain('AnySearch key pool')
+  })
+
+  it('falls back to the shell language when storage throws', async () => {
+    vi.stubGlobal('localStorage', {
+      getItem: () => {
+        throw new Error('denied')
+      },
+      setItem: () => {
+        throw new Error('denied')
+      },
+    })
+    const server = installFakeServer()
+    vi.stubGlobal('fetch', server.fetch)
+    const driver = createPageDriver()
+    await driver.settle()
+    expect(textOf(driver.tree())).toContain('AnySearch 密钥池')
+
+    click(buttonByLabel(driver.tree(), 'English'))
+    await driver.settle()
+    expect(textOf(driver.tree())).toContain('AnySearch key pool')
+  })
+
+  it('summarizes pool health in one strip', async () => {
+    const server = installFakeServer({
+      revision: 1,
+      endpoints: [
+        { id: 'k1', apiKeyEnv: 'ANYSEARCH_KEY_1' },
+        { id: 'k2', apiKeyEnv: 'ANYSEARCH_KEY_2' },
+        { id: 'k3', apiKeyEnv: 'ANYSEARCH_KEY_3', enabled: false },
+      ],
+    })
+    server.state.configured.add('ANYSEARCH_KEY_1')
+    vi.stubGlobal('fetch', server.fetch)
+    const driver = createPageDriver()
+    await driver.settle()
+
+    const strip = nodesByClass(driver.tree(), 'axl-health')[0]
+    expect(strip).toBeDefined()
+    // k1 configured (idle), k2 missing a key, k3 stopped.
+    expect(textOf(strip)).toContain('1 / 3 可用')
+    const kinds = nodesByClass(driver.tree(), 'axl-health-bar')[0]?.children.map((node) => (node as VNode).props['data-kind'])
+    expect(kinds).toEqual(['idle', 'missing', 'stopped'])
   })
 })

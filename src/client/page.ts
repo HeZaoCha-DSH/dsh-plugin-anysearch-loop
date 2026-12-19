@@ -11,14 +11,13 @@ import {
   POOL_LIMITS,
   POOL_STRATEGIES,
   validatePoolDocument,
-  type PoolEndpoint,
   type PoolEndpointStatus,
   type PoolFieldError,
   type PoolStrategy,
   type PoolView,
 } from '../pool-schema.js'
 import type { EndpointTelemetry, TelemetrySnapshot } from '../telemetry.js'
-import { NS } from './i18n.js'
+import { DICT, NS } from './i18n.js'
 import { nextIdentity } from './identity.js'
 import { createNoticeView, type Notice as NoticeItem } from './notice.js'
 import {
@@ -135,6 +134,49 @@ export interface ClientContext {
   effect(callback: () => void | (() => void), label?: string): unknown
 }
 
+
+/** Page language: follow the DSH shell, or a choice stored for this page only. */
+type Lang = 'auto' | 'zh' | 'en'
+
+/** localStorage key for the page-only language choice. */
+const LANG_KEY = 'anysearch-loop.lang'
+
+/** The smallest `localStorage` surface the language switch needs. */
+declare const localStorage: { getItem(key: string): string | null; setItem(key: string, value: string): void } | undefined
+
+/** Read the stored language; storage can be missing or throw (privacy modes). */
+function readLang(): Lang {
+  try {
+    const value = typeof localStorage === 'undefined' ? null : localStorage.getItem(LANG_KEY)
+    return value === 'zh' || value === 'en' ? value : 'auto'
+  } catch {
+    return 'auto'
+  }
+}
+
+/** Persist the language choice; a storage failure only loses the preference. */
+function writeLang(value: 'zh' | 'en'): void {
+  try {
+    if (typeof localStorage !== 'undefined') localStorage.setItem(LANG_KEY, value)
+  } catch {
+    // The choice still applies for this session.
+  }
+}
+
+/** Points of a five-pointed star, used by the inline flag icons. */
+function starPoints(cx: number, cy: number, radius: number): string {
+  const points: string[] = []
+  for (let index = 0; index < 10; index += 1) {
+    const r = index % 2 === 0 ? radius : radius * 0.4
+    const angle = -Math.PI / 2 + (index * Math.PI) / 5
+    points.push((cx + r * Math.cos(angle)).toFixed(2) + ',' + (cy + r * Math.sin(angle)).toFixed(2))
+  }
+  return points.join(' ')
+}
+
+/** Badge kinds in the order the health strip shows them. */
+const HEALTH_ORDER: readonly StatusKind[] = ['healthy', 'idle', 'watch', 'missing', 'issue', 'stopped']
+
 /**
  * Build the page component; React is passed in instead of being captured.
  *
@@ -145,9 +187,46 @@ export function createSettingsPage(React: ReactLike): (props: Record<string, unk
   const h = React.createElement
   const noticeView = createNoticeView({ createElement: h })
 
-    function SettingsPage(props: Record<string, unknown>): unknown {
+  /** Inline SVG flags: Windows does not render regional-indicator emoji. */
+  const flag = (code: 'zh' | 'en'): unknown => {
+    const box = { width: 18, height: 12, viewBox: '0 0 30 20', 'aria-hidden': 'true' }
+    if (code === 'zh') {
+      const small = [[10, 2], [12, 4], [12, 7], [10, 9]].map(([x, y], index) =>
+        h('polygon', { key: index, points: starPoints(x ?? 0, y ?? 0, 1), fill: '#ffde00' }),
+      )
+      return h('svg', box, h('rect', { width: 30, height: 20, fill: '#de2910' }), h('polygon', { points: starPoints(5, 5, 3), fill: '#ffde00' }), ...small)
+    }
+    const stripes = [0, 2, 4, 6, 8, 10, 12].map((row) =>
+      h('rect', { key: row, y: (row * 20) / 13, width: 30, height: 20 / 13, fill: '#b22234' }),
+    )
+    return h('svg', box, h('rect', { width: 30, height: 20, fill: '#fff' }), ...stripes, h('rect', { width: 12, height: 140 / 13, fill: '#3c3b6e' }))
+  }
+
+  /** The AnySearch mark: a ring of key segments around a hub (rotation). */
+  const brandMark = h(
+    'svg',
+    { width: 28, height: 28, viewBox: '0 0 28 28', 'aria-hidden': 'true' },
+    h('circle', { cx: 14, cy: 14, r: 10, fill: 'none', stroke: 'currentColor', 'stroke-width': 3, 'stroke-dasharray': '12 3.7', 'stroke-linecap': 'round' }),
+    h('circle', { cx: 14, cy: 14, r: 3, fill: 'currentColor' }),
+  )
+
+  const chevron = h(
+    'svg',
+    { width: 14, height: 14, viewBox: '0 0 16 16', 'aria-hidden': 'true' },
+    h('path', { d: 'M4 6l4 4 4-4', fill: 'none', stroke: 'currentColor', 'stroke-width': 1.8, 'stroke-linecap': 'round', 'stroke-linejoin': 'round' }),
+  )
+
+  function SettingsPage(props: Record<string, unknown>): unknown {
     const ctx = props.ctx as ClientContext
-    const t = ctx.locale.bind(NS)
+    const shellT = ctx.locale.bind(NS)
+    const [lang, setLang] = React.useState<Lang>(readLang)
+    /** Page translator: the stored language wins, the shell fills any gap. */
+    const t = (key: string, vars?: Record<string, string>): string => {
+      const own = lang === 'auto' ? undefined : DICT[lang]?.[key]
+      if (own === undefined) return shellT(key, vars)
+      return vars === undefined ? own : fill(own, vars)
+    }
+    const shownLang: 'zh' | 'en' = lang !== 'auto' ? lang : shellT('nav') === DICT.en?.nav ? 'en' : 'zh'
     const [view, setView] = React.useState<PoolView | undefined>(undefined)
     const [telemetry, setTelemetry] = React.useState<TelemetrySnapshot | undefined>(undefined)
     const [rows, setRows] = React.useState<Row[]>([])
@@ -155,16 +234,15 @@ export function createSettingsPage(React: ReactLike): (props: Record<string, unk
     const [banner, setBanner] = React.useState('')
     const [bannerTone, setBannerTone] = React.useState<Tone>('error')
     const [saving, setSaving] = React.useState(false)
-    const [savingUid, setSavingUid] = React.useState('')
     const [expanded, setExpanded] = React.useState<string>('')
     const [drafts, setDrafts] = React.useState<Record<string, KeyDraft>>({})
     const [keyEditor, setKeyEditor] = React.useState<Record<string, boolean>>({})
     const [advancedOpen, setAdvancedOpen] = React.useState<Record<string, boolean>>({})
-    const [technicalOpen, setTechnicalOpen] = React.useState<Record<string, boolean>>({})
     const [callsOpen, setCallsOpen] = React.useState<string>('')
     const [lastProbe, setLastProbe] = React.useState<Record<string, { tone: Tone; text: string; at: string }>>({})
+    /** Two-step confirmation token: a row uid (delete) or `key:` + uid (remove key). */
     const [pendingDelete, setPendingDelete] = React.useState<string>('')
-    const [pendingCancel, setPendingCancel] = React.useState<string>('')
+    const [pendingDiscard, setPendingDiscard] = React.useState(false)
     /** Row id whose recovery probe is in flight (at most one at a time). */
     const [probingId, setProbingId] = React.useState('')
     /** True while the one-click batch probe is running. */
@@ -194,10 +272,8 @@ export function createSettingsPage(React: ReactLike): (props: Record<string, unk
      * Adopt the server's revision/credential view without touching row identity.
      *
      * The endpoint list and strategy are the persisted baseline the editor is
-     * compared against, so they must move with the revision: after a key write
-     * that first persisted the draft, the page is no longer "dirty" merely
-     * because the old baseline was stale. Rows keep their uids, so drafts and
-     * delete confirmations survive.
+     * compared against, so they must move with the revision. Rows keep their
+     * uids, so drafts and delete confirmations survive.
      */
     const mergeRefs = (next: PoolView): void => {
       setView((current) => {
@@ -215,19 +291,27 @@ export function createSettingsPage(React: ReactLike): (props: Record<string, unk
       })
     }
 
-    const load = (): void => {
-      clearNotice()
+    const fetchTelemetry = (): void => {
+      void fetch('/api/anysearch-loop/telemetry', { headers: { accept: 'application/json' } })
+        .then(async (response) => (response.ok ? ((await response.json()) as TelemetrySnapshot) : undefined))
+        .then((snapshot) => setTelemetry(snapshot))
+        .catch(() => setTelemetry(undefined))
+    }
+
+    const fetchPool = (apply: (next: PoolView) => void): void => {
       void fetch('/api/anysearch-loop/pool', { headers: { accept: 'application/json' } })
         .then(async (response) => {
           if (!response.ok) throw new Error(t('failed') + ' (' + String(response.status) + ')')
           return (await response.json()) as PoolView
         })
-        .then(adopt)
+        .then(apply)
         .catch((error: unknown) => notify('error', error instanceof Error ? error.message : String(error)))
-      void fetch('/api/anysearch-loop/telemetry', { headers: { accept: 'application/json' } })
-        .then(async (response) => (response.ok ? ((await response.json()) as TelemetrySnapshot) : undefined))
-        .then((snapshot) => setTelemetry(snapshot))
-        .catch(() => setTelemetry(undefined))
+    }
+
+    const load = (): void => {
+      clearNotice()
+      fetchPool(adopt)
+      fetchTelemetry()
     }
 
     React.useEffect(() => {
@@ -237,36 +321,23 @@ export function createSettingsPage(React: ReactLike): (props: Record<string, unk
 
     /** Refresh baselines/metrics without discarding unsaved row drafts. */
     const refresh = (): void => {
-      void fetch('/api/anysearch-loop/pool', { headers: { accept: 'application/json' } })
-        .then(async (response) => {
-          if (!response.ok) throw new Error(t('failed') + ' (' + String(response.status) + ')')
-          return (await response.json()) as PoolView
-        })
-        .then((next) => mergeRefs(next))
-        .catch((error: unknown) => notify('error', error instanceof Error ? error.message : String(error)))
-      void fetch('/api/anysearch-loop/telemetry', { headers: { accept: 'application/json' } })
-        .then(async (response) => (response.ok ? ((await response.json()) as TelemetrySnapshot) : undefined))
-        .then((snapshot) => setTelemetry(snapshot))
-        .catch(() => setTelemetry(undefined))
+      fetchPool(mergeRefs)
+      fetchTelemetry()
     }
 
     /**
      * Latest in-flight state for the single status poll.
      *
-     * The interval closure must survive re-renders (one interval per render
-     * would leak timers), so the guard and the refresh callback are read from
-     * this stable holder instead of a stale render snapshot.
+     * The interval closure must survive re-renders, so the guard and the
+     * refresh callback are read from this stable holder.
      */
     const poll = React.useMemo(() => ({ busy: false, tick: (): void => undefined }), [])
-    poll.busy = saving || savingUid !== '' || probingAll || probingId !== ''
+    poll.busy = saving || probingAll || probingId !== ''
     poll.tick = refresh
 
     /**
-     * The only timer in the browser half: a 60 s status refresh.
-     *
-     * Skipped while a save/probe is in flight (that flow refreshes itself) and
-     * while the document is hidden, so a background tab costs nothing. The
-     * cleanup clears it; there is no other timer and no event stream.
+     * The only timer in the browser half: a 60 s status refresh, skipped while
+     * a save/probe is in flight and while the document is hidden.
      */
     React.useEffect(() => {
       const handle = setInterval(() => {
@@ -294,10 +365,11 @@ export function createSettingsPage(React: ReactLike): (props: Record<string, unk
       return { errors, global, document: result.ok ? result.document : undefined }
     }, [rows, strategy, view])
 
+    /** Compared without row uids: a freshly saved row keeps its editor uid. */
     const dirty = React.useMemo(() => {
       if (view === undefined) return false
       if (strategy !== view.strategy) return true
-      return JSON.stringify(toRows(view.endpoints)) !== JSON.stringify(rows)
+      return JSON.stringify(toEndpoints(toRows(view.endpoints))) !== JSON.stringify(toEndpoints(rows))
     }, [rows, strategy, view])
 
     const refState = React.useMemo(() => {
@@ -307,10 +379,7 @@ export function createSettingsPage(React: ReactLike): (props: Record<string, unk
       return map
     }, [view])
 
-    /**
-     * Persisted rows by id: a recovery probe targets a saved endpoint, so rows
-     * that exist only in the editor cannot be probed yet.
-     */
+    /** Persisted rows by id: a recovery probe targets a saved endpoint only. */
     const persistedById = React.useMemo(() => {
       const map = new Map<string, { enabled: boolean }>()
       if (view !== undefined) {
@@ -326,10 +395,7 @@ export function createSettingsPage(React: ReactLike): (props: Record<string, unk
     /** Batch probing needs the `{ all: true }` mode of the same route. */
     const supportsProbeAll = view !== undefined && view.capabilities?.includes('probeAll') === true
 
-    /**
-     * Per-endpoint runtime status: the last `GET /pool` snapshot overlaid with
-     * whatever a probe response in this session proved most recently.
-     */
+    /** Per-endpoint runtime status: the last snapshot overlaid with this session's probes. */
     const statusById = React.useMemo(() => {
       const map = new Map<string, PoolEndpointStatus>()
       if (view !== undefined && view.status !== undefined) {
@@ -373,15 +439,6 @@ export function createSettingsPage(React: ReactLike): (props: Record<string, unk
                 ? t('idle')
                 : t('healthy')
 
-    const statusColor = (kind: StatusKind): string =>
-      kind === 'issue'
-        ? 'var(--axl-bad)'
-        : kind === 'watch' || kind === 'missing'
-          ? 'var(--axl-warn)'
-          : kind === 'healthy'
-            ? 'var(--axl-ok)'
-            : 'var(--axl-muted)'
-
     /** Localize a detail token; an unknown code (e.g. `rate_limited`) is shown as-is. */
     const statusDetailLabel = (detail: string): string =>
       detail === 'auth_failed'
@@ -407,24 +464,16 @@ export function createSettingsPage(React: ReactLike): (props: Record<string, unk
       return parts.join(' · ')
     }
 
+    const badgeOf = (row: Row): StatusView =>
+      statusOf(statusById.get(row.id), telemetryByEndpoint.get(row.id), refState.get(row.apiKeyEnv) === true, row.enabled)
+
     const overview = React.useMemo(() => {
-      let enabled = 0
-      for (const row of rows) if (row.enabled) enabled += 1
-      let issues = 0
-      for (const row of rows) {
-        const badge = statusOf(
-          statusById.get(row.id),
-          telemetryByEndpoint.get(row.id),
-          refState.get(row.apiKeyEnv) === true,
-          row.enabled,
-        )
-        if (badge.kind === 'issue') issues += 1
-      }
+      const counts: Record<StatusKind, number> = { healthy: 0, idle: 0, watch: 0, missing: 0, issue: 0, stopped: 0 }
+      for (const row of rows) counts[badgeOf(row).kind] += 1
       const today = telemetry === undefined ? undefined : telemetry.today
       const calls = today === undefined ? 0 : today.calls
-      const successRate =
-        today === undefined || today.calls === 0 ? undefined : today.succeeded / today.calls
-      return { keys: rows.length, enabled, issues, calls, successRate }
+      const successRate = today === undefined || today.calls === 0 ? undefined : today.succeeded / today.calls
+      return { counts, usable: counts.healthy + counts.idle + counts.watch, calls, successRate }
     }, [rows, statusById, telemetryByEndpoint, telemetry, refState])
 
     const markKeyDraft = (uid: string, patch: Partial<KeyDraft>): void => {
@@ -445,12 +494,17 @@ export function createSettingsPage(React: ReactLike): (props: Record<string, unk
       })
     }
 
+    /** Typed key value for one row, or '' when nothing is pending. */
+    const pendingKey = (row: Row): string => {
+      const draft = drafts[row.uid]
+      return draft === undefined || draft.value.trim().length === 0 ? '' : draft.value
+    }
+
     /**
      * POST one valid pool document without adopting it into the editor.
      *
-     * Used by the normal save button (which then adopts the response) and by the
-     * key flow, which must persist a newly added row before the server accepts
-     * its credential reference, while keeping the user's unsaved draft intact.
+     * The save flow persists first because the key route only accepts a
+     * credential reference that already belongs to a saved endpoint.
      */
     const persistDocument = async (document: NonNullable<typeof validation.document>): Promise<PoolView | undefined> => {
       clearNotice()
@@ -461,17 +515,13 @@ export function createSettingsPage(React: ReactLike): (props: Record<string, unk
           body: JSON.stringify(document),
         })
         if (response.status === 409) {
-          // Report the revision that won so the user knows the reloaded document
-          // is newer, not merely "someone changed something".
+          // Report the revision that won so the user knows the reloaded document is newer.
           const payload = (await response.json().catch(() => ({}))) as { revision?: unknown }
           const revision =
             typeof payload.revision === 'number' && Number.isSafeInteger(payload.revision)
               ? payload.revision
               : undefined
-          notify(
-            'warning',
-            t('conflictRevision').replace('{revision}', revision === undefined ? '?' : String(revision)),
-          )
+          notify('warning', fill(t('conflictRevision'), { revision: revision === undefined ? '?' : String(revision) }))
           return undefined
         }
         if (!response.ok) {
@@ -487,125 +537,95 @@ export function createSettingsPage(React: ReactLike): (props: Record<string, unk
       }
     }
 
-    const normalizedEndpoint = (endpoint: PoolEndpoint): Record<string, unknown> => ({
-      id: endpoint.id,
-      apiKeyEnv: endpoint.apiKeyEnv,
-      baseURL: endpoint.baseURL ?? '',
-      account: endpoint.account ?? '',
-      dailyQuota: endpoint.dailyQuota === undefined ? '' : String(endpoint.dailyQuota),
-      priority: endpoint.priority === undefined ? '' : String(endpoint.priority),
-      label: endpoint.label ?? '',
-      note: endpoint.note ?? '',
-      enabled: endpoint.enabled !== false,
-    })
-
     const rowDirty = (row: Row): boolean => {
       if (view === undefined) return true
       const current = view.endpoints.find((endpoint) => endpoint.id === row.id)
       if (current === undefined) return true
-      const target = toEndpoints([row])[0] as PoolEndpoint | undefined
-      if (target === undefined) return true
-      return JSON.stringify(normalizedEndpoint(target)) !== JSON.stringify(normalizedEndpoint(current))
+      return JSON.stringify(toEndpoints(toRows([current]))) !== JSON.stringify(toEndpoints([row]))
     }
 
-    /** Build a document containing only this row's current values. */
-    const buildRowDocument = (row: Row): NonNullable<typeof validation.document> | undefined => {
-      if (view === undefined) return undefined
-      const target = toEndpoints([row])[0] as PoolEndpoint | undefined
-      if (target === undefined) return undefined
-      let replaced = false
-      const endpoints = view.endpoints.map((endpoint) => {
-        if (endpoint.id !== row.id) return endpoint
-        replaced = true
-        return target
-      })
-      if (!replaced) endpoints.push(target)
-      const result = validatePoolDocument({ revision: view.revision, strategy: view.strategy, endpoints })
-      return result.ok ? result.document : undefined
-    }
-
-    const saveRow = (row: Row): void => {
-      if (saving || savingUid !== '') return
-      const draft = drafts[row.uid]
-      const dirty = rowDirty(row)
-      if (!dirty && (draft === undefined || draft.value.trim().length === 0)) {
-        setExpanded('')
+    /**
+     * One save for everything: persist the pool when it changed, then write every
+     * typed key in order. Pool first, because the key route only accepts a
+     * reference that belongs to a saved endpoint.
+     */
+    const save = (): void => {
+      if (view === undefined || saving) return
+      const document = validation.document
+      if (document === undefined) {
+        notify('error', t('invalid'))
         return
       }
-      setSavingUid(row.uid)
+      setSaving(true)
+      setPendingDiscard(false)
       void (async () => {
         try {
           if (dirty) {
-            const document = buildRowDocument(row)
-            if (document === undefined) {
-              notify('error', t('invalid'))
-              return
-            }
             const next = await persistDocument(document)
             if (next === undefined) return
             mergeRefs(next)
           }
-          if (draft !== undefined && draft.value.trim().length > 0) {
-            const response = await fetch('/api/anysearch-loop/key', {
-              method: 'POST',
-              headers: { 'content-type': 'application/json', accept: 'application/json' },
-              body: JSON.stringify({ ref: row.apiKeyEnv, value: draft.value }),
-            })
-            if (!response.ok) {
-              const payload = (await response.json().catch(() => ({}))) as {
-                fields?: PoolFieldError[]
-                message?: string
-              }
-              const fields = payload.fields === undefined ? [] : payload.fields
-              const detail = fields.map((field) => field.message).join('; ')
-              throw new Error(
-                detail.length > 0 ? detail : payload.message ?? t('failed') + ' (' + String(response.status) + ')',
-              )
+          for (const row of rows) {
+            const value = pendingKey(row)
+            if (value.length === 0) continue
+            if (!(await writeKey(row, value))) {
+              notify('error', t('keyFailed'))
+              return
             }
-            mergeRefs((await response.json()) as PoolView)
-            markKeyDraft(row.uid, { value: '', saving: false, done: true })
-            setKeyEditor((current) => ({ ...current, [row.uid]: false }))
           }
-          notify('success', t('rowSaved'))
           setExpanded('')
-          setPendingCancel('')
-        } catch (error) {
-          notify('error', error instanceof Error ? error.message : String(error))
+          notify('success', t('saved'))
         } finally {
-          setSavingUid('')
+          setSaving(false)
         }
       })()
     }
 
-    const cancelRow = (row: Row): void => {
-      if (pendingCancel !== row.uid) {
-        setPendingCancel(row.uid)
+    /** Write one typed key; on failure the error stays on that row and it reopens. */
+    const writeKey = async (row: Row, value: string): Promise<boolean> => {
+      markKeyDraft(row.uid, { saving: true, error: '' })
+      try {
+        const response = await fetch('/api/anysearch-loop/key', {
+          method: 'POST',
+          headers: { 'content-type': 'application/json', accept: 'application/json' },
+          body: JSON.stringify({ ref: row.apiKeyEnv, value }),
+        })
+        if (!response.ok) {
+          const payload = (await response.json().catch(() => ({}))) as { fields?: PoolFieldError[]; message?: string }
+          const fields = payload.fields === undefined ? [] : payload.fields
+          const detail = fields.map((field) => field.message).join('; ')
+          throw new Error(detail.length > 0 ? detail : payload.message ?? t('failed') + ' (' + String(response.status) + ')')
+        }
+        mergeRefs((await response.json()) as PoolView)
+        markKeyDraft(row.uid, { value: '', saving: false, done: true, error: '' })
+        setKeyEditor((current) => ({ ...current, [row.uid]: false }))
+        return true
+      } catch (error) {
+        markKeyDraft(row.uid, { saving: false, error: error instanceof Error ? error.message : String(error) })
+        setExpanded(row.uid)
+        return false
+      }
+    }
+
+    const discard = (): void => {
+      if (!pendingDiscard) {
+        setPendingDiscard(true)
         return
       }
-      setPendingCancel('')
-      const draft = drafts[row.uid]
-      const hasScratch = rowDirty(row) || (draft !== undefined && draft.value.trim().length > 0)
-      if (!hasScratch) {
-        setExpanded('')
-        return
-      }
-      if (view === undefined || !view.endpoints.some((endpoint) => endpoint.id === row.id)) {
-        setRows((current) => current.filter((entry) => entry.uid !== row.uid))
-        forgetDrafts(new Set([row.uid]))
-        setExpanded('')
-        return
-      }
-      const baseline = view.endpoints.find((endpoint) => endpoint.id === row.id)
-      if (baseline !== undefined) {
-        const [replacement] = toRows([baseline])
-        setRows((current) => current.map((entry) => (entry.uid === row.uid ? replacement ?? entry : entry)))
-      }
-      markKeyDraft(row.uid, { value: '', error: '', done: false })
-      setKeyEditor((current) => ({ ...current, [row.uid]: false }))
+      setPendingDiscard(false)
+      if (view !== undefined) adopt(view)
+      setDrafts({})
+      setKeyEditor({})
       setExpanded('')
     }
 
     const removeKey = (row: Row): void => {
+      const token = 'key:' + row.uid
+      if (pendingDelete !== token) {
+        setPendingDelete(token)
+        return
+      }
+      setPendingDelete('')
       markKeyDraft(row.uid, { saving: true, error: '', done: false })
       void fetch('/api/anysearch-loop/key/remove', {
         method: 'POST',
@@ -623,22 +643,6 @@ export function createSettingsPage(React: ReactLike): (props: Record<string, unk
         .catch((error: unknown) => {
           markKeyDraft(row.uid, { saving: false, error: error instanceof Error ? error.message : String(error) })
         })
-    }
-
-    const save = (): void => {
-      if (view === undefined || validation.document === undefined || saving) return
-      setSaving(true)
-      void (async () => {
-        try {
-          const next = await persistDocument(validation.document as NonNullable<typeof validation.document>)
-          if (next !== undefined) {
-            mergeRefs(next)
-            notify('success', t('saved'))
-          }
-        } finally {
-          setSaving(false)
-        }
-      })()
     }
 
     /** Merge per-endpoint status from a probe snapshot into the session override. */
@@ -667,9 +671,8 @@ export function createSettingsPage(React: ReactLike): (props: Record<string, unk
           text: [t('probeSkipped'), code, detail].filter((part) => part.length > 0).join(' · ') || t('probeSkipped'),
         }
       }
-      const recovered = result.recovered === true
       const consumed = result.consumedQuota === true
-      if (recovered) {
+      if (result.recovered === true) {
         return { tone: 'success', text: t('probeRecovered') + ' · ' + t(consumed ? 'probeConsumed' : 'probeFree') }
       }
       return {
@@ -698,7 +701,7 @@ export function createSettingsPage(React: ReactLike): (props: Record<string, unk
       return [t('probeFailed'), code, detail].filter((part) => part.length > 0).join(' · ') || t('probeFailed')
     }
 
-    /** Attach batch outcomes to their cards as "last probe" chips. */
+    /** Attach batch outcomes to their rows as "last probe" chips. */
     const applyProbeChips = (results: readonly ProbeOutcome[]): void => {
       const uidById = new Map<string, string>()
       for (const row of rows) uidById.set(row.id, row.uid)
@@ -714,12 +717,27 @@ export function createSettingsPage(React: ReactLike): (props: Record<string, unk
       setLastProbe((current) => ({ ...current, ...chips }))
     }
 
+    /** POST one probe request and return its snapshot (or the failure text). */
+    const postProbe = async (
+      body: Record<string, unknown>,
+    ): Promise<{ results: ProbeOutcome[] } | { failure: string }> => {
+      const response = await fetch('/api/anysearch-loop/probe', {
+        method: 'POST',
+        headers: { 'content-type': 'application/json', accept: 'application/json' },
+        body: JSON.stringify(body),
+      })
+      if (!response.ok) return { failure: await probeFailure(response) }
+      const payload = (await response.json().catch(() => ({}))) as {
+        snapshot?: { probe?: ProbeOutcome[]; endpoints?: SnapshotEndpoint[] }
+      }
+      const snapshot = payload.snapshot
+      if (snapshot !== undefined && snapshot.endpoints !== undefined) applySnapshotStatus(snapshot.endpoints)
+      return { results: snapshot === undefined || snapshot.probe === undefined ? [] : snapshot.probe }
+    }
+
     /**
-     * Run one recovery probe for a persisted endpoint.
-     *
-     * A probe is a real search request: a successful probe with non-empty results
-     * consumes one chargeable call. The page states that cost next to the button
-     * (the API returns the authoritative snapshot; it never returns key material).
+     * Run one recovery probe for a persisted endpoint. A probe is a real search:
+     * a successful probe with non-empty results consumes one chargeable call.
      */
     const probeEndpoint = (row: Row): void => {
       if (probingId !== '' || probingAll || !persistedById.has(row.id)) return
@@ -732,31 +750,16 @@ export function createSettingsPage(React: ReactLike): (props: Record<string, unk
       void (async () => {
         let described: { tone: Tone; text: string } = { tone: 'error', text: t('probeFailed') }
         try {
-          const response = await fetch('/api/anysearch-loop/probe', {
-            method: 'POST',
-            headers: { 'content-type': 'application/json', accept: 'application/json' },
-            body: JSON.stringify({ endpointId: row.id }),
-          })
-          if (!response.ok) {
-            described = { tone: 'error', text: await probeFailure(response) }
-          } else {
-            const payload = (await response.json().catch(() => ({}))) as {
-              snapshot?: { probe?: ProbeOutcome[]; endpoints?: SnapshotEndpoint[] }
-            }
-            const snapshot = payload.snapshot
-            const results = snapshot === undefined || snapshot.probe === undefined ? [] : snapshot.probe
-            if (snapshot !== undefined && snapshot.endpoints !== undefined) {
-              applySnapshotStatus(snapshot.endpoints)
-            }
-            described = describeProbe(results.find((entry) => entry.endpointId === row.id))
-          }
+          const outcome = await postProbe({ endpointId: row.id })
+          described =
+            'failure' in outcome
+              ? { tone: 'error', text: outcome.failure }
+              : describeProbe(outcome.results.find((entry) => entry.endpointId === row.id))
         } catch (error) {
           described = { tone: 'error', text: error instanceof Error ? error.message : String(error) }
         } finally {
           setProbingId('')
         }
-        // A probe changes counters and may recover an account; refresh both views
-        // without replacing the editor rows (a new unsaved row must survive).
         refresh()
         setLastProbe((current) => ({
           ...current,
@@ -767,14 +770,11 @@ export function createSettingsPage(React: ReactLike): (props: Record<string, unk
     }
 
     /**
-     * Probe every saved, enabled endpoint that holds a configured key.
-     *
-     * One POST with `{ all: true }`: the host selects the targets, bounds the
-     * concurrency and returns a single snapshot, so the page never fans out N
-     * requests and never guesses which rows qualify.
+     * Probe every saved, enabled endpoint holding a key with one `{ all: true }`
+     * POST; the host selects the targets and bounds the concurrency.
      */
     const probeAll = (): void => {
-      if (probingAll || probingId !== '' || saving || savingUid !== '') return
+      if (probingAll || probingId !== '' || saving) return
       if (!supportsProbeAll) {
         notify('warning', t('probeAllUnsupported'))
         return
@@ -789,39 +789,25 @@ export function createSettingsPage(React: ReactLike): (props: Record<string, unk
         let message = t('probeFailed')
         let tone: Tone = 'error'
         try {
-          const response = await fetch('/api/anysearch-loop/probe', {
-            method: 'POST',
-            headers: { 'content-type': 'application/json', accept: 'application/json' },
-            body: JSON.stringify({ all: true }),
-          })
-          if (!response.ok) {
-            message = await probeFailure(response)
+          const outcome = await postProbe({ all: true })
+          if ('failure' in outcome) {
+            message = outcome.failure
+          } else if (outcome.results.length === 0) {
+            // Never report "0 ok" for a round that did not actually run.
+            message = t('probeEmptyResult')
+            tone = 'warning'
           } else {
-            const payload = (await response.json().catch(() => ({}))) as {
-              snapshot?: { probe?: ProbeOutcome[]; endpoints?: SnapshotEndpoint[] }
+            let ok = 0
+            let fail = 0
+            let skip = 0
+            for (const result of outcome.results) {
+              if (result.skipped === true) skip += 1
+              else if (result.recovered === true) ok += 1
+              else fail += 1
             }
-            const snapshot = payload.snapshot
-            const results = snapshot === undefined || snapshot.probe === undefined ? [] : snapshot.probe
-            if (snapshot !== undefined && snapshot.endpoints !== undefined) {
-              applySnapshotStatus(snapshot.endpoints)
-            }
-            if (results.length === 0) {
-              // Never report "0 ok" for a round that did not actually run.
-              message = t('probeEmptyResult')
-              tone = 'warning'
-            } else {
-              let ok = 0
-              let fail = 0
-              let skip = 0
-              for (const result of results) {
-                if (result.skipped === true) skip += 1
-                else if (result.recovered === true) ok += 1
-                else fail += 1
-              }
-              message = fill(t('probeAllDone'), { ok: String(ok), fail: String(fail), skip: String(skip) })
-              tone = fail > 0 ? 'error' : skip > 0 ? 'warning' : 'success'
-            }
-            applyProbeChips(results)
+            message = fill(t('probeAllDone'), { ok: String(ok), fail: String(fail), skip: String(skip) })
+            tone = fail > 0 ? 'error' : skip > 0 ? 'warning' : 'success'
+            applyProbeChips(outcome.results)
           }
         } catch (error) {
           message = error instanceof Error ? error.message : String(error)
@@ -851,23 +837,10 @@ export function createSettingsPage(React: ReactLike): (props: Record<string, unk
 
     const addRow = (): void => {
       const uid = nextUid()
-      setRows((current) => {
-        const identity = nextIdentity(current)
-        return [
-          ...current,
-          {
-            uid,
-            ...identity,
-            baseURL: '',
-            account: '',
-            dailyQuota: '',
-            priority: '',
-            label: '',
-            note: '',
-            enabled: true,
-          },
-        ]
-      })
+      setRows((current) => [
+        ...current,
+        { uid, ...nextIdentity(current), baseURL: '', account: '', dailyQuota: '', priority: '', label: '', note: '', enabled: true },
+      ])
       setExpanded(uid)
       setKeyEditor((current) => ({ ...current, [uid]: true }))
     }
@@ -878,8 +851,8 @@ export function createSettingsPage(React: ReactLike): (props: Record<string, unk
     const sparkline = (entry: EndpointTelemetry | undefined): unknown => {
       const recent = entry === undefined ? [] : entry.recent
       if (recent.length < 2) return null
-      const width = 110
-      const height = 22
+      const width = 84
+      const height = 20
       let max = 1
       for (const record of recent) if (record.latencyMs > max) max = record.latencyMs
       const points: string[] = []
@@ -893,114 +866,124 @@ export function createSettingsPage(React: ReactLike): (props: Record<string, unk
       return h(
         'svg',
         { className: 'axl-spark', viewBox: '0 0 ' + String(width) + ' ' + String(height), 'aria-hidden': 'true' },
-        h('polyline', {
-          points: points.join(' '),
-          fill: 'none',
-          stroke: 'currentColor',
-          'stroke-width': '1.5',
-          'stroke-linecap': 'round',
-          opacity: '0.65',
-        }),
+        h('polyline', { points: points.join(' '), fill: 'none', stroke: 'currentColor', 'stroke-width': '1.5', 'stroke-linecap': 'round' }),
       )
     }
 
-    const statTile = (label: string, value: string, tone?: string): unknown =>
+    const btn = (label: string, onClick: () => void, extra: Record<string, unknown> = {}): unknown =>
+      h('button', { type: 'button', className: 'axl-btn', onClick, ...extra }, label)
+
+    /* ------------------------------ header ------------------------------ */
+
+    const langButtons = (['zh', 'en'] as const).map((code) =>
       h(
-        'div',
-        { className: 'axl-stat' },
-        h('b', { style: tone === undefined ? undefined : { color: tone } }, value),
-        h('span', null, label),
-      )
+        'button',
+        {
+          key: code,
+          type: 'button',
+          'aria-pressed': shownLang === code ? 'true' : 'false',
+          onClick: () => {
+            setLang(code)
+            writeLang(code)
+          },
+        },
+        flag(code),
+        t(code === 'zh' ? 'langZh' : 'langEn'),
+      ),
+    )
 
     const header = h(
       'div',
-      null,
-      h('h2', { className: 'axl-title' }, t('title')),
-      h('p', { className: 'axl-sub' }, t('subtitle')),
-    )
-
-    const issueColor = overview.issues > 0 ? 'var(--axl-bad)' : undefined
-    const stats = h(
-      'div',
-      { className: 'axl-stats' },
-      statTile(t('statKeys'), String(overview.keys)),
-      statTile(t('statEnabled'), String(overview.enabled)),
-      statTile(t('statCalls'), String(overview.calls)),
-      statTile(
-        t('statSuccess'),
-        overview.successRate === undefined ? '-' : String(Math.round(overview.successRate * 100)) + '%',
+      { className: 'axl-top' },
+      h(
+        'div',
+        null,
+        h('div', { className: 'axl-brand' }, brandMark, h('h2', { className: 'axl-title' }, t('title'))),
+        h('p', { className: 'axl-sub' }, t('subtitle')),
       ),
-      statTile(t('statIssues'), String(overview.issues), issueColor),
+      h('div', { className: 'axl-lang', role: 'group', 'aria-label': t('langLabel') }, ...langButtons),
     )
 
-    const strategyButtons: unknown[] = []
-    for (const option of POOL_STRATEGIES) {
-      strategyButtons.push(
-        h(
-          'button',
-          {
-            key: option,
-            type: 'button',
-            'data-on': strategy === option ? '1' : '0',
-            'aria-pressed': strategy === option,
-            onClick: () => setStrategy(option),
-          },
-          strategyLabel(t, option),
-        ),
-      )
-    }
+    const total = rows.length
+    const healthText = fill(t('healthUsable'), { usable: String(overview.usable), total: String(total) })
+    const health =
+      total === 0
+        ? null
+        : h(
+            'div',
+            { className: 'axl-health' },
+            h(
+              'div',
+              { className: 'axl-health-bar', role: 'img', 'aria-label': healthText },
+              ...HEALTH_ORDER.filter((kind) => overview.counts[kind] > 0).map((kind) =>
+                h('span', {
+                  key: kind,
+                  'data-kind': kind,
+                  style: { flexGrow: overview.counts[kind] },
+                  title: statusLabel(kind) + ' ' + String(overview.counts[kind]),
+                }),
+              ),
+            ),
+            h(
+              'div',
+              { className: 'axl-health-text' },
+              h('span', null, healthText),
+              h('span', null, h('b', null, String(overview.calls)), t('statCalls')),
+              overview.successRate === undefined
+                ? null
+                : h('span', null, h('b', null, String(Math.round(overview.successRate * 100)) + '%'), t('statSuccess')),
+              overview.counts.issue > 0
+                ? h('span', { className: 'axl-err' }, h('b', null, String(overview.counts.issue)), t('statIssues'))
+                : null,
+            ),
+          )
+
+    const strategyButtons = POOL_STRATEGIES.map((option) =>
+      h(
+        'button',
+        {
+          key: option,
+          type: 'button',
+          'data-on': strategy === option ? '1' : '0',
+          'aria-pressed': strategy === option,
+          onClick: () => setStrategy(option),
+        },
+        strategyLabel(t, option),
+      ),
+    )
 
     const bar = h(
       'div',
       { className: 'axl-bar' },
-      h('span', { className: 'axl-note' }, t('strategy')),
-      h('div', { className: 'axl-seg', role: 'group', 'aria-label': t('strategy') }, ...strategyButtons),
       h(
-        'button',
-        {
-          type: 'button',
-          className: 'axl-btn',
-          onClick: addRow,
-          disabled: rows.length >= POOL_LIMITS.maxEndpoints,
-        },
-        t('add'),
+        'div',
+        { className: 'axl-bar-group' },
+        h('span', { className: 'axl-note' }, t('strategy')),
+        h('div', { className: 'axl-seg', role: 'group', 'aria-label': t('strategy') }, ...strategyButtons),
       ),
       h(
-        'button',
-        {
-          type: 'button',
-          className: 'axl-btn',
-          'data-batch': '1',
-          disabled: !canProbeAll || saving || savingUid !== '' || probingAll || probingId !== '',
+        'div',
+        { className: 'axl-bar-group' },
+        btn(probingAll ? t('probingAll') : t('probeAll'), probeAll, {
+          disabled: !canProbeAll || saving || probingAll || probingId !== '',
           title: supportsProbeAll ? t('probeAllCost') : t('probeAllUnsupported'),
-          onClick: probeAll,
-        },
-        probingAll ? t('probingAll') : t('probeAll'),
-      ),
-      h(
-        'button',
-        {
-          type: 'button',
-          className: 'axl-btn',
-          onClick: () => {
-            if (view !== undefined) adopt(view)
-          },
-          disabled: !dirty,
-        },
-        t('revert'),
-      ),
-      h(
-        'button',
-        {
-          type: 'button',
-          className: 'axl-btn',
-          'data-primary': '1',
-          disabled: !dirty || saving || validation.document === undefined,
-          onClick: save,
-        },
-        saving ? t('saving') : dirty ? t('save') : t('saved'),
+        }),
+        btn(t('add'), addRow, { disabled: rows.length >= POOL_LIMITS.maxEndpoints }),
       ),
     )
+
+    const banners: unknown[] = []
+    const pushBanner = (key: string, tone: Tone, text: string, role = 'status'): void => {
+      banners.push(h('div', { key, className: 'axl-banner', 'data-tone': tone, role }, text))
+    }
+    if (validation.global.length > 0) pushBanner('invalid', 'error', t('invalid') + ': ' + validation.global.join('; '), 'alert')
+    if (strategyOnly) pushBanner('strategy', 'info', t('strategyOnlyHint'))
+    if (view !== undefined && view.warnings !== undefined && view.warnings.length > 0) {
+      pushBanner('warnings', 'warning', view.warnings.join(' '))
+    }
+    if (view !== undefined && !supportsProbe) pushBanner('probe', 'info', t('probeUnsupported'))
+
+    /* ------------------------------- rows ------------------------------- */
 
     const cards: unknown[] = []
     for (let index = 0; index < rows.length; index += 1) {
@@ -1008,22 +991,19 @@ export function createSettingsPage(React: ReactLike): (props: Record<string, unk
       if (row === undefined) continue
       const configured = refState.get(row.apiKeyEnv) === true
       const entry = telemetryByEndpoint.get(row.id)
-      const badge = statusOf(statusById.get(row.id), entry, configured, row.enabled)
-      const healthLabel = statusLabel(badge.kind)
-      const healthColor = statusColor(badge.kind)
+      const badge = badgeOf(row)
       const badgeTitle = statusTitle(badge)
       const isOpen = expanded === row.uid
       const draft = drafts[row.uid]
-
       const persisted = persistedById.get(row.id)
-      const rowHasChanges = rowDirty(row)
       const probeState = lastProbe[row.uid]
-      const configuredBits: string[] = []
-      if (entry !== undefined) {
-        configuredBits.push(t('calls') + ': ' + String(entry.total))
-        configuredBits.push(t('successRate') + ': ' + String(Math.round((entry.succeeded / Math.max(1, entry.total)) * 100)) + '%')
-        if (entry.latencyEwmaMs !== undefined) configuredBits.push(t('avgLatency') + ': ' + String(entry.latencyEwmaMs) + ' ms')
-        if (entry.lastErrorCode !== undefined) configuredBits.push(t('lastError') + ': ' + entry.lastErrorCode)
+      const hasLabel = row.label.trim().length > 0
+
+      const metricBits: string[] = []
+      if (entry !== undefined && entry.total > 0) {
+        metricBits.push(String(entry.total) + ' ' + t('calls'))
+        metricBits.push(String(Math.round((entry.succeeded / entry.total) * 100)) + '%')
+        if (entry.latencyEwmaMs !== undefined) metricBits.push(String(entry.latencyEwmaMs) + ' ms')
       }
 
       const inputField = (
@@ -1051,13 +1031,52 @@ export function createSettingsPage(React: ReactLike): (props: Record<string, unk
             'aria-invalid': error === undefined ? 'false' : 'true',
             onChange: (event: { target: { value: string } }) => onChange(event.target.value),
           }),
-          h('small', { className: 'axl-hint', id: 'axl-' + key + '-hint-' + String(index) }, hint ?? ''),
-          error === undefined ? null : h('div', { className: 'axl-err', role: 'alert' }, error),
+          error === undefined
+            ? h('small', { className: 'axl-hint', id: 'axl-' + key + '-hint-' + String(index) }, hint ?? '')
+            : h('div', { className: 'axl-err', role: 'alert', id: 'axl-' + key + '-hint-' + String(index) }, error),
         )
       }
 
-      const labelField = inputField('label', t('label'), row.label, (value) => update(index, { label: value }), t('labelHint'))
-      const advancedFields = h(
+      const keyEditing = keyEditor[row.uid] === true || !configured
+      const keyMessage =
+        draft !== undefined && draft.error.length > 0
+          ? draft.error
+          : configured
+            ? t('configured')
+            : t('notConfigured')
+      const keyField = h(
+        'div',
+        { className: 'axl-field' },
+        h('label', { htmlFor: 'axl-key-' + String(index) }, t('apiKey')),
+        h(
+          'div',
+          { className: 'axl-actions' },
+          keyEditing
+            ? h('input', {
+                id: 'axl-key-' + String(index),
+                className: 'axl-input',
+                style: { flex: '1 1 200px' },
+                type: 'password',
+                autoComplete: 'off',
+                'aria-label': t('apiKey') + ' ' + row.id,
+                placeholder: configured ? t('keyConfiguredHint') : t('apiKeyHint'),
+                value: draft === undefined ? '' : draft.value,
+                onChange: (event: { target: { value: string } }) =>
+                  markKeyDraft(row.uid, { value: event.target.value, done: false, error: '' }),
+              })
+            : null,
+          keyEditing && configured
+            ? btn(t('keepKey'), () => {
+                setKeyEditor((current) => ({ ...current, [row.uid]: false }))
+                markKeyDraft(row.uid, { value: '', error: '' })
+              })
+            : null,
+          keyEditing ? null : btn(t('replaceKey'), () => setKeyEditor((current) => ({ ...current, [row.uid]: true }))),
+        ),
+        h('small', { className: draft !== undefined && draft.error.length > 0 ? 'axl-err' : 'axl-hint', 'aria-live': 'polite' }, keyMessage),
+      )
+
+      const routing = h(
         'details',
         {
           className: 'axl-group',
@@ -1065,7 +1084,7 @@ export function createSettingsPage(React: ReactLike): (props: Record<string, unk
           onToggle: (event: { target: { open?: boolean } }) =>
             setAdvancedOpen((current) => ({ ...current, [row.uid]: event.target.open === true })),
         },
-        h('summary', null, t('advanced')),
+        h('summary', null, t('groupRouting')),
         h(
           'div',
           { className: 'axl-group-body' },
@@ -1080,93 +1099,6 @@ export function createSettingsPage(React: ReactLike): (props: Record<string, unk
           inputField('note', t('note'), row.note, (value) => update(index, { note: value }), t('noteHint')),
         ),
       )
-      const technicalFields = h(
-        'details',
-        {
-          className: 'axl-group',
-          open: technicalOpen[row.uid] === true,
-          onToggle: (event: { target: { open?: boolean } }) =>
-            setTechnicalOpen((current) => ({ ...current, [row.uid]: event.target.open === true })),
-        },
-        h('summary', null, t('technical')),
-        h(
-          'div',
-          { className: 'axl-group-body' },
-          h('p', { className: 'axl-hint' }, t('systemIdHint')),
-          h('p', { className: 'axl-hint' }, t('id') + ': ' + row.id),
-          h('p', { className: 'axl-hint' }, t('reference') + ': ' + row.apiKeyEnv),
-        ),
-      )
-
-      const keyEditing = keyEditor[row.uid] === true || !configured
-      const keyRow = h(
-        'div',
-        { className: 'axl-actions' },
-        keyEditing
-          ? [
-              h('input', {
-                key: 'key-input',
-                className: 'axl-input',
-                style: { flex: '1 1 220px' },
-                type: 'password',
-                autoComplete: 'off',
-                'aria-label': t('apiKey') + ' ' + row.id,
-                placeholder: configured ? t('keyConfiguredHint') : t('apiKeyHint'),
-                value: draft === undefined ? '' : draft.value,
-                onChange: (event: { target: { value: string } }) =>
-                  markKeyDraft(row.uid, { value: event.target.value, done: false }),
-              }),
-              configured
-                ? h(
-                    'button',
-                    {
-                      key: 'keep-key',
-                      type: 'button',
-                      className: 'axl-btn',
-                      onClick: () => setKeyEditor((current) => ({ ...current, [row.uid]: false })),
-                    },
-                    t('keepKey'),
-                  )
-                : null,
-            ]
-          : [
-              h('span', { key: 'key-status', className: 'axl-note' }, t('configured')),
-              h(
-                'button',
-                {
-                  key: 'replace-key',
-                  type: 'button',
-                  className: 'axl-btn',
-                  onClick: () => setKeyEditor((current) => ({ ...current, [row.uid]: true })),
-                },
-                t('replaceKey'),
-              ),
-            ],
-        configured
-          ? h(
-              'button',
-              {
-                type: 'button',
-                className: 'axl-btn',
-                'data-danger': '1',
-                disabled: savingUid === row.uid,
-                onClick: () => removeKey(row),
-              },
-              t('removeKey'),
-            )
-          : null,
-        h(
-          'span',
-          { className: 'axl-note', 'aria-live': 'polite' },
-          draft !== undefined && draft.error.length > 0
-            ? draft.error
-            : draft !== undefined && draft.done
-              ? t('keySaved')
-              : configured
-                ? t('configured')
-                : t('notConfigured'),
-        ),
-      )
 
       const recentRows: unknown[] = []
       const recent = entry === undefined || callsOpen !== row.uid ? [] : entry.recent
@@ -1179,253 +1111,216 @@ export function createSettingsPage(React: ReactLike): (props: Record<string, unk
             { key: row.id + '-r' + String(position) },
             h('td', null, formatTime(record.at)),
             h('td', null, record.operation),
-            h(
-              'td',
-              { style: { color: record.ok ? 'var(--axl-ok)' : 'var(--axl-bad)' } },
-              record.ok ? t('ok') : t('fail'),
-            ),
+            h('td', { 'data-ok': record.ok ? '1' : '0' }, record.ok ? t('ok') : t('fail')),
             h('td', null, String(record.latencyMs) + ' ms'),
             h('td', null, record.code === undefined ? '-' : record.code),
             h('td', null, record.requestId === undefined ? '-' : record.requestId.slice(0, 18)),
           ),
         )
       }
-
-      const details = callsOpen === row.uid
-        ? h(
-            'div',
-            null,
-            recentRows.length === 0
-              ? h('p', { className: 'axl-note' }, t('noCalls'))
-              : h(
-                  'div',
-                  { className: 'axl-scroll' },
+      const callsTable =
+        callsOpen !== row.uid
+          ? null
+          : recentRows.length === 0
+            ? h('p', { className: 'axl-note' }, t('noCalls'))
+            : h(
+                'div',
+                { className: 'axl-scroll' },
+                h(
+                  'table',
+                  { className: 'axl-table' },
                   h(
-                    'table',
-                    { className: 'axl-table' },
+                    'thead',
+                    null,
                     h(
-                      'thead',
+                      'tr',
                       null,
-                      h(
-                        'tr',
-                        null,
-                        h('th', { scope: 'col' }, t('time')),
-                        h('th', { scope: 'col' }, t('op')),
-                        h('th', { scope: 'col' }, t('status')),
-                        h('th', { scope: 'col' }, t('latencyMs')),
-                        h('th', { scope: 'col' }, t('code')),
-                        h('th', { scope: 'col' }, t('requestId')),
-                      ),
+                      ...['time', 'op', 'status', 'latencyMs', 'code', 'requestId'].map((key) => h('th', { key, scope: 'col' }, t(key))),
                     ),
-                    h('tbody', null, ...recentRows),
                   ),
+                  h('tbody', null, ...recentRows),
                 ),
-          )
-        : null
+              )
 
+      const diagnostics = h(
+        'div',
+        { className: 'axl-section' },
+        h('p', { className: 'axl-section-title' }, t('groupDiagnostics')),
+        h(
+          'div',
+          { className: 'axl-actions' },
+          btn(probingId === row.id ? t('probing') : t('probe'), () => probeEndpoint(row), {
+            disabled: probingId !== '' || probingAll || persisted === undefined || !persisted.enabled || !supportsProbe,
+            title: supportsProbe ? t('probeCost') : t('probeUnsupported'),
+          }),
+          btn(callsOpen === row.uid ? t('hideCalls') : t('showCalls'), () => setCallsOpen(callsOpen === row.uid ? '' : row.uid), {
+            'aria-expanded': callsOpen === row.uid,
+          }),
+        ),
+        h('p', { className: 'axl-hint' }, t('probeCost') + ' ' + t('probeNotCounted')),
+        h('p', { className: 'axl-hint', title: t('systemIdHint') }, t('id') + ': ' + row.id + '    ' + t('reference') + ': ' + row.apiKeyEnv),
+        callsTable,
+      )
+
+      const danger = h(
+        'div',
+        { className: 'axl-danger' },
+        h('p', { className: 'axl-section-title' }, t('dangerZone')),
+        configured
+          ? btn(pendingDelete === 'key:' + row.uid ? t('confirmRemoveKey') : t('removeKey'), () => removeKey(row), {
+              'data-danger': '1',
+              disabled: draft !== undefined && draft.saving,
+              onBlur: () => setPendingDelete(''),
+            })
+          : null,
+        btn(pendingDelete === row.uid ? t('confirmRemove') : t('remove'), () => removeRow(row.uid), {
+          'data-danger': '1',
+          onBlur: () => setPendingDelete(''),
+        }),
+      )
+
+      const probeTone = probeState === undefined ? undefined : probeState.tone === 'info' ? 'warning' : probeState.tone
       cards.push(
         h(
           'section',
           {
             key: row.uid,
-            className: 'axl-card',
+            className: 'axl-row',
             'data-off': row.enabled ? '0' : '1',
             'data-expanded': isOpen ? '1' : '0',
             'aria-label': row.id,
           },
           h(
             'div',
-            { className: 'axl-card-head' },
+            { className: 'axl-row-head' },
+            h('span', { className: 'axl-dot', 'data-kind': badge.kind, 'aria-hidden': 'true' }),
             h(
               'div',
-              { className: 'axl-summary' },
+              { className: 'axl-who' },
+              h('strong', null, hasLabel ? row.label : row.id),
               h(
                 'div',
-                { className: 'axl-who' },
+                { className: 'axl-meta' },
+                hasLabel ? h('small', null, row.id) : null,
+                row.account.trim().length > 0 ? h('small', null, row.account) : null,
                 h(
-                  'strong',
-                  null,
-                  h('span', {
-                    className: 'axl-dot',
-                    style: { background: configured ? 'var(--axl-ok)' : 'var(--axl-muted)', marginRight: '7px' },
-                    'aria-hidden': 'true',
-                  }),
-                  row.label.trim().length > 0 ? row.label : row.id,
-                  row.label.trim().length > 0 ? ' (' + row.id + ')' : '',
+                  'span',
+                  {
+                    className: 'axl-badge axl-status',
+                    'data-kind': badge.kind,
+                    title: badgeTitle.length === 0 ? undefined : badgeTitle,
+                  },
+                  statusLabel(badge.kind),
+                  badge.at === undefined ? null : h('span', { className: 'axl-status-detail' }, formatTime(badge.at)),
                 ),
-                h('small', null, row.apiKeyEnv + (row.account.trim().length > 0 ? ' · ' + row.account : '')),
-                h(
-                  'div',
-                  { className: 'axl-summary-meta' },
-                  h(
-                    'span',
-                    {
-                      className: 'axl-badge axl-status',
-                      'data-kind': badge.kind,
-                      style: { borderColor: healthColor },
-                      title: badgeTitle.length === 0 ? undefined : badgeTitle,
-                    },
-                    h('span', { className: 'axl-dot', style: { background: healthColor }, 'aria-hidden': 'true' }),
-                    healthLabel,
-                    badge.at === undefined
-                      ? null
-                      : h('span', { className: 'axl-status-detail' }, formatTime(badge.at)),
-                  ),
-                  configured ? null : h('span', { className: 'axl-badge' }, t('notConfiguredShort')),
-                  rowHasChanges ? h('span', { className: 'axl-unsaved' }, t('unsaved')) : null,
-                  probeState === undefined
-                    ? null
-                    : h(
-                        'span',
-                        {
-                          className: 'axl-badge',
-                          style: {
-                            color: `var(--axl-${probeState.tone === 'success' ? 'ok' : probeState.tone === 'warning' ? 'warn' : 'bad'})`,
-                            borderColor: `var(--axl-${probeState.tone === 'success' ? 'ok' : probeState.tone === 'warning' ? 'warn' : 'bad'})`,
-                          },
-                          title: probeState.text,
-                        },
-                        (probeState.tone === 'success'
-                          ? t('probeRecentSuccess')
-                          : probeState.tone === 'warning'
-                            ? t('probeSkipped')
-                            : t('probeRecentFail')) +
-                          ' ' +
-                          formatTime(probeState.at),
-                      ),
-                ),
+                rowDirty(row) ? h('span', { className: 'axl-unsaved' }, t('unsaved')) : null,
+                probeState === undefined
+                  ? null
+                  : h(
+                      'span',
+                      { className: 'axl-badge', 'data-tone': probeTone, title: probeState.text },
+                      (probeState.tone === 'success'
+                        ? t('probeRecentSuccess')
+                        : probeState.tone === 'warning'
+                          ? t('probeSkipped')
+                          : t('probeRecentFail')) +
+                        ' ' +
+                        formatTime(probeState.at),
+                    ),
               ),
             ),
+            metricBits.length === 0
+              ? null
+              : h('div', { className: 'axl-metrics' }, h('span', null, metricBits.join(' · ')), sparkline(entry)),
             h(
               'div',
-              { className: 'axl-card-actions' },
+              { className: 'axl-row-actions' },
               h(
                 'label',
-                { className: 'axl-switch' },
+                { className: 'axl-switch', title: row.enabled ? t('enabled') : t('disabled') },
                 h('input', {
                   type: 'checkbox',
                   checked: row.enabled,
                   'aria-label': t('enabled') + ' ' + row.id,
                   onChange: (event: { target: { checked: boolean } }) => update(index, { enabled: event.target.checked }),
                 }),
-                row.enabled ? t('enabled') : t('disabled'),
               ),
               h(
                 'button',
                 {
                   type: 'button',
-                  className: 'axl-btn',
-                  disabled:
-                    probingId !== '' ||
-                    probingAll ||
-                    persisted === undefined ||
-                    !persisted.enabled ||
-                    !supportsProbe,
-                  title: supportsProbe ? t('probeCost') : t('probeUnsupported'),
-                  onClick: () => probeEndpoint(row),
-                },
-                probingId === row.id ? t('probing') : t('probe'),
-              ),
-              h(
-                'button',
-                {
-                  type: 'button',
-                  className: 'axl-btn',
+                  className: 'axl-btn axl-chevron',
+                  'data-quiet': '1',
                   onClick: () => setExpanded(isOpen ? '' : row.uid),
-                  'aria-expanded': isOpen,
+                  'aria-expanded': isOpen ? 'true' : 'false',
                   'aria-controls': 'axl-form-' + row.uid,
                 },
                 isOpen ? t('collapse') : t('expand'),
-              ),
-              h(
-                'button',
-                {
-                  type: 'button',
-                  className: 'axl-btn',
-                  'data-danger': '1',
-                  onClick: () => removeRow(row.uid),
-                  onBlur: () => setPendingDelete(''),
-                },
-                pendingDelete === row.uid ? t('confirmRemove') : t('remove'),
+                chevron,
               ),
             ),
           ),
-          configuredBits.length === 0
-            ? null
-            : h(
-                'div',
-                { className: 'axl-metrics' },
-                h('span', null, configuredBits.join('  ·  ')),
-                sparkline(entry),
-              ),
           isOpen
             ? h(
                 'div',
-                { className: 'axl-card-body', id: 'axl-form-' + row.uid },
-                labelField,
-                keyRow,
-                advancedFields,
-                technicalFields,
-                h('p', { className: 'axl-hint' }, t('probeCost')),
-                h('p', { className: 'axl-hint' }, t('probeNotCounted')),
+                { className: 'axl-panel', id: 'axl-form-' + row.uid },
                 h(
                   'div',
-                  { className: 'axl-row-actions' },
-                  h(
-                    'button',
-                    {
-                      type: 'button',
-                      className: 'axl-btn',
-                      onClick: () => setCallsOpen(callsOpen === row.uid ? '' : row.uid),
-                      'aria-expanded': callsOpen === row.uid,
-                    },
-                    callsOpen === row.uid ? t('hideCalls') : t('showCalls'),
-                  ),
-                  h(
-                    'button',
-                    {
-                      type: 'button',
-                      className: 'axl-btn',
-                      onClick: () => cancelRow(row),
-                      onBlur: () => setPendingCancel(''),
-                      disabled: savingUid === row.uid,
-                    },
-                    pendingCancel === row.uid ? t('confirmCancel') : t('cancel'),
-                  ),
-                  h(
-                    'button',
-                    {
-                      type: 'button',
-                      className: 'axl-btn',
-                      'data-primary': '1',
-                      disabled: savingUid === row.uid || saving,
-                      onClick: () => saveRow(row),
-                    },
-                    savingUid === row.uid ? t('saving') : t('saveRow'),
-                  ),
+                  { className: 'axl-grid' },
+                  inputField('label', t('label'), row.label, (value) => update(index, { label: value }), t('labelHint')),
+                  keyField,
                 ),
-                details,
+                routing,
+                diagnostics,
+                danger,
               )
             : null,
         ),
       )
     }
 
+    /* --------------------------- page assembly --------------------------- */
+
     const loading = view === undefined && banner.length === 0
     const body = loading
       ? h('div', { className: 'axl-empty', 'aria-busy': 'true' }, t('loading'))
       : rows.length === 0
         ? h('div', { className: 'axl-empty' }, t(strategyOnly ? 'strategyOnly' : 'empty'))
-        : h('div', { style: { display: 'grid', gap: '12px' } }, ...cards)
+        : h('div', { className: 'axl-list' }, ...cards)
 
-    const globalBanner =
-      validation.global.length === 0
-        ? null
-        : h(
-            'div',
-            { className: 'axl-banner', role: 'alert' },
-            h('span', null, t('invalid') + '：' + validation.global.join('；')),
-          )
+    let changes = view !== undefined && strategy !== view.strategy ? 1 : 0
+    let keysPending = 0
+    for (const row of rows) {
+      const typed = pendingKey(row).length > 0
+      if (typed) keysPending += 1
+      if (typed || rowDirty(row)) changes += 1
+    }
+    if (view !== undefined) {
+      for (const endpoint of view.endpoints) if (!rows.some((row) => row.id === endpoint.id)) changes += 1
+    }
+    const showSaveBar = view !== undefined && (dirty || keysPending > 0)
+    const saveBar = !showSaveBar
+      ? null
+      : h(
+          'div',
+          { className: 'axl-savebar', role: 'region', 'aria-label': t('save') },
+          h(
+            'span',
+            { 'aria-live': 'polite' },
+            validation.document === undefined
+              ? t('invalid')
+              : fill(t('unsavedCount'), { count: String(changes) }) +
+                  (keysPending > 0 ? fill(t('unsavedKeys'), { count: String(keysPending) }) : ''),
+          ),
+          btn(pendingDiscard ? t('confirmDiscard') : t('discard'), discard, {
+            disabled: saving,
+            onBlur: () => setPendingDiscard(false),
+          }),
+          btn(saving ? t('saving') : t('save'), save, {
+            'data-primary': '1',
+            disabled: saving || validation.document === undefined,
+          }),
+        )
 
     const noticeItems: NoticeItem[] =
       banner.length === 0
@@ -1450,29 +1345,31 @@ export function createSettingsPage(React: ReactLike): (props: Record<string, unk
           ]
     const notice = noticeItems.length === 0 ? null : noticeView({ notices: noticeItems, onDismiss: () => clearNotice() })
 
+    const about = h(
+      'details',
+      { className: 'axl-group axl-about' },
+      h('summary', null, t('aboutTitle')),
+      h(
+        'ul',
+        null,
+        h('li', null, t('quotaNote')),
+        h('li', null, t('probeCost')),
+        h('li', null, t('probeNotCounted')),
+        supportsProbeAll ? h('li', null, t('autoRetryHint')) : null,
+      ),
+    )
+
     return h(
       'div',
-      { className: 'axl-pool' },
+      { className: 'axl-pool', 'data-dirty': showSaveBar ? '1' : '0', lang: shownLang === 'zh' ? 'zh-CN' : 'en' },
       header,
-      stats,
-      h('p', { className: 'axl-hint' }, t('probeNotCounted')),
-      globalBanner,
+      health,
       bar,
-      strategyOnly ? h('p', { className: 'axl-note', role: 'status' }, t('strategyOnlyHint')) : null,
-      view !== undefined && view.warnings !== undefined && view.warnings.length > 0
-        ? h(
-            'p',
-            { className: 'axl-note', role: 'status', style: { color: 'var(--axl-warn)' } },
-            view.warnings.join(' · '),
-          )
-        : null,
-      view !== undefined && !supportsProbe
-        ? h('p', { className: 'axl-note', role: 'status' }, t('probeUnsupported'))
-        : null,
-      supportsProbeAll ? h('p', { className: 'axl-hint' }, t('autoRetryHint')) : null,
+      ...banners,
       body,
+      about,
+      saveBar,
       notice,
-      h('p', { className: 'axl-note' }, t('quotaNote')),
     )
   }
 

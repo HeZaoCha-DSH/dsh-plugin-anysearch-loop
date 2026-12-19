@@ -139,12 +139,27 @@ export function apply(ctx: Context, config: unknown): void {
     warn: (message) => logger.warn(message),
   })
 
-  /** Late-bound admission service: the composition may publish it after load. */
-  let connectionService: ConnectionLike | undefined
+  /**
+   * Late-bound admission service: the composition may publish it after load.
+   *
+   * DSH 0.3's `connection.admit()` reads `connection.authentication` through the
+   * caller's context, so Cordis refuses it unless that service is injected too
+   * (every settings route then failed closed with 503). Prefer the scope that
+   * injects both; older hosts without the authentication service keep the
+   * plain `connection` binding.
+   */
+  let plainConnection: ConnectionLike | undefined
+  let authConnection: ConnectionLike | undefined
   ctx.inject(['connection'], (child) => {
-    connectionService = (child as unknown as { connection: ConnectionLike }).connection
+    plainConnection = (child as unknown as { connection: ConnectionLike }).connection
     child.effect(() => () => {
-      connectionService = undefined
+      plainConnection = undefined
+    })
+  })
+  ctx.inject(['connection', 'connection.authentication'], (child) => {
+    authConnection = (child as unknown as { connection: ConnectionLike }).connection
+    child.effect(() => () => {
+      authConnection = undefined
     })
   })
 
@@ -230,7 +245,7 @@ export function apply(ctx: Context, config: unknown): void {
       service: poolService,
       describeReferences: (names) => describeReferences(ctx, names),
       validateWithCore,
-      connection: () => connectionService,
+      connection: () => authConnection ?? plainConnection,
       telemetry,
       writeSecret: (reference, value) => writeCredential(ctx.credentials, reference, value),
       removeSecret: (reference) => removeCredential(ctx.credentials, reference),
