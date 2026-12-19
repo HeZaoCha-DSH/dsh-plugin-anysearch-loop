@@ -6,7 +6,7 @@ AnySearch 配额感知与多端点轮询插件，面向 **DeepSeek Harness（DSH
 
 - **配额感知**：按账号/UTC 日维护本地配额账本，报告估算剩余、置信度、重置时间与 QPS 余量。
 - **多端点轮询**：多账号、多密钥、多 baseURL；402/429/5xx/超时自动切换。
-- **图形设置页**：DSH 设置 → AnySearch 密钥池，增删/启停 key、写入密钥（只写不回显），并为每个 key 配置配额归属（`account`）、服务归属（`baseURL`）、来源标注（`label`）、`dailyQuota`、`priority`、`enabled`；保存写入 `pool.json` v2，下一次搜索生效、重启保留。
+- **图形设置页**：DSH 设置 → **AnySearch 密钥池**，顶部以分段健康条一眼展示可用率与今日统计，列表以紧凑行呈现；展开可配置 `account`（配额归属）、`baseURL`（服务归属）、`label`（显示名称）、`dailyQuota`、`priority`、`enabled` 并直接粘贴 API Key（只写不回显）；底部粘性保存栏统一提交池配置与所有新密钥；右上角支持**页内中英双语切换**（内联 SVG 国旗图标，独立记忆，不改宿主语言）。保存写入 `pool.json` v2，下一次搜索生效、重启保留。
 - **状态与一键测活**：卡片状态直接来自 Rust 内核记录的最后一次真实调用/探活（成功、失败时间与错误码，重启后仍一致）；「一键测活」并发探测全部已配置 key，异常或最近调用失败的 key 由宿主每 5 分钟自动复测一次（页面关闭也生效）。探活是真实调用：成功且结果非空消耗 1 次额度，失败/402 不消耗，且不计入今日调用统计。
 - **恢复探测**：全部端点耗尽后，按 on-demand / interval / manual 模式探测恢复。
 - **持久化状态**：原子写入、跨日重置、损坏隔离、多进程锁降级。
@@ -35,31 +35,43 @@ AnySearch 配额感知与多端点轮询插件，面向 **DeepSeek Harness（DSH
 
 ## 安装
 
-### 从 DSH 插件市场安装
+### 平台与原生模块支持说明
 
-在 DSH 的「插件」中启用「自定义插件索引」，进入「发现」添加维护者公布的索引源，搜索 `dsh-anysearch-loop`。安装时核对来源、版本和宿主兼容范围；桌面版请在应用内安装，下方 `web` 命令仅影响 Web Profile。
+本插件核心由 Rust 编译为 N-API 原生模块（`native/<platform>-<arch>/anysearch_core.node`）。在安装前请先确认您所处平台与对应安装方式：
 
-CNB 流水线默认产出 `linux-x64` 预构建原生模块；Windows 与 macOS 用户可从源码运行 `pnpm build` 编译本机原生模块，或等待四平台 `assemble` 发布包。
+| 平台 | 全球 npmjs.org / CNB 制品库直接安装 | 源码本地构建（`pnpm build`） |
+|---|---|---|
+| **Linux x64** | ✅ 内置 `native/linux-x64/anysearch_core.node`，开箱即用 | ✅ 支持 |
+| **Windows x64** | ⏳ 待四端 `assemble` 包发布（当前需本地构建） | ✅ 支持（MSVC + Rust `1.100.1`） |
+| **macOS x64 / arm64** | ⏳ 待四端 `assemble` 包发布（当前需本地构建） | ✅ 支持（Xcode CLT + Rust `1.100.1`） |
 
-### 旧版 DSH（`>=0.2.2-rc.1 <0.3`）
+若目标平台的预编译 `.node` 缺失，插件会抛出包含当前平台、期望路径与构建命令的可操作错误，**不会静默降级**。
 
-仍在使用 DSH `0.2.x` 的用户可检出或下载最后适配该范围的 `v0.4.0` 标签源码构建，使用其对应的 Rust `1.98.0` 与统一 `pool.requestTimeoutMs` 配置。
-
-### 从 npm / 发布包安装
+### 方式一：从全球 npmjs.org 安装（推荐，Linux x64 开箱即用）
 
 ```powershell
-dsh plugin --profile web add dsh-anysearch-loop@0.8.1
+dsh plugin --profile web add dsh-anysearch-loop
 dsh --profile web --dump-config
 dsh web
 ```
 
-发布包应包含对应平台的 `native/<platform>-<arch>/anysearch_core.node`；若缺失，插件会给出包含平台、期望路径与构建命令的可操作错误，不会静默降级。
-
-### 从源码安装（开发/本地验证）
+### 方式二：从 CNB 公共制品库安装（国内加速）
 
 ```powershell
-pnpm install
-pnpm build            # tsc -> lib/；cargo build --release -> native/<platform>-<arch>/
+dsh plugin --profile web add dsh-anysearch-loop --registry=https://npm.cnb.cool/he.zaocha/Harness-Agent/Plugins/plugins/-/packages/
+dsh --profile web --dump-config
+dsh web
+```
+
+> 若使用 DSH 内置「插件 → 发现」自定义索引，可在索引源中搜索 `dsh-anysearch-loop` 并核对来源、版本与宿主兼容范围（`>=0.3.0-rc.1 <0.4`）。桌面版请在应用内管理或使用下方源码链接安装。
+
+### 方式三：从源码安装（Windows / macOS / 本地开发）
+
+```powershell
+git clone https://cnb.cool/he.zaocha/Harness-Agent/anysearch-loop.git
+cd anysearch-loop
+pnpm install --frozen-lockfile
+pnpm build            # 编译 TS -> lib/、设置页 -> client.js、Rust 原生 -> native/<platform>-<arch>/
 dsh plugin --profile web add link:<插件仓库绝对路径>
 dsh --profile web --dump-config
 ```
@@ -75,11 +87,16 @@ dsh --profile web --dump-config
 dsh web
 ```
 
+### 卸载与旧包名迁移
+
 卸载：
 
 ```powershell
 dsh plugin --profile web remove dsh-anysearch-loop
 ```
+
+- **从旧包名 `@harnessagent/anysearch-loop`（`≤ v0.7.0`）升级**：先执行 `dsh plugin --profile web remove @harnessagent/anysearch-loop`，再安装 `dsh-anysearch-loop`。本地凭据与 `$DSH_HOME/storages/anysearch-loop/pool.json` 路径完全兼容，无需重新录入密钥；若手动编辑过 `cordis.patch.yml`，将 `name` 改为 `dsh-anysearch-loop` 即可。
+- **旧版 DSH（`>=0.2.2-rc.1 <0.3`）**：请检出历史标签 `v0.4.0` 源码构建，使用其对应的 Rust `1.98.0` 与统一 `pool.requestTimeoutMs` 配置。
 
 ## 配置
 
@@ -115,7 +132,9 @@ dsh plugin --profile web remove dsh-anysearch-loop
       maxAttempts: 3
       maxConcurrent: 32
       maxConcurrentPerEndpoint: 4
-      requestTimeoutMs: 20000
+      searchRequestTimeoutMs: 20000
+      extractRequestTimeoutMs: 45000
+      requestTimeoutMs: 20000      # 兼容旧配置回退值
       operationBudgetMs: 55000
       respectRetryAfter: true
 
@@ -333,6 +352,8 @@ cargo test --workspace --locked
 - [错误分类契约](docs/contracts/error-taxonomy.md)
 - [工具契约](docs/contracts/tool-surface.md)
 - [N-API 契约](docs/contracts/napi-api.md)
+- [多密钥轮询与设置页指南](docs/MULTI-KEY.md)
+- [发布流程与制品规范（Release SOP）](docs/RELEASE.md)
 - [测试方案](docs/TEST-PLAN.md)
 - [CI 说明](docs/CI.md)
 - [验收记录](docs/ACCEPTANCE.md)

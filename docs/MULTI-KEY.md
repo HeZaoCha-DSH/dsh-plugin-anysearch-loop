@@ -13,17 +13,15 @@
 
 ## 方式一：设置页（推荐）
 
-设置 → **AnySearch 密钥池**：
+打开 DSH 设置 → **AnySearch 密钥池**（支持页面右上角 **中文 / English** 独立切换，使用内联 SVG 国旗图标并自动记忆）：
 
-1. 点「新增密钥」，填 `id`、`凭据引用名`（POSIX 风格，如 `ANYSEARCH_ZAOCHAHE_GMAIL_KEY_1`）。
-2. 在该卡片的 **API Key** 输入框粘贴密钥 → 「保存密钥」。值经 `ctx.credentials.set` 写入
-   `$DSH_HOME/.credentials.yaml` 的 `refs:` 段，**保存后不可回显**。
-3. 可选填写「来源标注」（主邮箱/渠道/负责人）、「账户分组」、「服务地址」（baseURL，省略继承
-   插件配置）与「优先级」（0–100，越小越先选中），方便辨认与排障。
-4. 「启用」开关停用某个 key；「移除密钥」从凭据库删除（端点回退匿名）。
-5. 卡片上的健康徽章与「查看调用」来自按 key 的调用遥测：成功/失败、延迟、错误码、request id。
+1. 顶部**分段健康条**汇总可用密钥数、今日调用、成功率与异常数；工具栏提供**轮询策略**切换、**一键测活**与**新增密钥**。
+2. 点击「新增密钥」后会展开新行，可直接填写**显示名称**与 **API Key**（写入 `$DSH_HOME/.credentials.yaml` 的 `refs:` 段，**保存后不可回显**）。
+3. 按需展开「**额度与路由**」填写归属账号（`account`）、每日额度（本地估算）、轮询优先级（`0–100`，越小越先）、服务地址（`baseURL`，留空继承插件配置）与备注。
+4. 在行首开关可即时启停某个密钥；展开后的「**诊断**」分组提供单条**探活**、**最近调用**明细表与系统标识（`id` / 凭据引用名）；「**危险操作**」区提供二次确认的**移除密钥**与**删除此条**。
+5. 只要存在未保存修改（含新填写的密钥草稿），页面底部会出现粘性**保存栏**显示修改数与新密钥数；点击一次「**保存修改**」即可**先持久化池文档、再依次写入全部新密钥**（某条密钥写入失败时会停在该行显示原因并保留其余草稿）；点击「放弃修改」经二次确认还原全部编辑。
 
-保存端点配置后**下一次搜索生效**；密钥写入立即生效（下一次请求重新解析凭据）。
+保存后**下一次搜索即刻生效**，重启 DSH 保留。
 
 ## 方式二：CLI（批量导入）
 
@@ -52,7 +50,7 @@ node scripts/anysearch-keys.mjs check                         # 用真实校验�
 
 ```yaml
 - id: web-search-anysearch-loop
-  name: '@harnessagent/anysearch-loop'
+  name: 'dsh-anysearch-loop'
   config:
     apiKeyEnv: ANYSEARCH_API_KEY        # 省略 apiKeyEnv 的端点继承它
     endpoints:
@@ -91,7 +89,7 @@ node scripts/anysearch-keys.mjs check                         # 用真实校验�
 
 | 现象 | 原因 | 处理 |
 |---|---|---|
-| 设置里看不到 AnySearch 密钥池 | 组合未加载 settings 条目 | 确认 `@harnessagent/anysearch-loop/settings` 在组合树中；重启应用 |
+| 设置里看不到 AnySearch 密钥池 | 组合未加载 settings 条目 | 确认 `dsh-anysearch-loop/settings`（`≤ v0.7.0` 为 `@harnessagent/anysearch-loop/settings`）在组合树中；重启应用 |
 | 只有匿名配额生效 | 凭据引用名在凭据库里没有值 | 在 `refs:` 段补齐引用名对应的值 |
 | 报 `credential ... is a placeholder` | 凭据值等于引用名或示例占位符 | 填入真实密钥，或删除该引用改用匿名 |
 | 改了设置但没变化 | 端点/策略未真正改变 | 只有内容变化才会重建；确认保存后列表确实不同 |

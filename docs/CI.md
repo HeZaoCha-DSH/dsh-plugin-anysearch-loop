@@ -2,6 +2,9 @@
 
 Workflows:
 
+- `.cnb.yml`（CNB 云原生构建）：
+  - `push` / `pull_request`：在 Linux `amd64` 节点运行 Rust `1.100.1`（`fmt` / `clippy` / `test`）、`pnpm build`、`pnpm quality`、`pnpm test:dsh`、`node scripts/check-package.mjs --require-native` 与 `node scripts/scan-secrets.mjs`（pnpm store 隔离在 `/tmp/.pnpm-store`）。
+  - `tag_push`（`v*`）与 `api_trigger_publish`：校验标签与 `package.json` 版本一致并通过全量门禁后，幂等发布至 **CNB 公共 npm 制品库**与全球 **`registry.npmjs.org`**（内置 `linux-x64` 原生模块）。完整发布规范见 [RELEASE.md](RELEASE.md)。
 - `.github/workflows/ci.yml`: Rust fmt/clippy/test and Node typecheck/lint/build/test/package-check on Windows, Linux and macOS.
 - The `assemble` job combines four native builds and compares the archive with the build outputs. The `install` matrix installs that same archive in isolated DSH profiles on all four target platforms and loads the installed native module. Only after all four jobs pass does `market` provide the `anysearch-loop-market` artifact for publication. The temporary `market-candidate` archive is for verification only. The workflow has read-only repository permissions and never publishes packages or changes repository visibility.
 - `.github/workflows/quality.yml`: weekly/manual coverage run (cargo-llvm-cov + vitest coverage).

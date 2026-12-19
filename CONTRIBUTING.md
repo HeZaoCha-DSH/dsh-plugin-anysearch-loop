@@ -127,18 +127,12 @@ chore(deps): 升级 napi-rs 到 3.16.1
 
 ## 发布流程（维护者）
 
-发布前对照 [DSH 官方发布记录](https://github.com/deepseek-ai/deepseek-harness/releases)、`npm view @deepseek-ai/dsh dist-tags` 和 `dsh --version`。用与项目锁定版本一致的 CLI 运行 `pnpm test:e2e -- --strict`（或 `node scripts/test-e2e-profile.mjs --strict`）。收窄 `engines.dsh` 前，先确认旧用户能下载并构建最后验证过的插件标签（如 `v0.4.0`），在 README 记录宿主范围、标签和安装步骤。历史标签保持不变。
+**严禁跳过门禁或在本机随意 `npm publish`**。完整发布前检查清单、CNB 双端自动发布、GitHub Actions 四端聚合、发布后双端核验与回滚规范见 **[docs/RELEASE.md](docs/RELEASE.md)**。核心红线摘要：
 
-1. 版本号遵循 SemVer；`0.x` 阶段允许 minor 破坏性变更，但必须在 CHANGELOG 与迁移说明中写清。
-2. 更新 [CHANGELOG.md](CHANGELOG.md)、README 与契约。
-3. 全量门禁 + 覆盖率 + 性能/soak 结果归档。
-4. 构建并验证各平台原生产物：`win32-x64`, `linux-x64`, `darwin-arm64`, `darwin-x64`。
-5. 使用同一提交的四个平台产物运行 `pnpm package:market`。CI 的 `anysearch-loop-market` 附件包含 `dist/anysearch-loop-<版本>.tgz` 生成的包；单平台 `pnpm pack` 仅供本机试装。由 Lead 核对标签版本和包内版本后发布。
-6. 发布说明必须包含配额估算限制与探测成本。
-
-### 市场收录与下载验收
-
-- **DSH 内置「发现」** 按官方索引规范使用 npm 来源。包名 `dsh-anysearch-loop` 通过 CNB 流水线发布至 CNB 公共制品库与全球 npmjs.org（`--access public`），四端完整发布包仍可通过 GitHub Actions `assemble` 聚合后验证。
+1. 版本号遵循 SemVer，保持 `package.json`、`Cargo.toml`、`Cargo.lock`、`CHANGELOG.md` 四处同步；历史标签不可变。
+2. 发布前必须通过全部 Rust 与 Node 门禁、安全扫描（`cargo deny` / `pnpm audit` / `scan-secrets.mjs`）及隔离 Profile E2E（`pnpm test:e2e`）。
+3. 推送 `v*` 标签由 [`.cnb.yml`](.cnb.yml) 自动完成 CNB 公共制品库与全球 `registry.npmjs.org` 幂等发布；四端完整包（`win32-x64`、`linux-x64`、`darwin-x64`、`darwin-arm64`）由 [`.github/workflows/ci.yml`](.github/workflows/ci.yml) `assemble` 聚合产出并通过 `pnpm package:market` 验证。
+4. 发布说明必须明确写清：**配额估算限制（仅 HTTP 402 为权威耗尽）、主动探活成本（成功且非空消耗 1 次额度）以及当前制品覆盖的原生平台范围**。
 
 ## 获取帮助与报告问题
 
