@@ -24,6 +24,7 @@ import { join, relative, resolve } from 'node:path'
 
 const EXCLUDED_DIRS = new Set([
   'node_modules',
+  '.pnpm-store',
   '.git',
   'target',
   'lib',

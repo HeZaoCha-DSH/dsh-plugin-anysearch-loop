@@ -3,14 +3,14 @@ resolver = "3"
 members = ["crates/anysearch-core", "crates/anysearch-napi"]
 
 [workspace.package]
-version = "0.8.0"
+version = "0.8.1"
 edition = "2024"
 rust-version = "1.100.1"
 license = "MIT"
 publish = false
 
 [workspace.dependencies]
-anysearch-core = { path = "crates/anysearch-core", version = "0.8.0" }
+anysearch-core = { path = "crates/anysearch-core", version = "0.8.1" }
 async-trait = "0.1"
 fastrand = "2"
 fs2 = "0.4"

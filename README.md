@@ -48,7 +48,7 @@ CNB 流水线默认产出 `linux-x64` 预构建原生模块；Windows 与 macOS 
 ### 从 npm / 发布包安装
 
 ```powershell
-dsh plugin --profile web add dsh-anysearch-loop@0.8.0
+dsh plugin --profile web add dsh-anysearch-loop@0.8.1
 dsh --profile web --dump-config
 dsh web
 ```

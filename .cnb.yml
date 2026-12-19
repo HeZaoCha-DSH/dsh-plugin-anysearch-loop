@@ -27,7 +27,7 @@
   script: |
     set -eu
     export PATH="$HOME/.cargo/bin:$PATH"
-    pnpm install --frozen-lockfile
+    pnpm install --frozen-lockfile --store-dir /tmp/.pnpm-store
     cargo fmt --all -- --check
     cargo clippy --workspace --all-targets --locked -- -D warnings
     cargo test --workspace --locked

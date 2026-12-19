@@ -4,6 +4,14 @@
 
 > **配额诚实性提示**：本插件的每日剩余是本地估算，只有 HTTP 402 是权威耗尽；`X-Ratelimit-*` 仅在采样时刻权威，报告的 QPS 余量由最后一次样本派生、不是权威实时值。变更日志中的“配额”能力均按此语义描述，不宣称权威每日用量。
 
+## [0.8.1] - 2026-12-20
+
+修复 CNB 构建容器将 `.pnpm-store` 置于工作区导致 `scan-secrets.mjs` 误报第三方包文档示例的问题，触发 `dsh-anysearch-loop@0.8.1` 双端自动发布（CNB 公共 npm 制品库 + 全球 npmjs.org）。
+
+### Fixed
+
+- **CNB 构建缓存隔离与密钥扫描排除**：`.cnb.yml` 指定 `--store-dir /tmp/.pnpm-store`，同时 `scripts/scan-secrets.mjs` 将 `.pnpm-store` 加入排除目录，避免扫描第三方缓存包。
+
 ## [0.8.0] - 2026-12-20
 
 更名为无 scope 公共包名 `dsh-anysearch-loop` 并接入 CNB 流水线双端自动发布（CNB 公共 npm 制品库 + 全球 npmjs.org）。
