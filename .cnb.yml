@@ -149,11 +149,11 @@ $:
             fi
             PKG_VER="$(node -p "require('./package.json').version")"
             TAG_REF="v${PKG_VER}"
-            GH_URL="https://x-access-token:${GITHUB_TOKEN}@github.com/HeZaoCha/dsh-plugin-anysearch-loop.git"
+            GH_URL="https://x-access-token:${GITHUB_TOKEN}@github.com/HeZaoCha-DSH/dsh-plugin-anysearch-loop.git"
             git push "$GH_URL" "HEAD:refs/heads/master" --force-with-lease || git push "$GH_URL" "HEAD:refs/heads/master"
             if git rev-parse "refs/tags/${TAG_REF}" >/dev/null 2>&1; then
               git push "$GH_URL" "refs/tags/${TAG_REF}"
             fi
-            echo "Synced ${TAG_REF} to https://github.com/HeZaoCha/dsh-plugin-anysearch-loop"
+            echo "Synced ${TAG_REF} to https://github.com/HeZaoCha-DSH/dsh-plugin-anysearch-loop"
 
   api_trigger_publish: *release-pipelines

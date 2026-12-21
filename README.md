@@ -1,12 +1,12 @@
 # dsh-anysearch-loop
 
 [![npm version](https://img.shields.io/npm/v/dsh-anysearch-loop.svg)](https://www.npmjs.com/package/dsh-anysearch-loop)
-[![GitHub Repo](https://img.shields.io/badge/GitHub-HeZaoCha%2Fdsh--plugin--anysearch--loop-181717?logo=github)](https://github.com/HeZaoCha/dsh-plugin-anysearch-loop)
+[![GitHub Repo](https://img.shields.io/badge/GitHub-HeZaoCha%2Fdsh--plugin--anysearch--loop-181717?logo=github)](https://github.com/HeZaoCha-DSH/dsh-plugin-anysearch-loop)
 [![CNB Mirror](https://img.shields.io/badge/CNB%20%E5%9B%BD%E5%86%85%E9%AB%98%E9%80%9F%E4%BB%93-anysearch--loop-0052D9)](https://cnb.cool/he.zaocha/Harness-Agent/anysearch-loop)
-[![License: MIT](https://img.shields.io/badge/License-MIT-10b981.svg)](https://github.com/HeZaoCha/dsh-plugin-anysearch-loop/blob/master/LICENSE)
+[![License: MIT](https://img.shields.io/badge/License-MIT-10b981.svg)](https://github.com/HeZaoCha-DSH/dsh-plugin-anysearch-loop/blob/master/LICENSE)
 
 > **双仓同步开源 / Dual-Repository Open Source**
-> - **GitHub (Global)**: https://github.com/HeZaoCha/dsh-plugin-anysearch-loop
+> - **GitHub (Global)**: https://github.com/HeZaoCha-DSH/dsh-plugin-anysearch-loop
 > - **CNB (国内高速镜像 & CI/CD)**: https://cnb.cool/he.zaocha/Harness-Agent/anysearch-loop
 > - **npm Package**: https://www.npmjs.com/package/dsh-anysearch-loop
 > - **DSH Plugin Market**: https://cnb.cool/he.zaocha/Harness-Agent/dsh-plugin-market
@@ -72,7 +72,7 @@ dsh web
 
 ```bash
 # 国际（GitHub）
-git clone https://github.com/HeZaoCha/dsh-plugin-anysearch-loop.git
+git clone https://github.com/HeZaoCha-DSH/dsh-plugin-anysearch-loop.git
 cd dsh-plugin-anysearch-loop
 
 # 或国内加速（CNB）
@@ -315,14 +315,14 @@ ANYSEARCH_API_KEY_BACKUP: "as_sk_..."
 
 > 以下链接均为完整绝对 HTTPS 地址，在 npmjs.com、GitHub 与 CNB 均可直接打开：
 
-- [多密钥轮询与设置页指南](https://github.com/HeZaoCha/dsh-plugin-anysearch-loop/blob/master/docs/MULTI-KEY.md)
-- [系统架构说明](https://github.com/HeZaoCha/dsh-plugin-anysearch-loop/blob/master/docs/ARCHITECTURE.md)
-- [公开契约（配置 / 配额 / 错误 / 工具 / N-API）](https://github.com/HeZaoCha/dsh-plugin-anysearch-loop/tree/master/docs/contracts)
-- [变更日志（CHANGELOG）](https://github.com/HeZaoCha/dsh-plugin-anysearch-loop/blob/master/CHANGELOG.md)
-- [贡献指南（CONTRIBUTING）](https://github.com/HeZaoCha/dsh-plugin-anysearch-loop/blob/master/CONTRIBUTING.md)
-- [标准化发布流程（Release SOP）](https://github.com/HeZaoCha/dsh-plugin-anysearch-loop/blob/master/docs/RELEASE.md)
-- [CI 与多平台构建说明](https://github.com/HeZaoCha/dsh-plugin-anysearch-loop/blob/master/docs/CI.md)
+- [多密钥轮询与设置页指南](https://github.com/HeZaoCha-DSH/dsh-plugin-anysearch-loop/blob/master/docs/MULTI-KEY.md)
+- [系统架构说明](https://github.com/HeZaoCha-DSH/dsh-plugin-anysearch-loop/blob/master/docs/ARCHITECTURE.md)
+- [公开契约（配置 / 配额 / 错误 / 工具 / N-API）](https://github.com/HeZaoCha-DSH/dsh-plugin-anysearch-loop/tree/master/docs/contracts)
+- [变更日志（CHANGELOG）](https://github.com/HeZaoCha-DSH/dsh-plugin-anysearch-loop/blob/master/CHANGELOG.md)
+- [贡献指南（CONTRIBUTING）](https://github.com/HeZaoCha-DSH/dsh-plugin-anysearch-loop/blob/master/CONTRIBUTING.md)
+- [标准化发布流程（Release SOP）](https://github.com/HeZaoCha-DSH/dsh-plugin-anysearch-loop/blob/master/docs/RELEASE.md)
+- [CI 与多平台构建说明](https://github.com/HeZaoCha-DSH/dsh-plugin-anysearch-loop/blob/master/docs/CI.md)
 
 ## 许可证
 
-[MIT](https://github.com/HeZaoCha/dsh-plugin-anysearch-loop/blob/master/LICENSE)。上游 [@anysearch/anysearch-dsh](https://github.com/anysearch-team/anysearch-dsh) 为 MIT，派生说明见 [NOTICE](https://github.com/HeZaoCha/dsh-plugin-anysearch-loop/blob/master/NOTICE)。
+[MIT](https://github.com/HeZaoCha-DSH/dsh-plugin-anysearch-loop/blob/master/LICENSE)。上游 [@anysearch/anysearch-dsh](https://github.com/anysearch-team/anysearch-dsh) 为 MIT，派生说明见 [NOTICE](https://github.com/HeZaoCha-DSH/dsh-plugin-anysearch-loop/blob/master/NOTICE)。
