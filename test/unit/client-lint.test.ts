@@ -111,9 +111,10 @@ describe('client.js bundle', () => {
     const calls = source.match(/fetch\('([^']+)'/g) ?? []
     expect(calls.length).toBeGreaterThan(0)
     for (const call of calls) {
-      expect(call).toMatch(/^fetch\('\/api\/anysearch-loop\/(pool|telemetry|key|key\/remove|probe)'/u)
+      expect(call).toMatch(/^fetch\('\/api\/anysearch-loop\/(pool|telemetry|key|key\/remove|probe|update-check)'/u)
     }
     expect(source).toContain("fetch('/api/anysearch-loop/probe'")
+    expect(source).toContain("fetch('/api/anysearch-loop/update-check'")
   })
 
   it('carries the strategy-only hint and the probe cost notice', () => {

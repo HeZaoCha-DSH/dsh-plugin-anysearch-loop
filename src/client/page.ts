@@ -245,8 +245,12 @@ export function createSettingsPage(React: ReactLike): (props: Record<string, unk
     const [pendingDiscard, setPendingDiscard] = React.useState(false)
     /** Row id whose recovery probe is in flight (at most one at a time). */
     const [probingId, setProbingId] = React.useState('')
-    /** True while the one-click batch probe is running. */
     const [probingAll, setProbingAll] = React.useState(false)
+    const [checkingUpdate, setCheckingUpdate] = React.useState(false)
+    const [updateInfo, setUpdateInfo] = React.useState<
+      { cur: string; lat: string; url: string; cmd: string } | undefined
+    >(undefined)
+    const [copiedUpgrade, setCopiedUpgrade] = React.useState(false)
     /**
      * Status learned from a probe response in this session.
      *
@@ -394,6 +398,8 @@ export function createSettingsPage(React: ReactLike): (props: Record<string, unk
     const supportsProbe = view !== undefined && view.capabilities?.includes('probe') === true
     /** Batch probing needs the `{ all: true }` mode of the same route. */
     const supportsProbeAll = view !== undefined && view.capabilities?.includes('probeAll') === true
+    /** Manual update check is advertised when the host mounts `/update-check`. */
+    const supportsUpdateCheck = view !== undefined && view.capabilities?.includes('updateCheck') === true
 
     /** Per-endpoint runtime status: the last snapshot overlaid with this session's probes. */
     const statusById = React.useMemo(() => {
@@ -820,6 +826,41 @@ export function createSettingsPage(React: ReactLike): (props: Record<string, unk
       })()
     }
 
+    const checkUpdate = (): void => {
+      if (checkingUpdate) return
+      if (!supportsUpdateCheck) {
+        notify('warning', t('updateUnsupported'))
+        return
+      }
+      setCheckingUpdate(true)
+      setCopiedUpgrade(false)
+      void fetch('/api/anysearch-loop/update-check', { headers: { accept: 'application/json' } })
+        .then(async (res) => {
+          if (res.status === 404 || res.status === 501) return notify('warning', t('updateUnsupported'))
+          if (!res.ok) return notify('warning', t('updateFailed'))
+          const p = (await res.json().catch(() => undefined)) as Record<string, unknown> | undefined
+          if (p === undefined || typeof p.currentVersion !== 'string' || typeof p.latestVersion !== 'string' || typeof p.hasUpdate !== 'boolean') {
+            return notify('warning', t('updateFailed'))
+          }
+          if (!p.hasUpdate) {
+            setUpdateInfo(undefined)
+            return notify('success', fill(t('updateUpToDate'), { version: p.currentVersion }))
+          }
+          const url = typeof p.releaseUrl === 'string' && p.releaseUrl.startsWith('https://github.com/') ? p.releaseUrl : ''
+          const cmd = typeof p.upgradeCommand === 'string' ? p.upgradeCommand : ''
+          setUpdateInfo({ cur: p.currentVersion, lat: p.latestVersion, url, cmd })
+          notify('info', fill(t('updateAvailable'), { latest: p.latestVersion, current: p.currentVersion }))
+        })
+        .catch(() => notify('warning', t('updateFailed')))
+        .finally(() => setCheckingUpdate(false))
+    }
+
+    const copyUpgrade = (): void => {
+      if (updateInfo === undefined || updateInfo.cmd.length === 0) return
+      const clip = (globalThis as { navigator?: { clipboard?: { writeText?: (s: string) => Promise<void> } } }).navigator?.clipboard
+      if (typeof clip?.writeText === 'function') void clip.writeText(updateInfo.cmd).then(() => setCopiedUpgrade(true), () => undefined)
+    }
+
     const update = (index: number, patch: Partial<Row>): void => {
       setRows((current) => current.map((row, position) => (position === index ? { ...row, ...patch } : row)))
     }
@@ -964,6 +1005,11 @@ export function createSettingsPage(React: ReactLike): (props: Record<string, unk
       h(
         'div',
         { className: 'axl-bar-group' },
+        supportsUpdateCheck
+          ? btn(checkingUpdate ? t('checkingUpdate') : t('checkUpdate'), checkUpdate, {
+              disabled: checkingUpdate,
+            })
+          : null,
         btn(probingAll ? t('probingAll') : t('probeAll'), probeAll, {
           disabled: !canProbeAll || saving || probingAll || probingId !== '',
           title: supportsProbeAll ? t('probeAllCost') : t('probeAllUnsupported'),
@@ -982,6 +1028,19 @@ export function createSettingsPage(React: ReactLike): (props: Record<string, unk
       pushBanner('warnings', 'warning', view.warnings.join(' '))
     }
     if (view !== undefined && !supportsProbe) pushBanner('probe', 'info', t('probeUnsupported'))
+    if (updateInfo !== undefined) {
+      banners.push(
+        h(
+          'div',
+          { key: 'update', className: 'axl-banner', 'data-tone': 'info', role: 'status' },
+          h('span', null, fill(t('updateAvailable'), { latest: updateInfo.lat, current: updateInfo.cur })),
+          updateInfo.url.length > 0
+            ? h('a', { href: updateInfo.url, target: '_blank', rel: 'noopener noreferrer', className: 'axl-btn', 'data-quiet': '1' }, t('updateReleaseNotes'))
+            : null,
+          updateInfo.cmd.length > 0 ? btn(copiedUpgrade ? t('updateCopied') : t('updateCopyCmd'), copyUpgrade, { 'data-quiet': '1' }) : null,
+        ),
+      )
+    }
 
     /* ------------------------------- rows ------------------------------- */
 

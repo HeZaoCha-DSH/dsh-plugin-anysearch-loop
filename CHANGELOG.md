@@ -4,6 +4,16 @@
 
 > **配额诚实性提示**：本插件的每日剩余是本地估算，只有 HTTP 402 是权威耗尽；`X-Ratelimit-*` 仅在采样时刻权威，报告的 QPS 余量由最后一次样本派生、不是权威实时值。变更日志中的“配额”能力均按此语义描述，不宣称权威每日用量。
 
+## [0.9.0] - 2026-12-21
+
+在「AnySearch 密钥池」设置页新增**手动检查更新**能力（只读检查、零新增运行时依赖、不执行后台静默联网或自修改）。
+
+### Added
+
+- **按需检查更新核心（`src/update-check.ts`）**：纯 TypeScript SemVer 2.0.0 对比，优先查询 `registry.npmjs.org` 并在不可达时自动回退至 CNB 公共 npm 源；强制 `redirect: 'error'`、5 秒超时、64 KiB 响应体上限、60 秒内存缓存与并发 single-flight 合并；仅根据校验后的版本号拼装 GitHub Release 链接与升级命令。
+- **受控 HTTP 路由（`GET /api/anysearch-loop/update-check`）**：复用 `rejectionFor` 准入与 `no-store` 响应头，在 `PoolView.capabilities` 中宣告 `updateCheck`；注册表失败时返回结构化 `502` 错误码，不回显上游原始内容。
+- **设置页交互与双语文案**：工具栏新增「检查更新」按钮（仅点击触发），已是最新版时提示当前版本号，发现新版本时展示版本横幅、GitHub Release 安全外链（`noopener noreferrer`）与一键复制升级命令按钮。
+
 ## [0.8.5] - 2026-12-21
 
 面向设置页 HTTP API、文件读写边界与 CI/CD 镜像同步的全面安全加固版本（通过 Ponytail Review / Audit 二次复核与 DSH `0.3.0-rc.4` 隔离实机验收）。

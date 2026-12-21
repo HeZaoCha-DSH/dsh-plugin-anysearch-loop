@@ -11,6 +11,7 @@ import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { afterEach, describe, expect, it } from 'vitest'
 import { createPoolHandler, rejectionFor, type PoolApiDeps } from '../../src/pool-api.js'
+import { UpdateCheckError } from '../../src/update-check.js'
 import { AnySearchError, type QuotaSnapshot } from '../../src/engine.js'
 import { POOL_DOCUMENT_VERSION, type PoolEndpointStatus, type PoolFieldError } from '../../src/pool-schema.js'
 import { PoolService } from '../../src/pool-service.js'
@@ -1217,5 +1218,42 @@ describe('pool API: endpoint identity is immutable after save', () => {
     })
     expect(changed.status).toBe(200)
     expect(pool.read().endpoints.map((endpoint) => endpoint.id)).toEqual(['k1', 'key-3'])
+  })
+
+  it('serves GET /update-check when configured, returns 501 when absent, and 502 on registry failure', async () => {
+    const pool = store()
+    const baseDeps = makeDeps(pool)
+
+    // Omitted -> 501 and capability not advertised.
+    const viewWithout = await call(baseDeps, fakeRequest({ url: '/api/anysearch-loop/pool', headers: LOCAL }))
+    expect(viewWithout.status).toBe(200)
+    expect((viewWithout.body as { capabilities?: string[] }).capabilities).not.toContain('updateCheck')
+    const missing = await call(baseDeps, fakeRequest({ url: '/api/anysearch-loop/update-check', headers: LOCAL }))
+    expect(missing.status).toBe(501)
+
+    // Configured -> 200 and capability advertised.
+    const deps = makeDeps(pool)
+    deps.checkUpdate = async () => ({
+      currentVersion: '0.8.5',
+      latestVersion: '0.9.0',
+      hasUpdate: true,
+      source: 'npmjs',
+      checkedAt: '2026-12-21T10:00:00.000Z',
+      releaseUrl: 'https://github.com/HeZaoCha-DSH/dsh-plugin-anysearch-loop/releases/tag/v0.9.0',
+      upgradeCommand: 'dsh plugin --profile web add dsh-anysearch-loop@0.9.0',
+    })
+    const viewWith = await call(deps, fakeRequest({ url: '/api/anysearch-loop/pool', headers: LOCAL }))
+    expect((viewWith.body as { capabilities?: string[] }).capabilities).toContain('updateCheck')
+    const ok = await call(deps, fakeRequest({ url: '/api/anysearch-loop/update-check', headers: LOCAL }))
+    expect(ok.status).toBe(200)
+    expect((ok.body as { latestVersion: string }).latestVersion).toBe('0.9.0')
+
+    // Registry failure -> 502 with safe code.
+    deps.checkUpdate = async () => {
+      throw new UpdateCheckError('timeout', 'update check timed out')
+    }
+    const failed = await call(deps, fakeRequest({ url: '/api/anysearch-loop/update-check', headers: LOCAL }))
+    expect(failed.status).toBe(502)
+    expect(failed.body).toEqual({ error: 'update-check-failed', code: 'timeout' })
   })
 })

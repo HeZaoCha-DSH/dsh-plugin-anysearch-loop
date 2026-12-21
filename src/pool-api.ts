@@ -24,6 +24,7 @@ import {
 } from './pool-schema.js'
 import type { PoolService } from './pool-service.js'
 import type { TelemetryStore } from './telemetry.js'
+import { UpdateCheckError, type UpdateCheckResult } from './update-check.js'
 
 /** Upper bound for one request body; the document is at most a few kilobytes. */
 const MAX_BODY_BYTES = 64 * 1024
@@ -87,6 +88,13 @@ export interface PoolApiDeps {
    * ready; a failure is reported once through `warn` and omits the field.
    */
   runtimeStatus?: () => Promise<QuotaSnapshot | undefined>
+  /**
+   * On-demand plugin update check (read-only).
+   *
+   * Only invoked when the user clicks "Check updates" in the settings UI;
+   * omitted on deployments that disable update checks (route answers 501).
+   */
+  checkUpdate?: () => Promise<UpdateCheckResult>
   warn?: (message: string) => void
 }
 
@@ -239,7 +247,13 @@ export function createPoolHandler(deps: PoolApiDeps) {
       warnings: deps.service.warnings(),
       strategyOnly: deps.service.strategyOnly(),
       ...status === undefined ? {} : { status },
-      capabilities: ['probe', 'probeAll', 'status', 'strategyOnly'],
+      capabilities: [
+        'probe',
+        'probeAll',
+        'status',
+        'strategyOnly',
+        ...(deps.checkUpdate === undefined ? [] : ['updateCheck']),
+      ],
     }
   }
 
@@ -391,6 +405,22 @@ export function createPoolHandler(deps: PoolApiDeps) {
       }
       const only = url.searchParams.get('endpoint') ?? undefined
       send(response, 200, telemetry.snapshot(only))
+      return
+    }
+
+    if (method === 'GET' && route === '/update-check') {
+      const checker = deps.checkUpdate
+      if (checker === undefined) {
+        send(response, 501, { error: 'unsupported', message: 'update checks are not enabled on this deployment' })
+        return
+      }
+      try {
+        send(response, 200, await checker())
+      } catch (error) {
+        const code = error instanceof UpdateCheckError ? error.code : 'network_error'
+        deps.warn?.(`update check failed (code=${code})`)
+        send(response, 502, { error: 'update-check-failed', code })
+      }
       return
     }
 

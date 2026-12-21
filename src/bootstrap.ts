@@ -20,6 +20,7 @@
 
 import { randomUUID } from 'node:crypto'
 import type { IncomingMessage, ServerResponse } from 'node:http'
+import { createRequire } from 'node:module'
 import { tmpdir } from 'node:os'
 import { dirname, join } from 'node:path'
 import type { Context } from '@deepseek-ai/cordis'
@@ -56,6 +57,16 @@ import { registerCapabilitiesTool } from './tools/capabilities.js'
 import { registerQuotaTool } from './tools/quota.js'
 import { registerAdvancedSearchTool } from './tools/search.js'
 import { createSearchProvider } from './provider.js'
+import { createUpdateChecker } from './update-check.js'
+
+const PACKAGE_VERSION: string = (() => {
+  try {
+    const pkg = createRequire(import.meta.url)('../package.json') as { version?: unknown }
+    return typeof pkg.version === 'string' && pkg.version.trim().length > 0 ? pkg.version.trim() : '0.0.0'
+  } catch {
+    return '0.0.0'
+  }
+})()
 
 /** Cordis plugin name used in loader diagnostics and logs. */
 export const name = 'web-search-anysearch-loop'
@@ -274,6 +285,7 @@ export function apply(ctx: Context, config: unknown): void {
         if (current === undefined) return Promise.resolve(undefined)
         return current.quotaSnapshot({}, { requestId: randomUUID() })
       },
+      checkUpdate: createUpdateChecker({ currentVersion: PACKAGE_VERSION }),
       warn: (message) => logger.warn(message),
     }
     const handler = createPoolHandler(deps)
