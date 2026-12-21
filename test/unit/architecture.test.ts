@@ -171,9 +171,9 @@ describe('architecture guard: request path has no synchronous filesystem I/O', (
     for (const module of SYNC_FS_LOAD_TIME_ALLOWLIST) {
       expect(existsSync(join(ROOT, module)), `${module} is missing`).toBe(true)
       const source = read(module)
-      // Only a single read is allowed; writes/stat/rename stay on fs/promises.
-      expect(source.match(new RegExp(SYNC_FS_CALL.source, 'gu')) ?? []).toHaveLength(1)
-      expect(source).toContain('readFileSync(')
+      // Only a bounded read (statSync size guard + readFileSync) is allowed; writes/rename stay on fs/promises.
+      const syncCalls = source.match(new RegExp(SYNC_FS_CALL.source, 'gu')) ?? []
+      expect(syncCalls.sort()).toEqual(['readFileSync(', 'statSync('])
       expect(source).not.toMatch(new RegExp(SYNC_FS_WRITE_CALL.source, 'gu'))
       // The justification must be visible in the file, not just in this test.
       expect(source).toMatch(/startup|load|once|启动/iu)

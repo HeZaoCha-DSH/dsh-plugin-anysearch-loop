@@ -178,7 +178,7 @@ async function writeSnapshotAtomic(file: string, content: string): Promise<void>
   tempCounter += 1
   const temp = `${file}.${process.pid}.${tempCounter}.tmp`
   try {
-    await writeFile(temp, content, 'utf8')
+    await writeFile(temp, content, { encoding: 'utf8', mode: 0o600 })
     await rename(temp, file)
   } catch (error) {
     try {

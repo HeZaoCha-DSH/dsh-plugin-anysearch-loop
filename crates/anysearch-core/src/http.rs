@@ -184,10 +184,20 @@ impl ReqwestTransport {
         }
 
         if let Some(path) = settings.extra_ca_file.as_deref() {
-            let pem = std::fs::read(path).map_err(|_| {
+            const MAX_CA_FILE_BYTES: u64 = 1_048_576;
+            use std::io::Read as _;
+            let file = std::fs::File::open(path).map_err(|_| {
                 CoreError::invalid_request("http.extraCaFile: certificate file could not be read")
             })?;
-            if pem.len() > 1_048_576 {
+            let mut pem = Vec::new();
+            file.take(MAX_CA_FILE_BYTES + 1)
+                .read_to_end(&mut pem)
+                .map_err(|_| {
+                    CoreError::invalid_request(
+                        "http.extraCaFile: certificate file could not be read",
+                    )
+                })?;
+            if u64::try_from(pem.len()).unwrap_or(u64::MAX) > MAX_CA_FILE_BYTES {
                 return Err(CoreError::invalid_request(
                     "http.extraCaFile: certificate file exceeds 1 MiB",
                 ));

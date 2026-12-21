@@ -10,8 +10,9 @@
  * over, because the number is an operational hint rather than an account of record.
  */
 
-import { readFileSync } from 'node:fs'
+import { readFileSync, statSync } from 'node:fs'
 import type { DailyCounters } from './telemetry.js'
+import { MAX_TELEMETRY_SNAPSHOT_BYTES } from './telemetry-persister.js'
 
 /**
  * Restore today's call counters from disk.
@@ -21,6 +22,7 @@ import type { DailyCounters } from './telemetry.js'
  */
 export function readDailyCounters(file: string): DailyCounters | undefined {
   try {
+    if (statSync(file).size > MAX_TELEMETRY_SNAPSHOT_BYTES) return undefined
     const parsed: unknown = JSON.parse(readFileSync(file, 'utf8'))
     if (typeof parsed !== 'object' || parsed === null || Array.isArray(parsed)) return undefined
     const record = parsed as Record<string, unknown>

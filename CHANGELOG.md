@@ -4,6 +4,22 @@
 
 > **配额诚实性提示**：本插件的每日剩余是本地估算，只有 HTTP 402 是权威耗尽；`X-Ratelimit-*` 仅在采样时刻权威，报告的 QPS 余量由最后一次样本派生、不是权威实时值。变更日志中的“配额”能力均按此语义描述，不宣称权威每日用量。
 
+## [0.8.5] - 2026-12-21
+
+面向设置页 HTTP API、文件读写边界与 CI/CD 镜像同步的全面安全加固版本（通过 Ponytail Review / Audit 二次复核与 DSH `0.3.0-rc.4` 隔离实机验收）。
+
+### Security
+
+- **凭据删除白名单隔离**：`POST /api/anysearch-loop/key/remove` 补齐 `pool.json` 已知凭据引用校验，拒绝移除不属于当前密钥池的凭据引用。
+- **本机跨端口 CSRF 防护**：`rejectionFor` 回退路径改为校验完整 `hostname:port`（`URL.host`），并收紧 `Sec-Fetch-Site` 仅放行 `same-origin` / `none`。
+- **凭据写入/删除告警脱敏**：`POST /key` 与 `POST /key/remove` 失败告警仅记录错误类型（`error.name`），不再将凭据后端原始错误信息写入宿主日志。
+- **CI 镜像令牌传递加固**：`.cnb.yml` GitHub 镜像同步阶段改用 `chmod 600` 临时 `GIT_CONFIG_GLOBAL`（`trap` 自动清理）传递认证头，移除命令行 URL 中的明文令牌。
+- **文件读写有界与权限加固**：`http.extraCaFile` 改为 `Read::take(1 MiB + 1)` 有界读取；Windows `StateStore` 临时文件启用 `create_new(true)`；`pool.json` / `telemetry.json` 写入显式设置 Unix `0o600`；`readDailyCounters` 启动读取前校验 64 KiB 上限。
+
+## [0.8.4] - 2026-12-21
+
+将 GitHub 公开仓库迁移至 `HeZaoCha-DSH/dsh-plugin-anysearch-loop` 组织地址，并同步更新 `package.json`、`README.md` 与 `.cnb.yml`。
+
 ## [0.8.3] - 2026-12-21
 
 接入 **GitHub（`HeZaoCha/dsh-plugin-anysearch-loop`）+ CNB + npm** 双仓同步开源体系，并同步发布至 npmjs.org 与 CNB 公共制品库。

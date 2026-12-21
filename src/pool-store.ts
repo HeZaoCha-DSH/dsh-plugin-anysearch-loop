@@ -296,7 +296,7 @@ export class PoolStore {
     const content = this.serialize(next)
     mkdirSync(dirname(this.file), { recursive: true })
     const temp = this.tempPath()
-    writeFileSync(temp, content, 'utf8')
+    writeFileSync(temp, content, { encoding: 'utf8', mode: 0o600 })
     try {
       renameSync(temp, this.file)
     } catch (error) {
@@ -366,7 +366,7 @@ export class PoolStore {
     await mkdir(dirname(this.file), { recursive: true })
     const temp = this.tempPath()
     try {
-      await writeFile(temp, content, 'utf8')
+      await writeFile(temp, content, { encoding: 'utf8', mode: 0o600 })
       // Re-check right before the rename: a CLI write between the inspection above
       // and this point must win instead of being replaced by our snapshot.
       const fingerprint = await this.fingerprintAsync()

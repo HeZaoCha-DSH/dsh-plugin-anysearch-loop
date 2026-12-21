@@ -103,16 +103,22 @@ function headerValue(request: IncomingMessage, name: string): string | undefined
   return undefined
 }
 
-function authorityHost(value: string): string | undefined {
+function authority(value: string): { hostname: string; host: string } | undefined {
   try {
-    return new URL(value.includes('://') ? value : `http://${value}`).hostname.toLowerCase()
+    const parsed = new URL(value.includes('://') ? value : `http://${value}`)
+    return {
+      hostname: parsed.hostname.toLowerCase(),
+      host: parsed.host.toLowerCase(),
+    }
   } catch {
     return undefined
   }
 }
 
 function isLoopbackHost(value: string): boolean {
-  const host = authorityHost(value)
+  const parsed = authority(value)
+  if (parsed === undefined) return false
+  const host = parsed.hostname
   return host === '127.0.0.1' || host === 'localhost' || host === '::1' || host === '[::1]'
 }
 
@@ -145,15 +151,15 @@ export function rejectionFor(
   }
 
   const host = headerValue(request, 'host')
-  if (host === undefined || !isLoopbackHost(host)) return 403
+  const hostAuthority = host === undefined ? undefined : authority(host)
+  if (host === undefined || hostAuthority === undefined || !isLoopbackHost(host)) return 403
   const site = headerValue(request, 'sec-fetch-site')
-  if (site === 'cross-site') return 403
+  if (site !== undefined && site !== 'same-origin' && site !== 'none') return 403
   const origin = headerValue(request, 'origin') ?? headerValue(request, 'referer')
   if (origin === undefined) return undefined
   if (origin.startsWith('dsh-app://')) return undefined
-  const originHost = authorityHost(origin)
-  const hostName = authorityHost(host)
-  return originHost !== undefined && originHost === hostName ? undefined : 403
+  const originAuthority = authority(origin)
+  return originAuthority !== undefined && originAuthority.host === hostAuthority.host ? undefined : 403
 }
 
 async function readBody(request: IncomingMessage): Promise<string> {
@@ -314,7 +320,9 @@ export function createPoolHandler(deps: PoolApiDeps) {
       try {
         await writer(reference, value)
       } catch (error) {
-        deps.warn?.(`storing credential ${reference} failed: ${error instanceof Error ? error.message : String(error)}`)
+        // Log only the error class, never the provider message: a failing
+        // backend could echo the secret value it refused.
+        deps.warn?.(`storing credential ${reference} failed: ${error instanceof Error ? error.name : 'unknown'}`)
         // Fixed text: a provider message could quote the value it refused.
         send(response, 500, { error: 'write-failed', message: 'the credential store refused the write' })
         return
@@ -352,10 +360,22 @@ export function createPoolHandler(deps: PoolApiDeps) {
         send(response, 400, { error: 'invalid', fields: [{ path: 'ref', message: 'must be a POSIX-style reference' }] })
         return
       }
+      // Match POST /key: refresh so a CLI-added row is visible, and refuse to
+      // remove references that do not belong to this pool (prevents wiping
+      // another plugin's or DSH's own credential).
+      await deps.service.refresh()
+      const known = new Set(deps.service.document().endpoints.map((endpoint) => endpoint.apiKeyEnv))
+      if (!known.has(reference)) {
+        send(response, 400, {
+          error: 'invalid',
+          fields: [{ path: 'ref', message: 'is not used by any endpoint in this pool' }],
+        })
+        return
+      }
       try {
         await remover(reference)
       } catch (error) {
-        deps.warn?.(`removing credential ${reference} failed: ${error instanceof Error ? error.message : String(error)}`)
+        deps.warn?.(`removing credential ${reference} failed: ${error instanceof Error ? error.name : 'unknown'}`)
         send(response, 500, { error: 'write-failed', message: 'the credential store refused the removal' })
         return
       }

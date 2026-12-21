@@ -15,6 +15,7 @@ import {
   MAX_TELEMETRY_SNAPSHOT_BYTES,
   TelemetryPersister,
 } from '../../src/telemetry-persister.js'
+import { readDailyCounters } from '../../src/telemetry-file.js'
 import { emptyDaily, type DailyCounters } from '../../src/telemetry.js'
 
 let workspace: string | undefined
@@ -212,5 +213,11 @@ describe('TelemetryPersister', () => {
     const source = readFileSync(new URL('../../src/telemetry-persister.ts', import.meta.url), 'utf8')
     expect(source).toContain("from 'node:fs/promises'")
     expect(source).not.toMatch(/(?:writeFileSync|renameSync|mkdirSync|unlinkSync|statSync)\s*\(/u)
+  })
+
+  it('ignores oversized telemetry files during startup restore', () => {
+    const file = tempTarget()
+    writeFileSync(file, ' '.repeat(MAX_TELEMETRY_SNAPSHOT_BYTES + 1), 'utf8')
+    expect(readDailyCounters(file)).toBeUndefined()
   })
 })

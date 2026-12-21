@@ -253,7 +253,25 @@ describe('pool API', () => {
     ).toBe(403)
     expect(
       rejectionFor(
-        fakeRequest({ url, headers: { host: '127.0.0.1:1', origin: 'http://127.0.0.1:1' } }) as never,
+        fakeRequest({ url, headers: { host: '127.0.0.1:3000', origin: 'http://127.0.0.1:9999' } }) as never,
+        undefined,
+      ),
+    ).toBe(403)
+    expect(
+      rejectionFor(
+        fakeRequest({
+          url,
+          headers: { host: '127.0.0.1:3000', origin: 'http://127.0.0.1:3000', 'sec-fetch-site': 'same-site' },
+        }) as never,
+        undefined,
+      ),
+    ).toBe(403)
+    expect(
+      rejectionFor(
+        fakeRequest({
+          url,
+          headers: { host: '127.0.0.1:1', origin: 'http://127.0.0.1:1', 'sec-fetch-site': 'same-origin' },
+        }) as never,
         undefined,
       ),
     ).toBeUndefined()
@@ -412,6 +430,54 @@ describe('pool API', () => {
       }),
     )
     expect(bad.status).toBe(400)
+
+    const foreign = await call(
+      deps,
+      fakeRequest({
+        url: '/api/anysearch-loop/key/remove',
+        method: 'POST',
+        headers: LOCAL,
+        body: JSON.stringify({ ref: 'DEEPSEEK_API_KEY' }),
+      }),
+    )
+    expect(foreign.status).toBe(400)
+    expect(removed).toEqual(['ANYSEARCH_KEY_1'])
+  })
+
+  it('redacts provider error messages in warn logs on credential write and remove failures', async () => {
+    const pool = store()
+    pool.write({ version: POOL_DOCUMENT_VERSION, revision: 0, strategy: 'round-robin', endpoints: [{ id: 'k1', apiKeyEnv: 'ANYSEARCH_KEY_1' }] })
+    const warnings: string[] = []
+    const deps = makeDeps(pool)
+    deps.warn = (message) => warnings.push(message)
+    deps.writeSecret = async () => {
+      throw new Error('rejected secret as_sk_must_never_surface_in_logs')
+    }
+    deps.removeSecret = async () => {
+      throw new Error('failed removing as_sk_must_never_surface_in_logs')
+    }
+    const writeRes = await call(
+      deps,
+      fakeRequest({
+        url: '/api/anysearch-loop/key',
+        method: 'POST',
+        headers: LOCAL,
+        body: JSON.stringify({ ref: 'ANYSEARCH_KEY_1', value: 'as_sk_must_never_surface_in_logs' }),
+      }),
+    )
+    expect(writeRes.status).toBe(500)
+    const removeRes = await call(
+      deps,
+      fakeRequest({
+        url: '/api/anysearch-loop/key/remove',
+        method: 'POST',
+        headers: LOCAL,
+        body: JSON.stringify({ ref: 'ANYSEARCH_KEY_1' }),
+      }),
+    )
+    expect(removeRes.status).toBe(500)
+    expect(warnings).toHaveLength(2)
+    expect(warnings.join('\n')).not.toContain('as_sk_must_never_surface_in_logs')
   })
 
   it('answers 501 when the deployment cannot remove credentials', async () => {

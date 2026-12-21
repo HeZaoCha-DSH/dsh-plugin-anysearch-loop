@@ -374,7 +374,11 @@ async fn write_temp_and_rename(temp: &Path, path: &Path, bytes: &[u8]) -> std::i
             .await?
     };
     #[cfg(not(unix))]
-    let mut file = tokio::fs::File::create(temp).await?;
+    let mut file = tokio::fs::OpenOptions::new()
+        .write(true)
+        .create_new(true)
+        .open(temp)
+        .await?;
     let result: std::io::Result<()> = async {
         file.write_all(bytes).await?;
         file.sync_all().await?;
