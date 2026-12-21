@@ -4,6 +4,15 @@
 
 > **配额诚实性提示**：本插件的每日剩余是本地估算，只有 HTTP 402 是权威耗尽；`X-Ratelimit-*` 仅在采样时刻权威，报告的 QPS 余量由最后一次样本派生、不是权威实时值。变更日志中的“配额”能力均按此语义描述，不宣称权威每日用量。
 
+## [0.8.3] - 2026-12-21
+
+接入 **GitHub（`HeZaoCha/dsh-plugin-anysearch-loop`）+ CNB + npm** 双仓同步开源体系，并同步发布至 npmjs.org 与 CNB 公共制品库。
+
+### Changed
+
+- **GitHub + CNB 双仓展示**：`package.json` 的 `repository` 与 `bugs` 指向 GitHub 公开仓库（原生适配 npmjs.org 侧边栏与 Issues/PR 入口），`homepage` 指向 CNB 国内高速仓；`README.md` 顶部新增 GitHub / CNB / npm / DSH Plugin Market 双仓导航徽章栏，延伸文档链接指向 GitHub 绝对 HTTPS 地址。
+- **CNB → GitHub 自动镜像**：`.cnb.yml` 发布流水线新增 `sync release branch and tag to GitHub mirror` 阶段（复用 `secrets/npm.yml` 中的 `GITHUB_TOKEN`，未配置时安全跳过）。
+
 ## [0.8.2] - 2026-12-20
 
 重构面向全球 npmjs.org 与 CNB 开源仓库的 `README.md` 与包元数据，修复 npm 页面中相对链接无法访问的问题，并补充标准化发布流程文档（`docs/RELEASE.md`）。

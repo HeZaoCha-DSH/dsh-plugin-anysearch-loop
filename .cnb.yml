@@ -138,5 +138,22 @@ $:
             printf "registry=https://registry.npmjs.org/\n//registry.npmjs.org/:_authToken=%s\nalways-auth=true\n" "$NPM_TOKEN" > "$TMP_NPMJS_RC"
             npm publish --ignore-scripts --userconfig "$TMP_NPMJS_RC" --registry "https://registry.npmjs.org/" --access public
             echo "Published ${PKG_NAME}@${PKG_VER} to https://registry.npmjs.org/"
+        - name: sync release branch and tag to GitHub mirror (idempotent)
+          imports:
+            - https://cnb.cool/he.zaocha/Harness-Agent/secrets/-/blob/main/npm.yml
+          script: |
+            set -eu
+            if [ -z "${GITHUB_TOKEN:-}" ]; then
+              echo "GITHUB_TOKEN not set in secrets/npm.yml — skipping automatic GitHub mirror sync."
+              exit 0
+            fi
+            PKG_VER="$(node -p "require('./package.json').version")"
+            TAG_REF="v${PKG_VER}"
+            GH_URL="https://x-access-token:${GITHUB_TOKEN}@github.com/HeZaoCha/dsh-plugin-anysearch-loop.git"
+            git push "$GH_URL" "HEAD:refs/heads/master" --force-with-lease || git push "$GH_URL" "HEAD:refs/heads/master"
+            if git rev-parse "refs/tags/${TAG_REF}" >/dev/null 2>&1; then
+              git push "$GH_URL" "refs/tags/${TAG_REF}"
+            fi
+            echo "Synced ${TAG_REF} to https://github.com/HeZaoCha/dsh-plugin-anysearch-loop"
 
   api_trigger_publish: *release-pipelines

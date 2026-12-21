@@ -14,9 +14,10 @@
 | **GitHub Actions 四端聚合** | [`.github/workflows/ci.yml`](../.github/workflows/ci.yml) | 推送 `v*` 标签 / `workflow_dispatch` | `win32-x64`、`linux-x64`、`darwin-x64`、`darwin-arm64` | 聚合产出 `anysearch-loop-market` 压缩包供四端验证与发布 |
 | **本地源码构建** | [`scripts/build.mjs`](../scripts/build.mjs) | 开发者手动 `pnpm build` | 当前宿主机架构 | 本地 DSH Profile（`link:` 或本机 `.tgz` 试装） |
 
+- **GitHub 全球公开仓库**：`https://github.com/HeZaoCha/dsh-plugin-anysearch-loop`
+- **CNB 国内高速仓库与 Release**：`https://cnb.cool/he.zaocha/Harness-Agent/anysearch-loop`
 - **CNB 公共 npm 制品库**：`https://npm.cnb.cool/he.zaocha/Harness-Agent/Plugins/plugins/-/packages/`
 - **全球 npmjs.org**：`https://www.npmjs.com/package/dsh-anysearch-loop`
-- **CNB 仓库与 Release**：`https://cnb.cool/he.zaocha/Harness-Agent/anysearch-loop`
 
 ---
 
