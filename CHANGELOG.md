@@ -4,6 +4,15 @@
 
 > **配额诚实性提示**：本插件的每日剩余是本地估算，只有 HTTP 402 是权威耗尽；`X-Ratelimit-*` 仅在采样时刻权威，报告的 QPS 余量由最后一次样本派生、不是权威实时值。变更日志中的“配额”能力均按此语义描述，不宣称权威每日用量。
 
+## [0.9.1] - 2026-12-25
+
+Rust `1.100.1` 现代标准库适配与依赖精简维护版本。
+
+### Changed
+
+- **移除 `fs2` 外部依赖，改用 Rust 标准库原生文件锁**：`crates/anysearch-core/src/state.rs` 使用 Rust `1.100.1` 标准库 `std::fs::File::try_lock()` 与 `File::unlock()` 替代已停止维护的 `fs2::FileExt`，同步从 `Cargo.toml` / `Cargo.lock` 中移除 `fs2` 及 Windows/Unix 传递锁依赖。
+- **工程 lint 加固**：`Cargo.toml` 启用 `[workspace.lints.clippy] unwrap_used = "deny"` 并在 `anysearch-core` / `anysearch-napi` 中继承，持续禁止生产路径未受检 `.unwrap()`。
+
 ## [0.9.0] - 2026-12-21
 
 在「AnySearch 密钥池」设置页新增**手动检查更新**能力（只读检查、零新增运行时依赖、不执行后台静默联网或自修改）。

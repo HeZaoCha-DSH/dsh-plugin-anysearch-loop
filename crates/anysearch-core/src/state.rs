@@ -125,7 +125,7 @@ impl StateStore {
                 return Ok((None, warnings));
             }
         };
-        if fs2::FileExt::try_lock_exclusive(&lock_file).is_err() {
+        if lock_file.try_lock().is_err() {
             warnings.push(
                 "state.file: lock is held by another process; quota state is memory-only".into(),
             );
@@ -320,7 +320,7 @@ impl StateStore {
 
 impl Drop for StateStore {
     fn drop(&mut self) {
-        let _ = fs2::FileExt::unlock(&self._lock);
+        let _ = self._lock.unlock();
     }
 }
 
