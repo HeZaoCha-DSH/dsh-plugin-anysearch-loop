@@ -10,6 +10,7 @@
  *    store, and the handler only reports whether a reference resolves.
  */
 
+import { randomUUID } from 'node:crypto'
 import type { IncomingMessage, ServerResponse } from 'node:http'
 import { CREDENTIAL_REFERENCE_PATTERN, validateEndpointId } from './endpoint-rules.js'
 import { AnySearchError, type QuotaSnapshot } from './engine.js'
@@ -31,6 +32,72 @@ const MAX_BODY_BYTES = 64 * 1024
 
 /** Longest probe error message echoed to the page (no control characters). */
 const MAX_PROBE_ERROR_CHARS = 200
+
+/** Accepted shape for an inbound `x-request-id`: an opaque token, never CR/LF or whitespace. */
+export const REQUEST_ID_PATTERN = /^[A-Za-z0-9._-]{1,64}$/u
+
+/**
+ * Reuse a caller-supplied correlation id only when it is a single well-formed
+ * token; anything else (an array, control characters, overlong text) is replaced
+ * with a fresh UUID so it can never forge a response header or a log line.
+ */
+export function resolveRequestId(request: IncomingMessage): string {
+  const headers = request.headers
+  let raw: string | string[] | undefined = headers['x-request-id']
+  if (raw === undefined) {
+    // Real Node requests normalise header names; tolerate a differently-cased
+    // fake as long as it is the only `x-request-id` value supplied.
+    for (const [name, value] of Object.entries(headers)) {
+      if (name.toLowerCase() === 'x-request-id') {
+        raw = value
+        break
+      }
+    }
+  }
+  return typeof raw === 'string' && REQUEST_ID_PATTERN.test(raw) ? raw : randomUUID()
+}
+
+/** True for a plain object (non-null, non-array); only those error bodies gain `requestId`. */
+function isPlainObject(value: unknown): value is Record<string, unknown> {
+  if (typeof value !== 'object' || value === null || Array.isArray(value)) return false
+  const prototype: unknown = Object.getPrototypeOf(value)
+  return prototype === Object.prototype || prototype === null
+}
+
+/**
+ * Map a probe failure's stable code to the HTTP status of `POST /probe`.
+ *
+ * Client, credential and quota problems stay distinguishable from a real
+ * upstream gateway failure so monitoring does not page on a local mistake.
+ */
+export function statusForProbeErrorCode(code: string): number {
+  switch (code) {
+    case 'invalid_request':
+    case 'invalid_input':
+    case 'invalid_config':
+    case 'invalid_url':
+      return 400
+    case 'auth_failed':
+    case 'unauthorized':
+    case 'forbidden':
+      return 422
+    case 'quota_exhausted':
+    case 'rate_limited':
+    case 'cooldown':
+      return 429
+    case 'probe_skipped':
+    case 'aborted':
+      return 409
+    case 'no_eligible_endpoint':
+      return 503
+    case 'timeout':
+      return 504
+    case 'internal':
+      return 500
+    default:
+      return 502
+  }
+}
 
 /** Structural view of the composition's `connection` service (admission). */
 export interface ConnectionLike {
@@ -184,12 +251,22 @@ async function readBody(request: IncomingMessage): Promise<string> {
 
 /** Build the handler registered on the plugin's web-server prefix. */
 export function createPoolHandler(deps: PoolApiDeps) {
-  const send = (response: ServerResponse, status: number, payload: unknown): void => {
-    const body = JSON.stringify(payload)
+  const send = (response: ServerResponse, status: number, payload: unknown, requestId: string): void => {
+    // Error bodies carry the correlation id unless the payload already set its
+    // own. Copy instead of mutating: callers may still hold the payload object.
+    const outgoing =
+      status >= 400 &&
+      isPlainObject(payload) &&
+      Object.keys(payload).length > 0 &&
+      !Object.prototype.hasOwnProperty.call(payload, 'requestId')
+        ? { ...payload, requestId }
+        : payload
+    const body = JSON.stringify(outgoing)
     response.writeHead(status, {
       'content-type': 'application/json; charset=utf-8',
       'cache-control': 'no-store',
       'content-length': String(Buffer.byteLength(body)),
+      'x-request-id': requestId,
     })
     response.end(body)
   }
@@ -204,7 +281,7 @@ export function createPoolHandler(deps: PoolApiDeps) {
    * because diagnostics are unavailable.
    */
   let statusWarned = false
-  const readStatus = async (): Promise<PoolEndpointStatus[] | undefined> => {
+  const readStatus = async (requestId: string): Promise<PoolEndpointStatus[] | undefined> => {
     const reader = deps.runtimeStatus
     if (reader === undefined) return undefined
     try {
@@ -225,18 +302,20 @@ export function createPoolHandler(deps: PoolApiDeps) {
     } catch (error) {
       if (!statusWarned) {
         statusWarned = true
-        deps.warn?.(`runtime status snapshot failed: ${error instanceof AnySearchError ? error.code : 'internal'}`)
+        deps.warn?.(
+          `runtime status snapshot failed: ${error instanceof AnySearchError ? error.code : 'internal'} (requestId=${requestId})`,
+        )
       }
       return undefined
     }
   }
 
-  const view = async (): Promise<PoolView> => {
+  const view = async (requestId: string): Promise<PoolView> => {
     // The service holds the last good document: a corrupt external write shows the
     // previous snapshot plus a warning instead of an empty pool.
     const document = deps.service.document()
     const names = [...new Set(document.endpoints.map((endpoint) => endpoint.apiKeyEnv))]
-    const status = await readStatus()
+    const status = await readStatus(requestId)
     return {
       version: document.version,
       revision: document.revision,
@@ -258,9 +337,16 @@ export function createPoolHandler(deps: PoolApiDeps) {
   }
 
   return async function handler(request: IncomingMessage, response: ServerResponse): Promise<void> {
+    // Resolve first: even an admission rejection echoes the correlation id.
+    const requestId = resolveRequestId(request)
     const rejection = rejectionFor(request, deps.connection())
     if (rejection !== undefined) {
-      send(response, rejection, { error: rejection === 401 ? 'unauthorized' : rejection === 503 ? 'admission-unavailable' : 'forbidden' })
+      send(
+        response,
+        rejection,
+        { error: rejection === 401 ? 'unauthorized' : rejection === 503 ? 'admission-unavailable' : 'forbidden' },
+        requestId,
+      )
       return
     }
     const url = new URL(request.url ?? '/', 'http://localhost')
@@ -270,28 +356,28 @@ export function createPoolHandler(deps: PoolApiDeps) {
     if (method === 'GET' && route === '/pool') {
       // Pick up an external CLI write before rendering; bounded by the pool TTL.
       await deps.service.refresh()
-      send(response, 200, await view())
+      send(response, 200, await view(requestId), requestId)
       return
     }
 
     if (method === 'POST' && route === '/key') {
       const writer = deps.writeSecret
       if (writer === undefined) {
-        send(response, 501, { error: 'unsupported', message: 'this deployment cannot store credentials' })
+        send(response, 501, { error: 'unsupported', message: 'this deployment cannot store credentials' }, requestId)
         return
       }
       let raw: string
       try {
         raw = await readBody(request)
       } catch (error) {
-        send(response, 413, { error: 'too-large', message: error instanceof Error ? error.message : 'body too large' })
+        send(response, 413, { error: 'too-large', message: error instanceof Error ? error.message : 'body too large' }, requestId)
         return
       }
       let parsed: unknown
       try {
         parsed = JSON.parse(raw)
       } catch {
-        send(response, 400, { error: 'invalid', fields: [{ path: '', message: 'body must be JSON' }] })
+        send(response, 400, { error: 'invalid', fields: [{ path: '', message: 'body must be JSON' }] }, requestId)
         return
       }
       const body =
@@ -299,7 +385,7 @@ export function createPoolHandler(deps: PoolApiDeps) {
           ? (parsed as Record<string, unknown>)
           : undefined
       if (body === undefined) {
-        send(response, 400, { error: 'invalid', fields: [{ path: '', message: 'body must be an object' }] })
+        send(response, 400, { error: 'invalid', fields: [{ path: '', message: 'body must be an object' }] }, requestId)
         return
       }
       const reference = typeof body.ref === 'string' ? body.ref.trim() : ''
@@ -328,7 +414,7 @@ export function createPoolHandler(deps: PoolApiDeps) {
         })
       }
       if (fields.length > 0) {
-        send(response, 400, { error: 'invalid', fields })
+        send(response, 400, { error: 'invalid', fields }, requestId)
         return
       }
       try {
@@ -336,33 +422,35 @@ export function createPoolHandler(deps: PoolApiDeps) {
       } catch (error) {
         // Log only the error class, never the provider message: a failing
         // backend could echo the secret value it refused.
-        deps.warn?.(`storing credential ${reference} failed: ${error instanceof Error ? error.name : 'unknown'}`)
+        deps.warn?.(
+          `storing credential ${reference} failed: ${error instanceof Error ? error.name : 'unknown'} (requestId=${requestId})`,
+        )
         // Fixed text: a provider message could quote the value it refused.
-        send(response, 500, { error: 'write-failed', message: 'the credential store refused the write' })
+        send(response, 500, { error: 'write-failed', message: 'the credential store refused the write' }, requestId)
         return
       }
-      send(response, 200, await view())
+      send(response, 200, await view(requestId), requestId)
       return
     }
 
     if (method === 'POST' && route === '/key/remove') {
       const remover = deps.removeSecret
       if (remover === undefined) {
-        send(response, 501, { error: 'unsupported', message: 'this deployment cannot remove credentials' })
+        send(response, 501, { error: 'unsupported', message: 'this deployment cannot remove credentials' }, requestId)
         return
       }
       let raw: string
       try {
         raw = await readBody(request)
       } catch {
-        send(response, 413, { error: 'too-large' })
+        send(response, 413, { error: 'too-large' }, requestId)
         return
       }
       let parsed: unknown
       try {
         parsed = JSON.parse(raw)
       } catch {
-        send(response, 400, { error: 'invalid', fields: [{ path: '', message: 'body must be JSON' }] })
+        send(response, 400, { error: 'invalid', fields: [{ path: '', message: 'body must be JSON' }] }, requestId)
         return
       }
       const body =
@@ -371,7 +459,7 @@ export function createPoolHandler(deps: PoolApiDeps) {
           : undefined
       const reference = body === undefined || typeof body.ref !== 'string' ? '' : body.ref.trim()
       if (!CREDENTIAL_REFERENCE_PATTERN.test(reference)) {
-        send(response, 400, { error: 'invalid', fields: [{ path: 'ref', message: 'must be a POSIX-style reference' }] })
+        send(response, 400, { error: 'invalid', fields: [{ path: 'ref', message: 'must be a POSIX-style reference' }] }, requestId)
         return
       }
       // Match POST /key: refresh so a CLI-added row is visible, and refuse to
@@ -383,43 +471,45 @@ export function createPoolHandler(deps: PoolApiDeps) {
         send(response, 400, {
           error: 'invalid',
           fields: [{ path: 'ref', message: 'is not used by any endpoint in this pool' }],
-        })
+        }, requestId)
         return
       }
       try {
         await remover(reference)
       } catch (error) {
-        deps.warn?.(`removing credential ${reference} failed: ${error instanceof Error ? error.name : 'unknown'}`)
-        send(response, 500, { error: 'write-failed', message: 'the credential store refused the removal' })
+        deps.warn?.(
+          `removing credential ${reference} failed: ${error instanceof Error ? error.name : 'unknown'} (requestId=${requestId})`,
+        )
+        send(response, 500, { error: 'write-failed', message: 'the credential store refused the removal' }, requestId)
         return
       }
-      send(response, 200, await view())
+      send(response, 200, await view(requestId), requestId)
       return
     }
 
     if (method === 'GET' && route === '/telemetry') {
       const telemetry = deps.telemetry
       if (telemetry === undefined) {
-        send(response, 200, { generatedAt: new Date().toISOString(), endpoints: [], totals: { calls: 0, succeeded: 0, failed: 0, successRate: 1 } })
+        send(response, 200, { generatedAt: new Date().toISOString(), endpoints: [], totals: { calls: 0, succeeded: 0, failed: 0, successRate: 1 } }, requestId)
         return
       }
       const only = url.searchParams.get('endpoint') ?? undefined
-      send(response, 200, telemetry.snapshot(only))
+      send(response, 200, telemetry.snapshot(only), requestId)
       return
     }
 
     if (method === 'GET' && route === '/update-check') {
       const checker = deps.checkUpdate
       if (checker === undefined) {
-        send(response, 501, { error: 'unsupported', message: 'update checks are not enabled on this deployment' })
+        send(response, 501, { error: 'unsupported', message: 'update checks are not enabled on this deployment' }, requestId)
         return
       }
       try {
-        send(response, 200, await checker())
+        send(response, 200, await checker(), requestId)
       } catch (error) {
         const code = error instanceof UpdateCheckError ? error.code : 'network_error'
-        deps.warn?.(`update check failed (code=${code})`)
-        send(response, 502, { error: 'update-check-failed', code })
+        deps.warn?.(`update check failed (code=${code}, requestId=${requestId})`)
+        send(response, 502, { error: 'update-check-failed', code }, requestId)
       }
       return
     }
@@ -427,14 +517,14 @@ export function createPoolHandler(deps: PoolApiDeps) {
     if (method === 'POST' && route === '/probe') {
       const probe = deps.probe
       if (probe === undefined) {
-        send(response, 501, { error: 'unsupported', message: 'this deployment cannot run recovery probes' })
+        send(response, 501, { error: 'unsupported', message: 'this deployment cannot run recovery probes' }, requestId)
         return
       }
       let raw: string
       try {
         raw = await readBody(request)
       } catch (error) {
-        send(response, 413, { error: 'too-large', message: error instanceof Error ? error.message : 'body too large' })
+        send(response, 413, { error: 'too-large', message: error instanceof Error ? error.message : 'body too large' }, requestId)
         return
       }
       // The body is optional: `{}` (or an empty body) means "let the pool pick".
@@ -443,12 +533,12 @@ export function createPoolHandler(deps: PoolApiDeps) {
         try {
           parsed = JSON.parse(raw)
         } catch {
-          send(response, 400, { error: 'invalid', fields: [{ path: '', message: 'body must be JSON' }] })
+          send(response, 400, { error: 'invalid', fields: [{ path: '', message: 'body must be JSON' }] }, requestId)
           return
         }
       }
       if (typeof parsed !== 'object' || parsed === null || Array.isArray(parsed)) {
-        send(response, 400, { error: 'invalid', fields: [{ path: '', message: 'body must be an object' }] })
+        send(response, 400, { error: 'invalid', fields: [{ path: '', message: 'body must be an object' }] }, requestId)
         return
       }
       const body = parsed as Record<string, unknown>
@@ -460,14 +550,14 @@ export function createPoolHandler(deps: PoolApiDeps) {
         send(response, 400, {
           error: 'invalid',
           fields: [{ path: 'all', message: 'must not be combined with endpointId' }],
-        })
+        }, requestId)
         return
       }
       let endpointId: string | undefined
       if (body.endpointId !== undefined && body.endpointId !== null) {
         const id = validateEndpointId(body.endpointId)
         if (!id.ok) {
-          send(response, 400, { error: 'invalid', fields: [{ path: 'endpointId', message: id.message }] })
+          send(response, 400, { error: 'invalid', fields: [{ path: 'endpointId', message: id.message }] }, requestId)
           return
         }
         endpointId = id.value
@@ -490,7 +580,7 @@ export function createPoolHandler(deps: PoolApiDeps) {
           send(response, 400, {
             error: 'invalid',
             fields: [{ path: 'all', message: 'no enabled endpoint has a configured API key' }],
-          })
+          }, requestId)
           return
         }
       }
@@ -500,7 +590,7 @@ export function createPoolHandler(deps: PoolApiDeps) {
           send(response, 400, {
             error: 'invalid',
             fields: [{ path: 'endpointId', message: 'is not configured in the pool document' }],
-          })
+          }, requestId)
           return
         }
         if (target.apiKeyEnv.length > 0) {
@@ -509,7 +599,7 @@ export function createPoolHandler(deps: PoolApiDeps) {
             send(response, 409, {
               error: 'credential-missing',
               message: 'this endpoint has no configured API key; configure it before probing',
-            })
+            }, requestId)
             return
           }
         }
@@ -524,18 +614,20 @@ export function createPoolHandler(deps: PoolApiDeps) {
         if (endpointId !== undefined) {
           const result = snapshot.probe?.find((entry) => entry.endpointId === endpointId)
           if (result === undefined) {
-            deps.warn?.(`recovery probe skipped (endpointId=${endpointId}, reason=no-result)`)
-            send(response, 502, {
+            deps.warn?.(
+              `recovery probe skipped (endpointId=${endpointId}, reason=no-result, requestId=${requestId})`,
+            )
+            send(response, 409, {
               error: 'probe-skipped',
               code: 'probe_skipped',
               message:
                 'the target endpoint was not probed; rebuild the native addon and restart DeepSeek Harness',
-            })
+            }, requestId)
             return
           }
           if (result.skipped === true) {
             deps.warn?.(
-              `recovery probe skipped (endpointId=${endpointId}, code=${result.errorCode ?? 'unknown'})`,
+              `recovery probe skipped (endpointId=${endpointId}, code=${result.errorCode ?? 'unknown'}, requestId=${requestId})`,
             )
           }
         } else if (endpointIds !== undefined) {
@@ -543,27 +635,32 @@ export function createPoolHandler(deps: PoolApiDeps) {
           const missing = endpointIds.filter((id) => !returned.has(id))
           if (missing.length > 0) {
             deps.warn?.(
-              `recovery probe skipped (batch=${String(endpointIds.length)}, missing=${String(missing.length)})`,
+              `recovery probe skipped (batch=${String(endpointIds.length)}, missing=${String(missing.length)}, requestId=${requestId})`,
             )
-            send(response, 502, {
+            send(response, 409, {
               error: 'probe-skipped',
               code: 'probe_skipped',
               message:
                 'the target endpoints were not probed; rebuild the native addon and restart DeepSeek Harness',
-            })
+            }, requestId)
             return
           }
         }
-        send(response, 200, { ok: true, snapshot })
+        send(response, 200, { ok: true, snapshot }, requestId)
       } catch (error) {
         const code = error instanceof AnySearchError ? error.code : 'internal'
         deps.warn?.(
-          `recovery probe failed (endpointId=${endpointId ?? (endpointIds === undefined ? 'pool' : String(endpointIds.length) + ' endpoints')}, code=${code})`,
+          `recovery probe failed (endpointId=${endpointId ?? (endpointIds === undefined ? 'pool' : String(endpointIds.length) + ' endpoints')}, code=${code}, requestId=${requestId})`,
         )
         if (error instanceof AnySearchError) {
-          send(response, 502, { error: 'probe-failed', code, message: boundedProbeMessage(error.message) })
+          send(
+            response,
+            statusForProbeErrorCode(error.code),
+            { error: 'probe-failed', code, message: boundedProbeMessage(error.message) },
+            requestId,
+          )
         } else {
-          send(response, 500, { error: 'probe-failed', code: 'internal' })
+          send(response, 500, { error: 'probe-failed', code: 'internal' }, requestId)
         }
       }
       return
@@ -574,25 +671,25 @@ export function createPoolHandler(deps: PoolApiDeps) {
       try {
         raw = await readBody(request)
       } catch (error) {
-        send(response, 413, { error: 'too-large', message: error instanceof Error ? error.message : 'body too large' })
+        send(response, 413, { error: 'too-large', message: error instanceof Error ? error.message : 'body too large' }, requestId)
         return
       }
       let parsed: unknown
       try {
         parsed = JSON.parse(raw)
       } catch {
-        send(response, 400, { error: 'invalid', fields: [{ path: '', message: 'body must be JSON' }] })
+        send(response, 400, { error: 'invalid', fields: [{ path: '', message: 'body must be JSON' }] }, requestId)
         return
       }
       const result = validatePoolDocument(parsed)
       if (!result.ok) {
-        send(response, 400, { error: 'invalid', fields: result.fields })
+        send(response, 400, { error: 'invalid', fields: result.fields }, requestId)
         return
       }
       const coreError = await deps.validateWithCore(result.document)
       if (coreError !== undefined) {
         const fields: PoolFieldError[] = [{ path: '', message: coreError }]
-        send(response, 400, { error: 'invalid', fields })
+        send(response, 400, { error: 'invalid', fields }, requestId)
         return
       }
       // Identity is sticky once a row exists. Allowing a rename here would leave
@@ -624,7 +721,7 @@ export function createPoolHandler(deps: PoolApiDeps) {
         }
       }
       if (identityFields.length > 0) {
-        send(response, 400, { error: 'invalid', fields: identityFields })
+        send(response, 400, { error: 'invalid', fields: identityFields }, requestId)
         return
       }
       // CAS + serialized persist happens inside the service; the response is only
@@ -633,18 +730,20 @@ export function createPoolHandler(deps: PoolApiDeps) {
       try {
         saved = await deps.service.save(result.document)
       } catch (error) {
-        deps.warn?.(`pool save failed: ${error instanceof Error ? error.message : String(error)}`)
-        send(response, 500, { error: 'write-failed' })
+        deps.warn?.(
+          `pool save failed: ${error instanceof Error ? error.message : String(error)} (requestId=${requestId})`,
+        )
+        send(response, 500, { error: 'write-failed' }, requestId)
         return
       }
       if (!saved.ok) {
-        send(response, 409, { error: 'conflict', revision: saved.conflictRevision })
+        send(response, 409, { error: 'conflict', revision: saved.conflictRevision }, requestId)
         return
       }
-      send(response, 200, await view())
+      send(response, 200, await view(requestId), requestId)
       return
     }
 
-    send(response, 404, { error: 'not-found' })
+    send(response, 404, { error: 'not-found' }, requestId)
   }
 }
