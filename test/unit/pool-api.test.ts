@@ -10,9 +10,16 @@ import { mkdtempSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { afterEach, describe, expect, it } from 'vitest'
-import { createPoolHandler, rejectionFor, type PoolApiDeps } from '../../src/pool-api.js'
+import {
+  createPoolHandler,
+  rejectionFor,
+  REQUEST_ID_PATTERN,
+  resolveRequestId,
+  statusForProbeErrorCode,
+  type PoolApiDeps,
+} from '../../src/pool-api.js'
 import { UpdateCheckError } from '../../src/update-check.js'
-import { AnySearchError, type QuotaSnapshot } from '../../src/engine.js'
+import { AnySearchError, type AnySearchErrorCode, type QuotaSnapshot } from '../../src/engine.js'
 import { POOL_DOCUMENT_VERSION, type PoolEndpointStatus, type PoolFieldError } from '../../src/pool-schema.js'
 import { PoolService } from '../../src/pool-service.js'
 import { PoolStore } from '../../src/pool-store.js'
@@ -26,13 +33,15 @@ afterEach(() => {
 
 interface Captured {
   status: number
+  /** Response headers keyed by lower-case name, as Node would emit them. */
+  headers: Record<string, string>
   body: unknown
 }
 
 function fakeRequest(options: {
   url: string
   method?: string
-  headers?: Record<string, string>
+  headers?: Record<string, string | string[] | undefined>
   body?: string
 }): unknown {
   const payload = options.body === undefined ? [] : [Buffer.from(options.body, 'utf8')]
@@ -50,10 +59,21 @@ async function invoke(
   handler: ReturnType<typeof createPoolHandler>,
   request: unknown,
 ): Promise<Captured> {
-  const captured: Captured = { status: 0, body: undefined }
+  const captured: Captured = { status: 0, headers: {}, body: undefined }
+  const recordHeaders = (headers?: Record<string, string | number | string[] | undefined>): void => {
+    if (headers === undefined) return
+    for (const [name, value] of Object.entries(headers)) {
+      if (value === undefined) continue
+      captured.headers[name.toLowerCase()] = Array.isArray(value) ? value.join(', ') : String(value)
+    }
+  }
   const response = {
-    writeHead(status: number) {
+    writeHead(status: number, headers?: Record<string, string | number | string[] | undefined>) {
       captured.status = status
+      recordHeaders(headers)
+    },
+    setHeader(name: string, value: string | number | string[]) {
+      recordHeaders({ [name]: value })
     },
     end(body?: string) {
       captured.body = body === undefined ? undefined : JSON.parse(body)
@@ -87,6 +107,17 @@ function store(): PoolStore {
 }
 
 const LOCAL = { host: '127.0.0.1:54285', origin: 'http://127.0.0.1:54285' }
+
+/** Shape of a generated correlation id: a lower-case hyphenated UUID. */
+const UUID_PATTERN = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/u
+
+/** Read the response's `x-request-id` and verify it is a safe opaque token. */
+function responseRequestId(result: Captured): string {
+  const value = result.headers['x-request-id']
+  if (value === undefined) throw new Error('response is missing the x-request-id header')
+  expect(value).toMatch(REQUEST_ID_PATTERN)
+  return value
+}
 
 /** Minimal authoritative snapshot the probe route returns. */
 function quotaSnapshot(endpointId = 'k1'): QuotaSnapshot {
@@ -206,6 +237,9 @@ describe('pool API', () => {
       fakeRequest({ url: '/api/anysearch-loop/pool', method: 'POST', headers: LOCAL, body }),
     )
     expect(result.status).toBe(400)
+    const invalidId = responseRequestId(result)
+    expect(invalidId).toMatch(UUID_PATTERN)
+    expect(result.body).toMatchObject({ error: 'invalid', requestId: invalidId })
     const fields = (result.body as { fields: Array<{ path: string }> }).fields.map((field) => field.path)
     expect(fields).toContain('endpoints[0].id')
     expect(fields).toContain('endpoints[0].apiKeyEnv')
@@ -221,6 +255,9 @@ describe('pool API', () => {
       fakeRequest({ url: '/api/anysearch-loop/pool', method: 'POST', headers: LOCAL, body }),
     )
     expect(result.status).toBe(409)
+    const id = responseRequestId(result)
+    expect(id).toMatch(UUID_PATTERN)
+    expect(result.body).toMatchObject({ error: 'conflict', requestId: id })
   })
 
   it('surfaces the authoritative core rejection', async () => {
@@ -297,19 +334,31 @@ describe('pool API', () => {
     const huge = 'x'.repeat(70 * 1024)
     const tooLarge = await call(makeDeps(pool), fakeRequest({ url: '/api/anysearch-loop/pool', method: 'POST', headers: LOCAL, body: huge }))
     expect(tooLarge.status).toBe(413)
+    const tooLargeId = responseRequestId(tooLarge)
+    expect(tooLarge.body).toMatchObject({ error: 'too-large', requestId: tooLargeId })
     const broken = await call(makeDeps(pool), fakeRequest({ url: '/api/anysearch-loop/pool', method: 'POST', headers: LOCAL, body: '{not json' }))
     expect(broken.status).toBe(400)
+    const brokenId = responseRequestId(broken)
+    expect(broken.body).toMatchObject({ error: 'invalid', requestId: brokenId })
   })
 
   it('reports a storage failure without pretending the save worked', async () => {
     const pool = store()
     const deps = makeDeps(pool)
+    const warnings: string[] = []
+    deps.warn = (message) => warnings.push(message)
     deps.service.save = async () => {
       throw new Error('disk full')
     }
     const body = JSON.stringify({ revision: 0, strategy: 'round-robin', endpoints: [{ id: 'k1', apiKeyEnv: 'K1' }] })
     const result = await call(deps, fakeRequest({ url: '/api/anysearch-loop/pool', method: 'POST', headers: LOCAL, body }))
     expect(result.status).toBe(500)
+    const id = responseRequestId(result)
+    expect(id).toMatch(UUID_PATTERN)
+    expect(result.body).toMatchObject({ error: 'write-failed', requestId: id })
+    expect(warnings).toHaveLength(1)
+    expect(warnings[0]).toContain('pool save failed')
+    expect(warnings[0]).toContain(`requestId=${id}`)
   })
 
   it('stores a key through the write-only credential seam', async () => {
@@ -399,6 +448,9 @@ describe('pool API', () => {
       fakeRequest({ url: '/api/anysearch-loop/key', method: 'POST', headers: LOCAL, body }),
     )
     expect(result.status).toBe(500)
+    const failureId = responseRequestId(result)
+    expect(failureId).toMatch(UUID_PATTERN)
+    expect(result.body).toMatchObject({ error: 'write-failed', requestId: failureId })
     expect(JSON.stringify(result.body)).not.toContain('as_sk_live_value')
   })
 
@@ -479,6 +531,14 @@ describe('pool API', () => {
     expect(removeRes.status).toBe(500)
     expect(warnings).toHaveLength(2)
     expect(warnings.join('\n')).not.toContain('as_sk_must_never_surface_in_logs')
+    const writeId = responseRequestId(writeRes)
+    const removeId = responseRequestId(removeRes)
+    expect(writeId).toMatch(UUID_PATTERN)
+    expect(removeId).toMatch(UUID_PATTERN)
+    expect(writeRes.body).toMatchObject({ error: 'write-failed', requestId: writeId })
+    expect(removeRes.body).toMatchObject({ error: 'write-failed', requestId: removeId })
+    expect(warnings[0]).toContain(`requestId=${writeId}`)
+    expect(warnings[1]).toContain(`requestId=${removeId}`)
   })
 
   it('answers 501 when the deployment cannot remove credentials', async () => {
@@ -564,6 +624,9 @@ describe('pool API: recovery probe', () => {
       }),
     )
     expect(result.status).toBe(200)
+    const okId = responseRequestId(result)
+    expect(okId).toMatch(UUID_PATTERN)
+    expect(result.body).not.toHaveProperty('requestId')
     expect(probed).toEqual([{ endpointId: 'k1' }])
     const payload = result.body as { ok: boolean; snapshot: QuotaSnapshot }
     expect(payload.ok).toBe(true)
@@ -618,11 +681,13 @@ describe('pool API: recovery probe', () => {
       }),
     )
     expect(result.status).toBe(409)
-    expect((result.body as { error: string }).error).toBe('credential-missing')
+    const missingId = responseRequestId(result)
+    expect(missingId).toMatch(UUID_PATTERN)
+    expect(result.body).toMatchObject({ error: 'credential-missing', requestId: missingId })
     expect(called).toBe(false)
   })
 
-  it('rejects a probe result that does not contain the requested endpoint', async () => {
+  it('answers 409 when the probe result does not contain the requested endpoint', async () => {
     const pool = store()
     pool.write({
       version: POOL_DOCUMENT_VERSION,
@@ -631,6 +696,8 @@ describe('pool API: recovery probe', () => {
       endpoints: [{ id: 'k1', apiKeyEnv: 'ANYSEARCH_KEY_1' }],
     })
     const deps = makeDeps(pool)
+    const warnings: string[] = []
+    deps.warn = (message) => warnings.push(message)
     deps.probe = async () => quotaSnapshot('other')
     const result = await call(
       deps,
@@ -641,8 +708,13 @@ describe('pool API: recovery probe', () => {
         body: JSON.stringify({ endpointId: 'k1' }),
       }),
     )
-    expect(result.status).toBe(502)
-    expect(result.body).toMatchObject({ error: 'probe-skipped', code: 'probe_skipped' })
+    expect(result.status).toBe(409)
+    const id = responseRequestId(result)
+    expect(id).toMatch(UUID_PATTERN)
+    expect(result.body).toMatchObject({ error: 'probe-skipped', code: 'probe_skipped', requestId: id })
+    expect(warnings).toHaveLength(1)
+    expect(warnings[0]).toContain('reason=no-result')
+    expect(warnings[0]).toContain(`requestId=${id}`)
   })
 
   it('advertises probe, batch probe, status and strategy-only capabilities in the pool view', async () => {
@@ -736,7 +808,7 @@ describe('pool API: recovery probe', () => {
     expect(array.status).toBe(400)
   })
 
-  it('maps a structured probe failure to 502 with a bounded code/message', async () => {
+  it('maps a structured quota_exhausted probe failure to 429 with a bounded code/message', async () => {
     const pool = store()
     const deps = makeDeps(pool)
     const warnings: string[] = []
@@ -748,12 +820,17 @@ describe('pool API: recovery probe', () => {
       deps,
       fakeRequest({ url: '/api/anysearch-loop/probe', method: 'POST', headers: LOCAL, body: '{}' }),
     )
-    expect(result.status).toBe(502)
-    const payload = result.body as { error: string; code: string; message: string }
+    expect(result.status).toBe(429)
+    const id = responseRequestId(result)
+    expect(id).toMatch(UUID_PATTERN)
+    const payload = result.body as { error: string; code: string; message: string; requestId: string }
     expect(payload.error).toBe('probe-failed')
     expect(payload.code).toBe('quota_exhausted')
+    expect(payload.requestId).toBe(id)
     expect(payload.message).not.toContain('\u0000')
     expect(warnings.some((warning) => warning.includes('quota_exhausted'))).toBe(true)
+    expect(warnings).toHaveLength(1)
+    expect(warnings[0]).toContain(`requestId=${id}`)
   })
 
   it('maps an unexpected probe failure to a 500 without echoing internals', async () => {
@@ -767,7 +844,9 @@ describe('pool API: recovery probe', () => {
       fakeRequest({ url: '/api/anysearch-loop/probe', method: 'POST', headers: LOCAL, body: '{}' }),
     )
     expect(result.status).toBe(500)
-    expect((result.body as { error: string }).error).toBe('probe-failed')
+    const id = responseRequestId(result)
+    expect(id).toMatch(UUID_PATTERN)
+    expect(result.body).toMatchObject({ error: 'probe-failed', code: 'internal', requestId: id })
     expect(JSON.stringify(result.body)).not.toContain('C:\\\\secret')
   })
 
@@ -789,6 +868,9 @@ describe('pool API: recovery probe', () => {
       }),
     )
     expect(result.status).toBe(403)
+    const id = responseRequestId(result)
+    expect(id).toMatch(UUID_PATTERN)
+    expect(result.body).toMatchObject({ error: 'forbidden', requestId: id })
     expect(called).toBe(0)
   })
 })
@@ -901,6 +983,12 @@ describe('pool API: runtime status from the core snapshot', () => {
     expect(warnings).toHaveLength(1)
     expect(warnings[0]).toContain('internal')
     expect(warnings[0]).not.toContain('locked')
+    const firstId = responseRequestId(first)
+    const secondId = responseRequestId(second)
+    expect(firstId).toMatch(UUID_PATTERN)
+    expect(secondId).toMatch(UUID_PATTERN)
+    expect(secondId).not.toBe(firstId)
+    expect(warnings[0]).toContain(`requestId=${firstId}`)
   })
 })
 
@@ -1073,7 +1161,7 @@ describe('pool API: batch probe ("一键测活")', () => {
     expect(snapshot.probe?.[1]).toMatchObject({ skipped: true, recovered: false, consumedQuota: false })
   })
 
-  it('answers 502 when the core omits a requested batch endpoint', async () => {
+  it('answers 409 when the core omits a requested batch endpoint', async () => {
     const pool = store()
     pool.write({
       version: POOL_DOCUMENT_VERSION,
@@ -1098,11 +1186,14 @@ describe('pool API: batch probe ("一键测活")', () => {
         body: JSON.stringify({ all: true }),
       }),
     )
-    expect(result.status).toBe(502)
-    expect(result.body).toMatchObject({ error: 'probe-skipped', code: 'probe_skipped' })
+    expect(result.status).toBe(409)
+    const id = responseRequestId(result)
+    expect(id).toMatch(UUID_PATTERN)
+    expect(result.body).toMatchObject({ error: 'probe-skipped', code: 'probe_skipped', requestId: id })
     // The warning names counts only, never endpoint ids or payloads.
     expect(warnings).toHaveLength(1)
     expect(warnings[0]).toContain('missing=1')
+    expect(warnings[0]).toContain(`requestId=${id}`)
   })
 })
 
@@ -1230,9 +1321,14 @@ describe('pool API: endpoint identity is immutable after save', () => {
     expect((viewWithout.body as { capabilities?: string[] }).capabilities).not.toContain('updateCheck')
     const missing = await call(baseDeps, fakeRequest({ url: '/api/anysearch-loop/update-check', headers: LOCAL }))
     expect(missing.status).toBe(501)
+    const missingId = responseRequestId(missing)
+    expect(missingId).toMatch(UUID_PATTERN)
+    expect(missing.body).toMatchObject({ error: 'unsupported', requestId: missingId })
 
     // Configured -> 200 and capability advertised.
     const deps = makeDeps(pool)
+    const warnings: string[] = []
+    deps.warn = (message) => warnings.push(message)
     deps.checkUpdate = async () => ({
       currentVersion: '0.8.5',
       latestVersion: '0.9.0',
@@ -1246,6 +1342,9 @@ describe('pool API: endpoint identity is immutable after save', () => {
     expect((viewWith.body as { capabilities?: string[] }).capabilities).toContain('updateCheck')
     const ok = await call(deps, fakeRequest({ url: '/api/anysearch-loop/update-check', headers: LOCAL }))
     expect(ok.status).toBe(200)
+    const okId = responseRequestId(ok)
+    expect(okId).toMatch(UUID_PATTERN)
+    expect(ok.body).not.toHaveProperty('requestId')
     expect((ok.body as { latestVersion: string }).latestVersion).toBe('0.9.0')
 
     // Registry failure -> 502 with safe code.
@@ -1254,6 +1353,338 @@ describe('pool API: endpoint identity is immutable after save', () => {
     }
     const failed = await call(deps, fakeRequest({ url: '/api/anysearch-loop/update-check', headers: LOCAL }))
     expect(failed.status).toBe(502)
-    expect(failed.body).toEqual({ error: 'update-check-failed', code: 'timeout' })
+    const failedId = responseRequestId(failed)
+    expect(failedId).toMatch(UUID_PATTERN)
+    expect(failed.body).toEqual({ error: 'update-check-failed', code: 'timeout', requestId: failedId })
+    expect(warnings).toHaveLength(1)
+    expect(warnings[0]).toContain('update check failed')
+    expect(warnings[0]).toContain(`requestId=${failedId}`)
+  })
+})
+
+describe('pool API: request correlation and semantic probe status codes', () => {
+  it('maps every documented probe error code to its HTTP status', () => {
+    const cases: Array<[string, number]> = [
+      ['invalid_request', 400],
+      ['invalid_input', 400],
+      ['invalid_config', 400],
+      ['invalid_url', 400],
+      ['auth_failed', 422],
+      ['unauthorized', 422],
+      ['forbidden', 422],
+      ['quota_exhausted', 429],
+      ['rate_limited', 429],
+      ['cooldown', 429],
+      ['probe_skipped', 409],
+      ['aborted', 409],
+      ['no_eligible_endpoint', 503],
+      ['timeout', 504],
+      ['internal', 500],
+      ['network_error', 502],
+      ['upstream_error', 502],
+      ['unknown_future_code', 502],
+    ]
+    for (const [code, expected] of cases) {
+      expect(statusForProbeErrorCode(code), code).toBe(expected)
+    }
+  })
+
+  it('accepts only bounded opaque request ids and replaces everything else', () => {
+    for (const valid of ['a', 'req-1', 'A.b_c-9', 'x'.repeat(64)]) {
+      expect(REQUEST_ID_PATTERN.test(valid), valid).toBe(true)
+      const request = fakeRequest({ url: '/api/anysearch-loop/pool', headers: { ...LOCAL, 'x-request-id': valid } })
+      expect(resolveRequestId(request as never), valid).toBe(valid)
+    }
+    const invalid: Array<string | string[] | undefined> = [
+      '',
+      'x'.repeat(65),
+      'has space',
+      'line\r\nbreak',
+      'semi;colon',
+      'a/b',
+      '中文',
+      ['req-1', 'req-2'],
+      undefined,
+    ]
+    for (const value of invalid) {
+      const headers = value === undefined ? { ...LOCAL } : { ...LOCAL, 'x-request-id': value }
+      const id = resolveRequestId(fakeRequest({ url: '/api/anysearch-loop/pool', headers }) as never)
+      expect(id, String(value)).toMatch(UUID_PATTERN)
+      if (typeof value === 'string') expect(id, value).not.toBe(value)
+    }
+  })
+
+  it('maps routed probe failures to semantic statuses with a correlated requestId and warning', async () => {
+    const cases: Array<[AnySearchErrorCode, number]> = [
+      ['invalid_request', 400],
+      ['auth_failed', 422],
+      ['quota_exhausted', 429],
+      ['rate_limited', 429],
+      ['aborted', 409],
+      ['timeout', 504],
+      ['upstream_error', 502],
+      ['network_error', 502],
+      ['internal', 500],
+      ['no_eligible_endpoint', 503],
+    ]
+    const pool = store()
+    for (const [code, expected] of cases) {
+      const deps = makeDeps(pool)
+      const warnings: string[] = []
+      deps.warn = (message) => warnings.push(message)
+      deps.probe = async () => {
+        throw new AnySearchError(`probe failed with ${code}`, { code })
+      }
+      const result = await call(
+        deps,
+        fakeRequest({ url: '/api/anysearch-loop/probe', method: 'POST', headers: LOCAL, body: '{}' }),
+      )
+      expect(result.status, code).toBe(expected)
+      const id = responseRequestId(result)
+      expect(id, code).toMatch(UUID_PATTERN)
+      expect(result.body, code).toMatchObject({ error: 'probe-failed', code, requestId: id })
+      expect(warnings, code).toHaveLength(1)
+      expect(warnings[0], code).toContain('recovery probe failed')
+      expect(warnings[0], code).toContain(`code=${code},`)
+      expect(warnings[0], code).toContain(`requestId=${id}`)
+    }
+  })
+
+  it('echoes a valid inbound x-request-id on success and error responses without changing success bodies', async () => {
+    const pool = store()
+    pool.write({
+      version: POOL_DOCUMENT_VERSION,
+      revision: 0,
+      strategy: 'round-robin',
+      endpoints: [{ id: 'k1', apiKeyEnv: 'ANYSEARCH_KEY_1' }],
+    })
+    const deps = makeDeps(pool)
+    const warnings: string[] = []
+    deps.warn = (message) => warnings.push(message)
+    const inbound = 'req-abc.123_X'
+    const ok = await call(
+      deps,
+      fakeRequest({ url: '/api/anysearch-loop/pool', headers: { ...LOCAL, 'x-request-id': inbound } }),
+    )
+    expect(ok.status).toBe(200)
+    expect(ok.headers['x-request-id']).toBe(inbound)
+    expect(ok.body).not.toHaveProperty('requestId')
+
+    deps.probe = async () => {
+      throw new AnySearchError('upstream gateway failed', { code: 'upstream_error' })
+    }
+    const failed = await call(
+      deps,
+      fakeRequest({
+        url: '/api/anysearch-loop/probe',
+        method: 'POST',
+        headers: { ...LOCAL, 'x-request-id': inbound },
+        body: '{}',
+      }),
+    )
+    expect(failed.status).toBe(502)
+    expect(failed.headers['x-request-id']).toBe(inbound)
+    expect(failed.body).toMatchObject({ error: 'probe-failed', code: 'upstream_error', requestId: inbound })
+    expect(warnings).toHaveLength(1)
+    expect(warnings[0]).toContain(`requestId=${inbound}`)
+
+    // A business error echoes the same id in header and body as well.
+    const conflict = await call(
+      deps,
+      fakeRequest({
+        url: '/api/anysearch-loop/pool',
+        method: 'POST',
+        headers: { ...LOCAL, 'x-request-id': inbound },
+        body: JSON.stringify({ revision: 99, strategy: 'round-robin', endpoints: [] }),
+      }),
+    )
+    expect(conflict.status).toBe(409)
+    expect(conflict.headers['x-request-id']).toBe(inbound)
+    expect(conflict.body).toMatchObject({ error: 'conflict', requestId: inbound })
+  })
+
+  it('regenerates the request id for CRLF, overlong, whitespace and array header attempts', async () => {
+    const pool = store()
+    pool.write({
+      version: POOL_DOCUMENT_VERSION,
+      revision: 0,
+      strategy: 'round-robin',
+      endpoints: [{ id: 'k1', apiKeyEnv: 'ANYSEARCH_KEY_1' }],
+    })
+    const injection = 'req-1\r\nx-injected: yes'
+    const ok = await call(
+      makeDeps(pool),
+      fakeRequest({ url: '/api/anysearch-loop/pool', headers: { ...LOCAL, 'x-request-id': injection } }),
+    )
+    expect(ok.status).toBe(200)
+    const okId = responseRequestId(ok)
+    expect(okId).toMatch(UUID_PATTERN)
+    expect(okId).not.toContain('\r')
+    expect(ok.headers).not.toHaveProperty('x-injected')
+    expect(ok.body).not.toHaveProperty('requestId')
+
+    const cases: Array<{ label: string; value: string | string[] }> = [
+      { label: 'crlf', value: injection },
+      { label: 'overlong', value: 'a'.repeat(65) },
+      { label: 'whitespace', value: 'req 1' },
+      { label: 'semicolon', value: 'req;1' },
+      { label: 'array', value: ['req-1', 'req-2'] },
+      { label: 'empty', value: '' },
+    ]
+    for (const entry of cases) {
+      const deps = makeDeps(pool)
+      const warnings: string[] = []
+      deps.warn = (message) => warnings.push(message)
+      deps.probe = async () => {
+        throw new AnySearchError('gateway failure', { code: 'upstream_error' })
+      }
+      const result = await call(
+        deps,
+        fakeRequest({
+          url: '/api/anysearch-loop/probe',
+          method: 'POST',
+          headers: { ...LOCAL, 'x-request-id': entry.value },
+          body: '{}',
+        }),
+      )
+      expect(result.status, entry.label).toBe(502)
+      const id = responseRequestId(result)
+      expect(id, entry.label).toMatch(UUID_PATTERN)
+      if (typeof entry.value === 'string') expect(id, entry.label).not.toBe(entry.value)
+      expect(result.headers, entry.label).not.toHaveProperty('x-injected')
+      expect(result.body, entry.label).toMatchObject({ error: 'probe-failed', code: 'upstream_error', requestId: id })
+      expect(JSON.stringify(result.body), entry.label).not.toContain('x-injected')
+      expect(warnings, entry.label).toHaveLength(1)
+      expect(warnings[0], entry.label).toContain(`requestId=${id}`)
+      expect(warnings[0], entry.label).not.toMatch(/[\r\n]/u)
+    }
+  })
+
+  it('adds requestId to business error bodies and leaves successful bodies untouched', async () => {
+    const pool = store()
+    pool.write({
+      version: POOL_DOCUMENT_VERSION,
+      revision: 0,
+      strategy: 'round-robin',
+      endpoints: [{ id: 'k1', apiKeyEnv: 'ANYSEARCH_KEY_1' }],
+    })
+    const deps = makeDeps(pool)
+    deps.writeSecret = async () => undefined
+    deps.probe = async () => quotaSnapshot()
+
+    const badKey = await call(
+      deps,
+      fakeRequest({
+        url: '/api/anysearch-loop/key',
+        method: 'POST',
+        headers: LOCAL,
+        body: JSON.stringify({ ref: 'bad-ref', value: 'as_sk_live_value' }),
+      }),
+    )
+    expect(badKey.status).toBe(400)
+    const badKeyId = responseRequestId(badKey)
+    expect(badKey.body).toMatchObject({ error: 'invalid', requestId: badKeyId })
+    expect((badKey.body as { fields: PoolFieldError[] }).fields).toHaveLength(1)
+
+    const conflict = await call(
+      deps,
+      fakeRequest({
+        url: '/api/anysearch-loop/pool',
+        method: 'POST',
+        headers: LOCAL,
+        body: JSON.stringify({ revision: 99, strategy: 'round-robin', endpoints: [] }),
+      }),
+    )
+    expect(conflict.status).toBe(409)
+    const conflictId = responseRequestId(conflict)
+    expect(conflictId).not.toBe(badKeyId)
+    expect(conflict.body).toMatchObject({ error: 'conflict', requestId: conflictId })
+
+    const badProbe = await call(
+      deps,
+      fakeRequest({ url: '/api/anysearch-loop/probe', method: 'POST', headers: LOCAL, body: '[]' }),
+    )
+    expect(badProbe.status).toBe(400)
+    const badProbeId = responseRequestId(badProbe)
+    expect(badProbe.body).toMatchObject({ error: 'invalid', requestId: badProbeId })
+
+    const notFound = await call(deps, fakeRequest({ url: '/api/anysearch-loop/unknown', headers: LOCAL }))
+    expect(notFound.status).toBe(404)
+    const notFoundId = responseRequestId(notFound)
+    expect(notFound.body).toEqual({ error: 'not-found', requestId: notFoundId })
+
+    const ok = await call(deps, fakeRequest({ url: '/api/anysearch-loop/pool', headers: LOCAL }))
+    expect(ok.status).toBe(200)
+    responseRequestId(ok)
+    expect(ok.body).not.toHaveProperty('requestId')
+    expect((ok.body as { capabilities?: string[] }).capabilities).toContain('probe')
+  })
+
+  it('correlates 401, 403 and 503 admission rejections with headers and error bodies', async () => {
+    const pool = store()
+    const inbound = 'admit-trace-1'
+    for (const status of [401, 503] as const) {
+      const deps = makeDeps(pool)
+      deps.connection = () => ({ admit: () => ({ rejection: status }) })
+      const result = await call(
+        deps,
+        fakeRequest({ url: '/api/anysearch-loop/pool', headers: { ...LOCAL, 'x-request-id': inbound } }),
+      )
+      expect(result.status).toBe(status)
+      expect(result.headers['x-request-id']).toBe(inbound)
+      expect(result.body).toEqual({
+        error: status === 401 ? 'unauthorized' : 'admission-unavailable',
+        requestId: inbound,
+      })
+    }
+    const forbidden = await call(
+      makeDeps(pool),
+      fakeRequest({ url: '/api/anysearch-loop/pool', headers: { host: 'evil.example:80', 'x-request-id': inbound } }),
+    )
+    expect(forbidden.status).toBe(403)
+    expect(forbidden.headers['x-request-id']).toBe(inbound)
+    expect(forbidden.body).toEqual({ error: 'forbidden', requestId: inbound })
+  })
+
+  it('logs the request id when the core reports a skipped targeted probe', async () => {
+    const pool = store()
+    pool.write({
+      version: POOL_DOCUMENT_VERSION,
+      revision: 0,
+      strategy: 'round-robin',
+      endpoints: [{ id: 'k1', apiKeyEnv: 'ANYSEARCH_KEY_1' }],
+    })
+    const deps = makeDeps(pool)
+    const warnings: string[] = []
+    deps.warn = (message) => warnings.push(message)
+    deps.probe = async () => {
+      const snapshot = quotaSnapshot('k1')
+      snapshot.probe = [
+        {
+          endpointId: 'k1',
+          recovered: false,
+          consumedQuota: false,
+          skipped: true,
+          errorCode: 'no_eligible_endpoint',
+          message: 'skipped',
+        },
+      ]
+      return snapshot
+    }
+    const result = await call(
+      deps,
+      fakeRequest({
+        url: '/api/anysearch-loop/probe',
+        method: 'POST',
+        headers: { ...LOCAL, 'x-request-id': 'probe-skip-1' },
+        body: JSON.stringify({ endpointId: 'k1' }),
+      }),
+    )
+    expect(result.status).toBe(200)
+    expect(result.headers['x-request-id']).toBe('probe-skip-1')
+    expect(result.body).not.toHaveProperty('requestId')
+    expect(warnings).toHaveLength(1)
+    expect(warnings[0]).toContain('code=no_eligible_endpoint')
+    expect(warnings[0]).toContain('requestId=probe-skip-1')
   })
 })
