@@ -4,6 +4,15 @@
 
 > **配额诚实性提示**：本插件的每日剩余是本地估算，只有 HTTP 402 是权威耗尽；`X-Ratelimit-*` 仅在采样时刻权威，报告的 QPS 余量由最后一次样本派生、不是权威实时值。变更日志中的“配额”能力均按此语义描述，不宣称权威每日用量。
 
+## [0.9.4] - 2026-12-28
+
+DSH `0.4.0-rc.1` 精确 SemVer 预发布匹配与 GitHub Actions 四端聚合构建修复版本。
+
+### Fixed
+
+- **精确 npm SemVer 预发布范围**：将 `engines.dsh` 与 `@deepseek-ai/dsh-{credentials,system-prompt,tool-web,tools,web}` `peerDependencies` 更新为 `>=0.3.0-rc.1 <0.4 || >=0.4.0-rc.1 <0.5`（因标准 npm SemVer 下 `>=0.3.0-rc.1 <0.5` 不匹配 `0.4.0-rc.1` 预发布号），同时将 `devDependencies` 对齐至 `@deepseek-ai/dsh` 当前 `latest`（`0.4.0-rc.1`）以通过 GitHub Actions `assemble` 校验并产出四平台原生包。
+- 规范化 `repository.url` 为 `git+https://...`。
+
 ## [0.9.3] - 2026-12-28
 
 DSH `0.4.x` 兼容性放宽版本。
