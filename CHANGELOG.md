@@ -4,6 +4,14 @@
 
 > **配额诚实性提示**：本插件的每日剩余是本地估算，只有 HTTP 402 是权威耗尽；`X-Ratelimit-*` 仅在采样时刻权威，报告的 QPS 余量由最后一次样本派生、不是权威实时值。变更日志中的“配额”能力均按此语义描述，不宣称权威每日用量。
 
+## [0.9.3] - 2026-12-28
+
+DSH `0.4.x` 兼容性放宽版本。
+
+### Changed
+
+- **支持 DeepSeek Harness `0.4.x`**：将 `engines.dsh` 与 `@deepseek-ai/dsh-{credentials,system-prompt,tool-web,tools,web}` `peerDependencies` 范围由 `>=0.3.0-rc.1 <0.4` 扩展至 `>=0.3.0-rc.1 <0.5`（已核对 `0.4.0-rc.1` 类型定义，上述宿主服务零破坏性变更），同步升级 Rust workspace 版本至 `0.9.3`。
+
 ## [0.9.2] - 2026-12-25
 
 探测 HTTP 错误状态区分与 `requestId` 链路关联加固版本（REQ-101）。
