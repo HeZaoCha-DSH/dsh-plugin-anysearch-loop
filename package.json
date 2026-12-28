@@ -1,11 +1,11 @@
 {
   "name": "dsh-anysearch-loop",
-  "version": "0.9.3",
+  "version": "0.9.4",
   "license": "MIT",
   "author": "HeZaoCha",
   "repository": {
     "type": "git",
-    "url": "https://github.com/HeZaoCha-DSH/dsh-plugin-anysearch-loop.git"
+    "url": "git+https://github.com/HeZaoCha-DSH/dsh-plugin-anysearch-loop.git"
   },
   "homepage": "https://cnb.cool/he.zaocha/Harness-Agent/anysearch-loop",
   "bugs": {
@@ -50,7 +50,7 @@
   ],
   "engines": {
     "node": "^22.19.0 || >=24.0.0",
-    "dsh": ">=0.3.0-rc.1 <0.5"
+    "dsh": ">=0.3.0-rc.1 <0.4 || >=0.4.0-rc.1 <0.5"
   },
   "packageManager": "pnpm@11.28.5",
   "keywords": [
@@ -99,21 +99,21 @@
   },
   "peerDependencies": {
     "@deepseek-ai/cordis": ">=4.1.0 <5",
-    "@deepseek-ai/dsh-credentials": ">=0.3.0-rc.1 <0.5",
-    "@deepseek-ai/dsh-system-prompt": ">=0.3.0-rc.1 <0.5",
-    "@deepseek-ai/dsh-tool-web": ">=0.3.0-rc.1 <0.5",
-    "@deepseek-ai/dsh-tools": ">=0.3.0-rc.1 <0.5",
-    "@deepseek-ai/dsh-web": ">=0.3.0-rc.1 <0.5",
+    "@deepseek-ai/dsh-credentials": ">=0.3.0-rc.1 <0.4 || >=0.4.0-rc.1 <0.5",
+    "@deepseek-ai/dsh-system-prompt": ">=0.3.0-rc.1 <0.4 || >=0.4.0-rc.1 <0.5",
+    "@deepseek-ai/dsh-tool-web": ">=0.3.0-rc.1 <0.4 || >=0.4.0-rc.1 <0.5",
+    "@deepseek-ai/dsh-tools": ">=0.3.0-rc.1 <0.4 || >=0.4.0-rc.1 <0.5",
+    "@deepseek-ai/dsh-web": ">=0.3.0-rc.1 <0.4 || >=0.4.0-rc.1 <0.5",
     "@deepseek-ai/schemastery": "~3.20.0"
   },
   "devDependencies": {
     "@arethetypeswrong/cli": "^0.18.5",
     "@deepseek-ai/cordis": "~4.2.1",
-    "@deepseek-ai/dsh-credentials": "0.3.0-rc.4",
-    "@deepseek-ai/dsh-system-prompt": "0.3.0-rc.4",
-    "@deepseek-ai/dsh-tool-web": "0.3.0-rc.4",
-    "@deepseek-ai/dsh-tools": "0.3.0-rc.4",
-    "@deepseek-ai/dsh-web": "0.3.0-rc.4",
+    "@deepseek-ai/dsh-credentials": "0.4.0-rc.1",
+    "@deepseek-ai/dsh-system-prompt": "0.4.0-rc.1",
+    "@deepseek-ai/dsh-tool-web": "0.4.0-rc.1",
+    "@deepseek-ai/dsh-tools": "0.4.0-rc.1",
+    "@deepseek-ai/dsh-web": "0.4.0-rc.1",
     "@deepseek-ai/schemastery": "~3.20.1",
     "@napi-rs/cli": "^3.10.12",
     "@types/node": "^24.0.0",
